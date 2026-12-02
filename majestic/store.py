@@ -100,6 +100,8 @@ class Store(Registration, WorkspaceData, MultiGuild):
         self.validate(title, description, starts, place, kind)
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM guild_registry WHERE guild=? AND disabled=1", (guild,)).fetchone():
+                raise ValueError("Сервер отключён.")
             event = db.execute("SELECT MAX(value)+1 FROM (SELECT COALESCE(MAX(id),0) value FROM events "
                                "UNION ALL SELECT COALESCE(MAX(event),0) FROM purged_events)").fetchone()[0]
             db.execute("""

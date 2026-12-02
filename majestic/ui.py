@@ -174,7 +174,8 @@ class GarpiWindow(BaseWindow):
         self.worker = self.job = None
         self.restart = self.exit_requested = False
         self.status, self.telegram_status = "Остановлен", "Не подключён"
-        self.preferences = QSettings("Majestic", "FamilyControl")
+        self.preferences = (QSettings(str(directory / "test-settings.ini"), QSettings.Format.IniFormat)
+                            if smoke else QSettings("Majestic", "FamilyControl"))
         self.inventory = {}
         self.selected = self.preferences.value("selected_guild", 0, type=int)
         self.month = date.today().replace(day=1)
@@ -326,7 +327,7 @@ class GarpiWindow(BaseWindow):
     def metric_card(self, parent, title, value, page=None):
         card, box = frame()
         box.addWidget(label(title, "title"))
-        box.addWidget(label(value, "metric"))
+        box.addWidget(label(value, "muted" if isinstance(value, str) and len(value) > 16 else "metric"))
         if page:
             box.addWidget(self.button("Открыть", lambda: self.go(page)))
         parent.addWidget(card, 1)
@@ -434,6 +435,8 @@ class GarpiWindow(BaseWindow):
             badge.setStyleSheet("color:#ff5365")
             box.addWidget(badge)
         if action:
+            for child in card.findChildren(QLabel):
+                child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             button = self.button("›", action)
             button.setAccessibleName(f"Открыть {title}")
             box.addWidget(button)
@@ -588,7 +591,7 @@ class GarpiWindow(BaseWindow):
                              ("Создано", len(all_owned)), ("Проведено", sum(row["state"]=="completed" for row in all_owned)),
                              ("Отменено", sum(row["state"]=="cancelled" for row in all_owned)),
                              ("Средняя явка", percentage(attendance_rate(all_owned)))):
-            self.metric_card(cfg["metrics"], title, value if isinstance(value,int) else (value if len(value)<12 else "—"))
+            self.metric_card(cfg["metrics"], title, value)
         query = cfg["search"].text().strip().casefold()
         output = []
         for player in players:
@@ -604,10 +607,13 @@ class GarpiWindow(BaseWindow):
             output.sort(key=lambda pair: len(pair[1]), reverse=True)
         elif sort == "rate":
             output.sort(key=lambda pair: pair[2] if pair[2] is not None else -1, reverse=True)
+        with self.store.db() as db:
+            activity = dict(db.execute("SELECT actor,MAX(stamp) FROM action_log WHERE guild=? GROUP BY actor", (guild,)))
         for player, owned, rate in output:
             counts = Counter(row["state"] for row in owned)
             stat = player["static_id"] or "—"
-            stamp = self.local_date(owned[0]["starts"]).strftime("%d.%m %H:%M") if owned else "—"
+            stamp_value = activity.get(player["member"])
+            stamp = self.local_date(stamp_value).strftime("%d.%m %H:%M") if stamp_value else "—"
             subtitle = (f"{player['rank']} · Статик: {stat} · Последняя активность: {stamp} · "
                         f"Создано: {len(owned)} · Проведено: {counts['completed']} · Отменено: {counts['cancelled']}")
             self.row_card(content, player["nickname"] or player["name"], subtitle, percentage(rate),
@@ -848,7 +854,6 @@ class GarpiWindow(BaseWindow):
         self.profile_key = (player["guild"], player["member"])
         content = self.filters["Состав семьи"]["body"]
         clear(content)
-        self.profile_player = player
         toolbar = self.filters["Состав семьи"]["toolbar"]
         for index in range(toolbar.count()):
             widget = toolbar.itemAt(index).widget()
@@ -1356,12 +1361,6 @@ class GarpiWindow(BaseWindow):
             tools.addWidget(self.channels[key], 1)
             tools.addWidget(self.button("Снять привязку", lambda key=key: self.channels[key].setCurrentIndex(0)))
             form.addRow(title, row)
-        card, box = frame()
-        box.addWidget(label("Роли с правом управления", "title"))
-        self.role_forms = QFormLayout()
-        box.addLayout(self.role_forms)
-        self.role_pickers = {}
-        body.addWidget(card)
         row = horizontal(body)
         for title, callback in (("Обновить", self.load_inventory), ("Проверить разрешения", self.check_permissions),
                                 ("Сохранить настройки", self.save_channels), ("Опубликовать панель", self.publish_panel)):
@@ -1371,6 +1370,12 @@ class GarpiWindow(BaseWindow):
         links.addWidget(self.button("Отключить / восстановить сервер", self.toggle_current_guild))
         self.channel_note = label("Подключите Discord для загрузки серверов, каналов и ролей.", "muted")
         body.addWidget(self.channel_note)
+        card, box = frame()
+        box.addWidget(label("Роли с правом управления", "title"))
+        self.role_forms = QFormLayout()
+        box.addLayout(self.role_forms)
+        self.role_pickers = {}
+        body.addWidget(card)
 
     def invite_bot(self):
         self.network(lambda worker: worker.invitation(), lambda url: QDesktopServices.openUrl(QUrl(url)))
@@ -1460,8 +1465,14 @@ class GarpiWindow(BaseWindow):
                     option = picker.item(index)
                     option.setHidden(term.casefold() not in option.text().casefold())
             search.textChanged.connect(match)
-            listing.addWidget(search)
-            listing.addWidget(item)
+            if item.count():
+                listing.addWidget(search)
+                listing.addWidget(item)
+            else:
+                item.hide()
+                item.setParent(wrapper)
+                listing.addWidget(label("Нет загруженных ролей", "muted"))
+                search.deleteLater()
             self.role_pickers[key] = item
             self.role_forms.addRow(title, wrapper)
 
@@ -1529,8 +1540,9 @@ class GarpiWindow(BaseWindow):
         self.design_presets = self.combo([])
         toolbar.addWidget(self.design_presets, 1)
         for caption, callback in (
-                ("Загрузить", self.load_variant), ("Копировать", self.save_variant), ("Удалить", self.delete_variant)):
-            toolbar.addWidget(self.button(caption, callback))
+                ("Загрузить", self.load_variant), ("Копировать", self.save_variant), ("Удалить", self.delete_variant),
+                ("Сохранить", self.style_save), ("Отправить тест", self.style_test)):
+            toolbar.addWidget(self.button(caption, callback, caption == "Сохранить"))
         columns = horizontal(body)
         editor, box = frame()
         columns.addWidget(editor, 1)
@@ -1566,8 +1578,7 @@ class GarpiWindow(BaseWindow):
             row.addWidget(self.button(title, action))
         for title, action in (
                 ("Загрузить логотип", lambda: self.style_upload("logo")),
-                ("Загрузить баннер", lambda: self.style_upload("banner")),
-                ("Сохранить", self.style_save), ("Отправить тест", self.style_test), ("Сброс", self.style_reset)):
+                ("Загрузить баннер", lambda: self.style_upload("banner")), ("Сброс", self.style_reset)):
             box.addWidget(self.button(title, action, title == "Сохранить"))
         preview, right = frame()
         columns.addWidget(preview, 1)
@@ -1994,7 +2005,7 @@ class GarpiWindow(BaseWindow):
             except OSError:
                 raise ValueError("GitHub недоступен. Откройте страницу релизов из README.") from None
         def show(version):
-            self.settings_status.setText(f"Последний выпуск GitHub: {version}. Установлено: {VERSION}.")
+            self.settings_status.setText(f"Последний выпуск GitHub: {version}.")
         self.submit(latest, show)
 
     def setup_logs(self):
@@ -2006,6 +2017,23 @@ class GarpiWindow(BaseWindow):
         tools.addWidget(self.log_search, 1)
         tools.addWidget(self.log_level)
         tools.addWidget(self.button("Экспорт", self.export_logs, True))
+        self.log_filter_bar = QWidget()
+        self.log_filter_bar.setObjectName("logFilterBar")
+        log_filters = QHBoxLayout(self.log_filter_bar)
+        log_filters.setContentsMargins(0,0,0,0)
+        self.log_action = self.combo([("Все действия", ""), ("Создание", "Создан"), ("Редактирование", "Измен"),
+                                      ("Регистрация", "Запись"), ("Выход", "Выход"), ("Отметки", "Отметка"),
+                                      ("Корзина", "корзин"), ("Удаление", "удалён"), ("Роли и права", "рол")])
+        self.log_event = QLineEdit()
+        self.log_event.setPlaceholderText("Номер / название сбора")
+        self.log_date = QDateEdit(QDate.currentDate(), calendarPopup=True)
+        self.log_date.setDisplayFormat("dd.MM.yyyy")
+        self.log_date_enabled = QCheckBox("Дата")
+        self.log_date.setEnabled(False)
+        self.log_date_enabled.toggled.connect(self.log_date.setEnabled)
+        for widget in (self.log_action, self.log_event, self.log_date_enabled, self.log_date):
+            log_filters.addWidget(widget)
+        body.addWidget(self.log_filter_bar)
         self.log_tabs = QTabWidget()
         self.log_widgets = []
         for title in ("Действия семьи", "Технический журнал"):
@@ -2020,6 +2048,10 @@ class GarpiWindow(BaseWindow):
         self.log_search.textChanged.connect(self.draw_logs)
         self.log_tabs.currentChanged.connect(self.draw_logs)
         self.log_level.currentIndexChanged.connect(self.draw_logs)
+        self.log_action.currentIndexChanged.connect(self.draw_logs)
+        self.log_event.textChanged.connect(self.draw_logs)
+        self.log_date.dateChanged.connect(self.draw_logs)
+        self.log_date_enabled.toggled.connect(self.draw_logs)
 
     def audit_rows(self):
         guild = self.current_guild()
@@ -2043,9 +2075,16 @@ class GarpiWindow(BaseWindow):
                     and (not self.log_level.currentData() or f" {self.log_level.currentData()} " in line)]
         results = []
         for row, player in self.audit_rows():
-            stamp = self.local_date(row["stamp"]).strftime("%d.%m.%Y %H:%M")
+            local = self.local_date(row["stamp"])
+            stamp = local.strftime("%d.%m.%Y %H:%M")
             description = row["action"]
             event = row["event"]
+            if self.log_date_enabled.isChecked() and local.date() != self.log_date.date().toPython():
+                continue
+            if self.log_action.currentData().casefold() not in description.casefold():
+                continue
+            if self.log_event.text().casefold().strip().lstrip("№") not in f"{event or ''} {row['title'] or ''}".casefold():
+                continue
             if event:
                 description += f" · №{event:03d} {row['title'] or ''}".rstrip()
             title = f"{row['actor_name']} · {description}"
@@ -2069,12 +2108,19 @@ class GarpiWindow(BaseWindow):
             self.warn("Сбор окончательно удалён. Запись журнала сохранена.")
 
     def draw_logs(self, *_):
+        technical = self.log_tabs.currentIndex() == 1
+        self.log_level.setVisible(technical)
+        self.log_filter_bar.setVisible(not technical)
         content = self.log_widgets[self.log_tabs.currentIndex()]
         clear(content)
         for text, stamp, player, event, avatar in self.log_entries():
             card = self.row_card(content, text, stamp, "",
                                  (lambda player=player: self.open_audit_player(player)) if player else None, avatar)
             if event:
+                tone = "#ff5365" if any(key in text.casefold() for key in ("отмен", "удал", "выход")) else "#4ee38a"
+                point = label("●")
+                point.setStyleSheet(f"color:{tone}")
+                card.layout().insertWidget(0, point)
                 card.layout().addWidget(self.button("Сбор", lambda event=event: self.open_audit_event(event)))
         if not content.count():
             content.addWidget(label("Записей нет", "muted"))

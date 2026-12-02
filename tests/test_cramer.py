@@ -58,6 +58,10 @@ class CramerTests(unittest.TestCase):
         self.store.remember_guild(11, "Семья")
         self.assertFalse(self.store.guild_enabled(11))
         self.assertFalse(self.store.notifications("discord"))
+        with self.assertRaises(ValueError):
+            self.store.signup(row, 31, "Другой игрок", [])
+        with self.assertRaises(ValueError):
+            self.create_event(11, "Заблокирован")
         self.assertEqual(self.store.settings(11)["channels"]["public"], 111)
         self.store.set_guild_enabled(11, True, 10)
         self.assertEqual(len(self.store.notifications("discord")), 1)
@@ -114,7 +118,7 @@ class CramerTests(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
-        from PySide6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication, QPushButton
         from majestic.ui import ClickableCard, GarpiWindow, PAGES, STYLE
 
         app = QApplication.instance() or QApplication([])
@@ -132,6 +136,10 @@ class CramerTests(unittest.TestCase):
         card = content.itemAt(0).widget()
         self.assertIsInstance(card, ClickableCard)
         QTest.mouseClick(card, Qt.MouseButton.LeftButton)
+        self.assertEqual(window.profile_key, (11,30))
+        window.close_profile()
+        card = content.itemAt(0).widget()
+        QTest.mouseClick(card.findChild(QPushButton), Qt.MouseButton.LeftButton)
         self.assertEqual(window.profile_key, (11,30))
         window.server.setCurrentIndex(window.server.findData(12))
         self.assertIsNone(window.profile_key)

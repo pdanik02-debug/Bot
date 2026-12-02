@@ -105,6 +105,8 @@ class Registration:
         row = db.execute("SELECT * FROM events WHERE id=? AND state='active'", (event,)).fetchone()
         if row is None:
             raise ValueError("Сбор закрыт или не найден.")
+        if db.execute("SELECT 1 FROM guild_registry WHERE guild=? AND disabled=1", (row["guild"],)).fetchone():
+            raise ValueError("Сервер отключён.")
         return row
 
     @staticmethod

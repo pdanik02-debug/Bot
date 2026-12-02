@@ -15,7 +15,7 @@ from .desktop_actions import DesktopActions
 from .store import Store
 
 SERVICE = "Cramer Helper"
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 LEGACY_SERVICE = "Majestic Family Control"
 LOG = logging.getLogger(__name__)
 def credential_store():
@@ -143,7 +143,7 @@ class Job(QThread):
 class Window(QMainWindow):
     def button(self, text, callback, primary=False):
         button = QPushButton(text)
-        button.clicked.connect(callback)
+        button.clicked.connect(lambda _checked=False: callback())
         if primary:
             button.setObjectName("primary")
         return button
