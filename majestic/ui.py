@@ -1026,9 +1026,21 @@ class GarpiWindow(BaseWindow):
         if self.confirm_dialog("Предпросмотр", text):
             self.network(lambda worker: worker.desktop_event(guild, fields, event), lambda _: self.refresh())
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "templates_body") and self.stack.currentIndex() == PAGES.index("Шаблоны"):
+            count = self.template_columns()
+            if count != getattr(self, "rendered_template_columns", None):
+                self.draw_templates()
+
+    def template_columns(self):
+        return 3 if self.width() >= 1180 else 2 if self.width() >= 875 else 1
+
     def draw_templates(self):
         clear(self.templates_body)
         guild = self.current_guild()
+        columns = self.template_columns()
+        self.rendered_template_columns = columns
         for index, (name, data) in enumerate(self.store.templates(guild or 0).items()):
             card, box = frame()
             box.addWidget(label(f"◇  {name}", "title"))
@@ -1041,9 +1053,9 @@ class GarpiWindow(BaseWindow):
             ):
                 buttons.addWidget(self.button(text, callback))
             box.addWidget(self.button("Использовать", lambda config=dict(data): self.event_form(config), True))
-            self.templates_body.addWidget(card, index // 3, index % 3)
+            self.templates_body.addWidget(card, index // columns, index % columns)
         for i in range(3):
-            self.templates_body.setColumnStretch(i, 1)
+            self.templates_body.setColumnStretch(i, int(i < columns))
 
     def template_dialog(self, name=None, data=None):
         if not (guild := self.current_guild()):

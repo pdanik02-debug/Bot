@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtWidgets import QApplication
 
 from majestic.app import configure_fonts
@@ -71,7 +71,10 @@ def capture(folder):
         window = GarpiWindow(store, directory, smoke=True)
         window.timer.stop()
         window.receive_inventory(inventory)
+        if app.platformName() == "windows":
+            window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
         window.show()
+        window.resize(1280, 820)
         for name, page in PAGES:
             window.go(page)
             if page == "Календарь":
