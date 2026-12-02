@@ -8,9 +8,12 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from .registration import Registration
+
 DEFAULTS = {
     "zone": "Europe/Moscow", "intervals": [60, 30, 15, 5, 0],
-    "theme": "Золото", "logo": "", "organizer_role": 0, "test": True,
+    "theme": "Красный", "logo": "", "organizer_role": 0, "test": True,
+    "channels": {}, "access": {},
 }
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings(guild INTEGER PRIMARY KEY, data TEXT NOT NULL);
@@ -58,9 +61,10 @@ def parse_date(value, zone):
     return int(first.timestamp())
 
 
-class Store:
+class Store(Registration):
     def __init__(self, path):
         self.path = path
+        self.migrate()
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
@@ -79,7 +83,7 @@ class Store:
     def settings(self, guild):
         with self.db() as db:
             row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
-            return DEFAULTS | (json.loads(row[0]) if row else {})
+            return DEFAULTS | (json.loads(row[0]) if row else {}) | {"theme": "Красный"}
 
     def update_settings(self, guild, **updates):
         with self.db() as db:
@@ -100,6 +104,7 @@ class Store:
             db.executemany("INSERT OR REPLACE INTO members VALUES(?,?,?)",
                            ((guild, member, name) for member, name in members))
             db.executemany("INSERT INTO roster VALUES(?,?)", ((event, member) for member, _ in members))
+            db.execute("INSERT INTO registration_config(event) VALUES(?)", (event,))
             return event
 
     @staticmethod
@@ -167,30 +172,37 @@ class Store:
                 db.execute("INSERT INTO reply_history VALUES(?,?,?,?,?)",
                            (event, member, status, reason, int(time.time())))
 
-    def confirm(self, event, member, by):
+    def confirm(self, event, member, by, present=True):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT state,starts FROM events WHERE id=?", (event,)).fetchone()
             if not row or row["state"] == "cancelled" or row["starts"] > time.time():
                 raise ValueError("Посещаемость доступна после начала сбора.")
             db.execute("INSERT OR IGNORE INTO roster VALUES(?,?)", (event, member))
-            db.execute("INSERT OR REPLACE INTO attendance VALUES(?,?,?)", (event, member, by))
+            if present:
+                db.execute("INSERT OR REPLACE INTO attendance VALUES(?,?,?)", (event, member, by))
+            else:
+                db.execute("DELETE FROM attendance WHERE event=? AND member=?", (event, member))
 
-    def report(self, guild=None, days=None, member=None, event=None):
-        since = int(time.time() - timedelta(days=days).total_seconds()) if days else None
+    def report(self, guild=None, days=None, member=None, event=None, *, since=None, until=None):
+        if days:
+            until = int(time.time())
+            since = until - int(timedelta(days=days).total_seconds())
         with self.db() as db:
             return db.execute("""
                 SELECT e.id,e.guild,e.title,e.starts,e.state,r.member,
                        COALESCE(m.name, CAST(r.member AS TEXT)) AS name,
-                       p.status, a.confirmed_by IS NOT NULL AS present
+                       COALESCE(p.status, CASE WHEN s.member IS NOT NULL THEN 'yes' END) AS status,
+                       s.member IS NOT NULL AS registered, a.confirmed_by IS NOT NULL AS present
                 FROM events e LEFT JOIN roster r ON r.event=e.id
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=r.member
                 LEFT JOIN replies p ON p.event=e.id AND p.member=r.member
+                LEFT JOIN signups s ON s.event=e.id AND s.member=r.member
                 LEFT JOIN attendance a ON a.event=e.id AND a.member=r.member
                 WHERE (? IS NULL OR e.guild=?) AND (? IS NULL OR e.id=?)
-                  AND (? IS NULL OR r.member=?) AND (? IS NULL OR e.starts BETWEEN ? AND ?)
+                  AND (? IS NULL OR r.member=?) AND (? IS NULL OR e.starts>=?) AND (? IS NULL OR e.starts<=?)
                 ORDER BY e.starts DESC, e.id, r.member
-            """, (guild, guild, event, event, member, member, since, since, int(time.time()))).fetchall()
+            """, (guild, guild, event, event, member, member, since, since, until, until)).fetchall()
 
     def pending(self, now):
         for event in self.events(active=True):

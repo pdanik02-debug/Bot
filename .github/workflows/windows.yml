@@ -24,11 +24,11 @@ jobs:
       - name: Запустить тесты
         run: python -m unittest discover -s tests -v
       - name: Собрать EXE
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name MajesticFamilyControl --collect-data tzdata run.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name GarpiHelper --collect-data tzdata run.py
       - name: Проверить запуск и создать ZIP
         shell: pwsh
         run: |
-          $exe = 'dist/MajesticFamilyControl.exe'
+          $exe = 'dist/GarpiHelper.exe'
           $env:QT_QPA_PLATFORM = 'offscreen'
           $process = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru
           if (-not $process.WaitForExit(90000)) {
@@ -36,16 +36,16 @@ jobs:
             throw 'EXE не завершил проверку за 90 секунд'
           }
           if ($process.ExitCode -ne 0) { throw "Ошибка запуска EXE: $($process.ExitCode)" }
-          Compress-Archive -Path $exe,README.md -DestinationPath dist/MajesticFamilyControl-Windows.zip
-          Get-FileHash -Algorithm SHA256 -Path $exe,'dist/MajesticFamilyControl-Windows.zip' |
+          Compress-Archive -Path $exe,README.md,CHANGELOG.md -DestinationPath dist/GarpiHelper-Windows.zip
+          Get-FileHash -Algorithm SHA256 -Path $exe,'dist/GarpiHelper-Windows.zip' |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content -Encoding ascii dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: MajesticFamilyControl-Windows
+          name: GarpiHelper-Windows
           path: |
-            dist/MajesticFamilyControl.exe
-            dist/MajesticFamilyControl-Windows.zip
+            dist/GarpiHelper.exe
+            dist/GarpiHelper-Windows.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -58,7 +58,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: MajesticFamilyControl-Windows
+          name: GarpiHelper-Windows
           path: release
       - name: Опубликовать релиз
         env:

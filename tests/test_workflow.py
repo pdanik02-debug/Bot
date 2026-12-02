@@ -98,16 +98,16 @@ class Workflow(unittest.TestCase):
             await publish(bot, self.event, channel, role, self.store.settings(10))
             self.assertIsNone(channel.send.call_args.args[0])
             embed = channel.send.call_args.kwargs["embed"]
-            self.assertIn("Ответили 0 из 2", [field.name for field in embed.fields])
+            self.assertIn("Участники (0/30)", [field.name for field in embed.fields])
             self.assertEqual(self.store.event(self.event)["message"], 999)
             restored = FamilyBot(Store(self.path))
             with patch.object(restored.reminders, "start"):
                 await restored.setup_hook()
-            view = restored.persistent_views[0]
+            view = next(view for view in restored.persistent_views if isinstance(view, EventView))
             self.assertTrue(view.is_persistent())
             self.assertEqual([button.custom_id for button in view.children],
                              [button.custom_id for button in EventView(bot, self.event).children])
-            self.assertEqual(len(restored.tree.get_commands()), 10)
+            self.assertEqual(len(restored.tree.get_commands()), 14)
             await restored.close()
             await bot.close()
 

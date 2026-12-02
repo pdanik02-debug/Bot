@@ -10,86 +10,34 @@ from discord.ext import commands, tasks
 from .store import parse_date, summarize
 
 LOG = logging.getLogger(__name__)
-THEMES = {"Золото": 0xDAB35D, "Сапфир": 0x568CEC, "Изумруд": 0x43BF98}
+THEMES = {"Красный": 0xD93446}
 STATUS = {"yes": "Буду", "no": "Не буду", "late": "Опоздаю", None: "Без ответа"}
 STATES = {"active": "Открыт", "cancelled": "Отменён", "completed": "Завершён"}
 QUIET = discord.AllowedMentions.none()
 
 
-class ResponseModal(discord.ui.Modal, title="Причина ответа"):
-    reason = discord.ui.TextInput(label="Причина", required=False, max_length=250)
-
-    def __init__(self, view, status):
-        super().__init__()
-        self.view, self.status = view, status
-
-    async def on_submit(self, interaction):
-        await self.view.respond(interaction, self.status, self.reason.value)
-
-
 class EventView(discord.ui.View):
     def __init__(self, bot, event):
         super().__init__(timeout=None)
-        self.bot, self.event = bot, event
-        actions = [
-            ("yes", "Буду", discord.ButtonStyle.success),
-            ("no", "Не буду", discord.ButtonStyle.danger),
-            ("late", "Опоздаю", discord.ButtonStyle.primary),
-            ("list", "Список участников", discord.ButtonStyle.secondary),
-        ]
-        for status, label, style in actions:
-            button = discord.ui.Button(label=label, style=style, custom_id=f"mfc:{event}:{status}")
+        self.bot = bot
+        self.event = event
+        for action, label, style in (
+            ("join", "Присоединиться", discord.ButtonStyle.primary),
+            ("leave", "Покинуть", discord.ButtonStyle.danger),
+            ("check", "Отметиться", discord.ButtonStyle.success),
+        ):
+            button = discord.ui.Button(label=label, style=style, custom_id=f"garpi:{event}:{action}")
 
-            async def callback(interaction, status=status):
-                if status in ("no", "late"):
-                    await interaction.response.send_modal(ResponseModal(self, status))
-                elif status == "list":
-                    await self.participants(interaction)
-                else:
-                    await self.respond(interaction, status)
+            async def callback(interaction, action=action):
+                await interaction.response.defer(ephemeral=True, thinking=True)
+                try:
+                    message = await bot.player_action(interaction.guild, event, interaction.user, action)
+                except ValueError as exc:
+                    message = str(exc)
+                await feedback(interaction, message)
 
             button.callback = callback
             self.add_item(button)
-
-    async def participants(self, interaction):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            await self.bot.checked_event(interaction, self.event)
-            rows = await self.bot.call("report", interaction.guild_id, None, None, self.event)
-            lines = [f"{discord.utils.escape_markdown(row['name'])} · {STATUS[row['status']]}"
-                     for row in rows if row["member"] is not None]
-            if not lines:
-                await interaction.followup.send("Участников пока нет.", ephemeral=True)
-                return
-            page = ""
-            for line in lines:
-                if len(page) + len(line) > 1800:
-                    await interaction.followup.send(page, ephemeral=True)
-                    page = ""
-                page += line + "\n"
-            await interaction.followup.send(page, ephemeral=True)
-        except ValueError as exc:
-            await interaction.followup.send(str(exc), ephemeral=True)
-
-    async def respond(self, interaction, status, reason=""):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            async with self.bot.event_lock(self.event):
-                await self.bot.checked_event(interaction, self.event)
-                await self.bot.call("reply", self.event, interaction.user.id,
-                                    interaction.user.display_name, status, reason)
-                try:
-                    await self.bot.refresh(self.event)
-                except (discord.HTTPException, OSError, ValueError):
-                    LOG.warning("Не удалось обновить сообщение сбора №%s", self.event)
-                    await interaction.followup.send(
-                        "Ответ сохранён. Сообщение сбора обновится при следующей проверке.",
-                        ephemeral=True)
-                    return
-        except ValueError as exc:
-            await interaction.followup.send(str(exc), ephemeral=True)
-            return
-        await feedback(interaction, f"Ответ сохранён · {STATUS[status]}")
 
     async def on_error(self, interaction, error, item):
         LOG.error("Ошибка кнопки сбора №%s (%s)", self.event, type(error).__name__)
@@ -103,13 +51,17 @@ async def feedback(interaction, message):
 
 class FamilyBot(commands.Bot):
     def __init__(self, store, state=lambda _: None):
-        intents = discord.Intents(guilds=True, members=True)
+        intents = discord.Intents(guilds=True, members=True, voice_states=True)
         super().__init__(command_prefix=commands.when_mentioned, intents=intents, allowed_mentions=QUIET)
         self.store = store
         self.set_state = state
         self.locks = {}
         self.dirty = set()
+        self.telegram = None
+        self.voice_seen = {}
         register(self)
+        from .control import register_control
+        register_control(self)
 
     def event_lock(self, event):
         return self.locks.setdefault(event, asyncio.Lock())
@@ -122,10 +74,20 @@ class FamilyBot(commands.Bot):
             if event["message"]:
                 self.add_view(EventView(self, event["id"]), message_id=event["message"])
                 self.dirty.add(event["id"])
+        from .control import ControlView
+        self.add_view(ControlView(self))
         self.reminders.start()
+
+    async def on_voice_state_update(self, member, before, after):
+        if before.channel != after.channel:
+            for key in list(self.voice_seen):
+                if key[1] == member.id:
+                    self.voice_seen.pop(key, None)
 
     async def on_ready(self):
         self.set_state("Подключён")
+        for guild in self.guilds:
+            await self.call("sync_members", guild.id, [(m.id, m.display_name) for m in guild.members if not m.bot])
         try:
             await self.tree.sync()
             LOG.info("Команды Discord синхронизированы")
@@ -133,6 +95,7 @@ class FamilyBot(commands.Bot):
             LOG.warning("Не удалось синхронизировать команды Discord")
 
     async def on_disconnect(self):
+        self.voice_seen.clear()
         self.set_state("Переподключение")
 
     async def close(self):
@@ -140,44 +103,92 @@ class FamilyBot(commands.Bot):
         await super().close()
 
     async def checked_event(self, interaction, number, *, manage=False):
+        if interaction.guild_id is None:
+            raise ValueError("Действие доступно только на сервере.")
         event = await self.call("event", number, interaction.guild_id)
         if not event:
             raise ValueError("Сбор не найден на этом сервере.")
-        if manage and not await self.can_manage(interaction, event["organizer"]):
-            raise ValueError("Требуются права организатора этого сбора или управления сервером.")
+        if manage:
+            if await self.tier(interaction) >= 2:
+                return event
+            if not (await self.tier(interaction) >= 1 and interaction.user.id == event["organizer"]
+                    or await self.call("manager", number, interaction.user.id)):
+                raise ValueError("У вас нет полномочий для управления этим сбором.")
         return event
 
-    async def can_manage(self, interaction, organizer=None):
-        if interaction.user.guild_permissions.manage_guild:
-            return True
+    async def tier(self, interaction):
         settings = await self.call("settings", interaction.guild_id)
-        has_role = any(role.id == settings["organizer_role"] for role in interaction.user.roles)
-        return has_role and (organizer is None or interaction.user.id == organizer)
+        roles = {role.id for role in interaction.user.roles}
+        access = settings["access"]
+        if interaction.user.guild_permissions.manage_guild or roles.intersection(access.get("admin", [])):
+            return 3
+        if roles.intersection(access.get("lead", [])):
+            return 2
+        if roles.intersection(access.get("caller", []) + [settings["organizer_role"]]):
+            return 1
+        return 0
+
+    async def can_manage(self, interaction, organizer=None):
+        tier = await self.tier(interaction)
+        return tier >= 2 or tier == 1 and (organizer is None or organizer == interaction.user.id)
+
+    async def player_action(self, guild, number, member, action):
+        if not guild or not await self.call("event", number, guild.id):
+            raise ValueError("Сбор не найден на этом сервере.")
+        if member.bot or member.pending:
+            raise ValueError("Регистрация доступна участникам сервера.")
+        async with self.event_lock(number):
+            settings = await self.call("settings", guild.id)
+            family = settings.get("family_roles", [])
+            if family and action != "leave" and not {role.id for role in member.roles}.intersection(family):
+                raise ValueError("Требуется роль участника семьи.")
+            if action == "join":
+                reserve = await self.call("signup", number, member.id, member.display_name,
+                                          {role.id for role in member.roles})
+                message = "Вы в резерве." if reserve else "Вы в основном составе."
+            elif action == "leave":
+                left = await self.call("leave", number, member.id)
+                message = "Вы покинули сбор." if left else "Вы не записаны на этот сбор."
+            elif action == "check":
+                checked = await self.call("checkin", number, member.id)
+                message = "Отметка сохранена." if checked else "Вы уже отметились."
+            else:
+                raise ValueError("Неизвестное действие.")
+            try:
+                await self.refresh(number)
+            except (discord.HTTPException, OSError):
+                LOG.warning("Карточка сбора №%s ожидает обновления", number)
+        return message
 
     async def embed(self, event):
         settings = await self.call("settings", event["guild"])
-        state = event["state"]
-        color = {"cancelled": 0xD85D6A, "completed": 0x52BA8A}.get(state, THEMES[settings["theme"]])
-        card = discord.Embed(
-            title=f"№{event['id']} · {event['title']}",
-            description=event["description"] or None, color=color,
-        )
+        config = await self.call("registration", event["id"])
+        players = await self.call("lineup", event["id"])
+        primary = [row["member"] for row in players if not row["reserved"]]
+        reserve = [row["member"] for row in players if row["reserved"]]
+        card = discord.Embed(title=f"GARPI | {event['title'].upper()}"[:256],
+                             description=event["description"] or None, color=THEMES["Красный"])
         if settings["logo"]:
             card.set_thumbnail(url=settings["logo"])
-        card.set_author(name="Majestic Family Control")
-        card.add_field(name="Начало", value=f"<t:{event['starts']}:F> · <t:{event['starts']}:R>", inline=False)
-        card.add_field(name="Место встречи", value=event["place"])
-        card.add_field(name="Организатор", value=f"<@{event['organizer']}>")
-        card.add_field(name="Тип", value=event["kind"])
-        card.add_field(name="Участие", value="Обязательно" if event["mandatory"] else "Добровольно")
-        card.add_field(name="Статус", value=STATES[state])
-        rows = await self.call("report", event["guild"], None, None, event["id"])
-        totals = summarize(rows)
-        answered = totals["Будут"] + totals["Отказы"] + totals["Опоздают"]
-        card.add_field(name=f"Ответили {answered} из {answered + totals['Без ответа']}",
-                       value=" · ".join(f"{label} **{totals[label]}**"
-                                        for label in ("Будут", "Отказы", "Опоздают")), inline=False)
-        card.set_footer(text="Экстренный сбор" if event["emergency"] else f"Сбор №{event['id']}")
+        card.add_field(name="Создал", value=f"<@{event['organizer']}>")
+        card.add_field(name="Дата", value=f"<t:{event['starts']}:F> · <t:{event['starts']}:R>", inline=False)
+        card.add_field(name="Место", value=event["place"])
+        card.add_field(name="Роли", value=" ".join(f"<@&{role}>" for role in config["roles"][:20]) or "Все участники сервера")
+        if config["voice"]:
+            card.add_field(name="Голосовой канал", value=f"<#{config['voice']}>")
+        state = STATES[event["state"]] if event["state"] != "active" else (
+            "Запись закрыта" if config["closed"] else "Запись открыта")
+        card.add_field(name="Статус", value=state + (" · Обязательно" if event["mandatory"] else ""))
+        for label, ids in ((f"Участники ({len(primary)}/{config['capacity']})", primary),
+                           (f"Резерв ({len(reserve)})", reserve)):
+            lines = [f"{index}. <@{member}>" for index, member in enumerate(ids[:27], 1)]
+            if len(ids) > 27:
+                lines.append(f"… и ещё {len(ids) - 27}")
+            card.add_field(name=label, value="\n".join(lines) or "—", inline=False)
+        card.add_field(name="Свободных мест", value=str(max(0, config["capacity"] - len(primary))))
+        if config["closes"] and state == "Запись открыта":
+            card.add_field(name="Закрытие записи", value=f"<t:{config['closes']}:f>")
+        card.set_footer(text=f"GARPI FAMILY • Сбор №{event['id']:03d}")
         return card
 
     async def channel(self, channel_id):
@@ -192,10 +203,15 @@ class FamilyBot(commands.Bot):
             view = EventView(self, number) if event["state"] == "active" else None
             await message.edit(embed=await self.embed(event), view=view, allowed_mentions=QUIET)
         self.dirty.discard(number)
+        if self.telegram:
+            await self.telegram.refresh(event)
 
     @tasks.loop(seconds=15, reconnect=True)
     async def reminders(self):
         now = int(time.time())
+        self.dirty.update(await self.call("auto_close", now))
+        from .control import maintenance
+        await maintenance(self, now)
         pending = await asyncio.to_thread(lambda: list(self.store.pending(now)))
         for event, slot in pending:
             number = event["id"]
@@ -206,7 +222,8 @@ class FamilyBot(commands.Bot):
                     channel = await self.channel(event["channel"])
                     settings = await self.call("settings", event["guild"])
                     role = channel.guild.get_role(event["role"])
-                    ping = not settings["test"] and not event["emergency"]
+                    ping = (not settings["test"] and not event["emergency"]
+                            and await self.call("emergency_allowed", event["guild"], now))
                     mention = self.role_mention(channel, role, ping)
                     when = f"Начало через {slot} мин." if slot else "Сбор начинается."
                     await channel.send(f"{mention} **Сбор №{number}** · {when}\n"
@@ -253,8 +270,8 @@ def register(bot):
     @app_commands.guild_only()
     async def create(interaction: discord.Interaction, название: str, описание: str,
                      время: str, место: str, тип: str, обязательный: bool,
-                     роль: discord.Role, канал: discord.TextChannel,
-                     организатор: discord.Member | None = None, экстренный: bool = False):
+                     роль: discord.Role, канал: discord.TextChannel | None = None,
+                     организатор: discord.Member | None = None, экстренный: bool = False, мест: app_commands.Range[int, 1, 500] = 30):
         await interaction.response.defer(ephemeral=True, thinking=True)
         if not await bot.can_manage(interaction):
             raise ValueError("Создавать сборы могут организаторы и администраторы.")
@@ -263,6 +280,12 @@ def register(bot):
             raise ValueError("Назначать другого организатора может администратор.")
         if роль.is_default() or роль.managed:
             raise ValueError("Выберите обычную роль участников.")
+        settings = await bot.call("settings", interaction.guild_id)
+        public = settings["channels"].get("public")
+        if public:
+            канал = interaction.guild.get_channel(public)
+        if not isinstance(канал, discord.TextChannel):
+            raise ValueError("Настройте публичный канал или укажите канал в команде.")
         missing = missing_permissions(канал)
         if missing:
             raise ValueError("В выбранном канале не хватает прав бота · " + ", ".join(missing))
@@ -279,6 +302,8 @@ def register(bot):
                                 role=роль.id, title=название, description=описание, starts=starts,
                                 place=место, kind=тип, mandatory=обязательный, emergency=экстренный,
                                 members=[(m.id, m.display_name) for m in роль.members if not m.bot])
+        await bot.call("set_registration", number, organizer.id, capacity=мест)
+        await bot.call("audit", interaction.guild_id, number, interaction.user.id, "Создан сбор")
         try:
             await publish(bot, number, канал, роль, settings)
         except (discord.HTTPException, OSError):
@@ -298,10 +323,10 @@ def register(bot):
                 raise ValueError("Сбор уже опубликован или закрыт.")
             channel = await bot.channel(event["channel"])
             # Adopt a recent message if delivery succeeded before the local write.
-            marker = f"mfc:{номер}:yes"
+            markers = {f"garpi:{номер}:join", f"mfc:{номер}:yes"}
             async for message in channel.history(limit=100):
                 if message.author.id == bot.user.id and any(
-                    getattr(component, "custom_id", None) == marker
+                    getattr(component, "custom_id", None) in markers
                     for row in message.components for component in row.children
                 ):
                     await bot.call("message", номер, message.id)
@@ -322,7 +347,7 @@ def register(bot):
             await feedback(interaction, "Предстоящих сборов нет.")
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        for first in range(0, len(lines), 6):
+        for first in range(0, min(len(lines), 30), 6):
             await feedback(interaction, "\n".join(lines[first:first + 6]))
 
     @tree.command(name="изменить_сбор", description="Изменить сведения о сборе или перенести его")
@@ -344,6 +369,9 @@ def register(bot):
                                     тип if тип is not None else row["kind"], обязательный)
             if not result:
                 raise ValueError("Изменять можно только открытый сбор.")
+            if starts != row["starts"]:
+                await bot.call("notify", номер, "rescheduled")
+            await bot.call("audit", interaction.guild_id, номер, interaction.user.id, "Изменён сбор")
             await refresh_after_write(bot, interaction, номер)
 
     @tree.command(name="закрыть_сбор", description="Отменить или завершить сбор")
@@ -356,19 +384,27 @@ def register(bot):
             await bot.checked_event(interaction, номер, manage=True)
             if not await bot.call("transition", номер, действие.value):
                 raise ValueError("Сбор уже закрыт.")
+            if действие.value == "cancelled":
+                await bot.call("notify", номер, "cancelled")
+            await bot.call("audit", interaction.guild_id, номер, interaction.user.id, STATES[действие.value])
             await refresh_after_write(bot, interaction, номер)
 
     @tree.command(name="присутствие", description="Подтвердить фактическое присутствие участника")
     @app_commands.guild_only()
-    async def attendance(interaction: discord.Interaction, номер: int, участник: discord.Member):
-        await bot.checked_event(interaction, номер, manage=True)
-        await bot.call("confirm", номер, участник.id, interaction.user.id)
+    async def attendance(interaction: discord.Interaction, номер: int, участник: discord.Member, присутствовал: bool = True):
+        event = await bot.checked_event(interaction, номер, manage=True)
+        if not await bot.can_manage(interaction, event["organizer"]):
+            raise ValueError("Корректировать посещаемость может коллер этого сбора или руководство.")
+        await bot.call("confirm", номер, участник.id, interaction.user.id, присутствовал)
+        await bot.call("audit", interaction.guild_id, номер, interaction.user.id, "Скорректирована явка")
         await feedback(interaction, "Присутствие подтверждено.")
 
     @tree.command(name="статистика", description="Общие или индивидуальные итоги сборов")
     @app_commands.guild_only()
     async def statistics(interaction: discord.Interaction, участник: discord.Member | None = None,
                          дней: app_commands.Range[int, 1, 365] | None = None):
+        if await bot.tier(interaction) == 0:
+            участник = interaction.user
         rows = await bot.call("report", interaction.guild_id, дней, участник.id if участник else None)
         settings = await bot.call("settings", interaction.guild_id)
         card = discord.Embed(title="Статистика сборов", color=THEMES[settings["theme"]])
@@ -378,12 +414,11 @@ def register(bot):
 
     @tree.command(name="настройки", description="Настроить сервер и проверить разрешения бота")
     @app_commands.guild_only()
-    @app_commands.default_permissions(manage_guild=True)
     async def settings(interaction: discord.Interaction, пояс: str | None = None,
                        интервалы: str | None = None, тема: str | None = None, логотип: str | None = None,
                        организаторы: discord.Role | None = None, тест: bool | None = None):
-        if not interaction.user.guild_permissions.manage_guild:
-            raise ValueError("Требуется право «Управлять сервером».")
+        if await bot.tier(interaction) < 3:
+            raise ValueError("Требуются права администратора Garpi.")
         updates = {}
         if пояс is not None:
             try:
@@ -422,11 +457,11 @@ def register(bot):
                        f"Тема · {current['theme']}\nТестовый режим · {'да' if current['test'] else 'нет'}\n"
                        f"Права бота в канале · {', '.join(missing) if missing else 'достаточно'}")
 
-    @tree.command(name="помощь", description="Справка по командам Majestic Family Control")
+    @tree.command(name="помощь", description="Справка по командам Garpi Helper")
     @app_commands.guild_only()
     async def help_command(interaction: discord.Interaction):
         settings = await bot.call("settings", interaction.guild_id)
-        card = discord.Embed(title="Majestic Family Control", color=THEMES[settings["theme"]])
+        card = discord.Embed(title="Garpi Helper", color=THEMES[settings["theme"]])
         card.description = "\n".join(f"**/{command.name}** · {command.description}" for command in tree.get_commands())
         await interaction.response.send_message(embed=card, ephemeral=True)
 
@@ -435,7 +470,7 @@ def register(bot):
     async def link_code(interaction: discord.Interaction):
         code = await bot.call("issue_code", interaction.user.id)
         await feedback(interaction, f"Код на 10 минут · `{code}`\n"
-                       "Приём кода в Telegram недоступен до подключения интеграции.")
+                       "Отправьте код Telegram-боту командой /link КОД.")
 
 
 async def refresh_after_write(bot, interaction, number):
@@ -459,8 +494,10 @@ def missing_permissions(channel):
 async def publish(bot, number, channel, role, settings, quiet=False):
     event = await bot.call("event", number)
     mention = bot.role_mention(channel, role, not quiet and not settings["test"])
-    if mention and event["emergency"] and not await bot.call("emergency_allowed", event["guild"], int(time.time())):
+    if mention and not await bot.call("emergency_allowed", event["guild"], int(time.time())):
         mention = ""
     message = await channel.send(mention or None, embed=await bot.embed(event), view=EventView(bot, number),
                                  allowed_mentions=discord.AllowedMentions(roles=[role] if mention else False))
     await bot.call("message", number, message.id)
+    if bot.telegram:
+        await bot.telegram.announce(await bot.call("event", number))
