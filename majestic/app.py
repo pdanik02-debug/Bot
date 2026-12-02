@@ -74,11 +74,16 @@ class BotThread(QThread):
 
     async def serve(self):
         self.loop = asyncio.get_running_loop()
+        self.loop.set_exception_handler(self.log_async_error)
         self.state.emit("Подключение")
         async with FamilyBot(self.store, self.state.emit) as self.bot:
             if not self.stop_requested:
                 await self.bot.start(self.token, reconnect=True)
         self.state.emit("Остановлен")
+
+    @staticmethod
+    def log_async_error(_loop, context):
+        LOG.error("Ошибка фоновой задачи Discord (%s)", type(context.get("exception")).__name__)
 
     def stop(self):
         self.stop_requested = True

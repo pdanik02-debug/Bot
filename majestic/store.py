@@ -103,13 +103,13 @@ class Store:
             return event
 
     @staticmethod
-    def validate(title, description, starts, place, kind):
+    def validate(title, description, starts, place, kind, *, check_start=True):
         if not all(value.strip() for value in (title, place, kind)):
             raise ValueError("Укажите название, место и тип сбора.")
         if any(len(value) > limit for value, limit in
                ((title, 150), (description, 1500), (place, 250), (kind, 80))):
             raise ValueError("Превышена допустимая длина поля.")
-        if starts < int(time.time()):
+        if check_start and starts < int(time.time()):
             raise ValueError("Укажите время в будущем.")
 
     def event(self, event, guild=None):
@@ -124,13 +124,18 @@ class Store:
                 AND (? IS NULL OR (state='active')=?) ORDER BY starts,id
             """, (guild, guild, active, active)).fetchall()
 
-    def edit(self, event, title, description, starts, place, kind):
-        self.validate(title, description, starts, place, kind)
+    def edit(self, event, title, description, starts, place, kind, mandatory=None):
         with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT starts FROM events WHERE id=? AND state='active'", (event,)).fetchone()
+            if not row:
+                return False
+            self.validate(title, description, starts, place, kind, check_start=starts != row["starts"])
             return db.execute("""
-                UPDATE events SET title=?, description=?, revision=revision+(starts<>?), starts=?, place=?, kind=?
+                UPDATE events SET title=?, description=?, revision=revision+(starts<>?), starts=?, place=?, kind=?,
+                    mandatory=COALESCE(?,mandatory)
                 WHERE id=? AND state='active'
-            """, (title, description, starts, starts, place, kind, event)).rowcount == 1
+            """, (title, description, starts, starts, place, kind, mandatory, event)).rowcount == 1
 
     def transition(self, event, state):
         if state not in ("cancelled", "completed"):

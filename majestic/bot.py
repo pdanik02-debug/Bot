@@ -89,7 +89,7 @@ class EventView(discord.ui.View):
         except ValueError as exc:
             await interaction.followup.send(str(exc), ephemeral=True)
             return
-        await interaction.followup.send(f"Ответ сохранён · {STATUS[status]}", ephemeral=True)
+        await feedback(interaction, f"Ответ сохранён · {STATUS[status]}")
 
     async def on_error(self, interaction, error, item):
         LOG.error("Ошибка кнопки сбора №%s (%s)", self.event, type(error).__name__)
@@ -121,8 +121,7 @@ class FamilyBot(commands.Bot):
         for event in await self.call("events"):
             if event["message"]:
                 self.add_view(EventView(self, event["id"]), message_id=event["message"])
-                if event["state"] == "active":
-                    self.dirty.add(event["id"])
+                self.dirty.add(event["id"])
         self.reminders.start()
 
     async def on_ready(self):
@@ -319,13 +318,18 @@ def register(bot):
         rows = await bot.call("events", interaction.guild_id, True)
         lines = [f"№{row['id']} · {discord.utils.escape_markdown(row['title'])} · <t:{row['starts']}:f>"
                  for row in rows if row["starts"] >= time.time()]
-        await feedback(interaction, "\n".join(lines[:8]) or "Предстоящих сборов нет.")
+        if not lines:
+            await feedback(interaction, "Предстоящих сборов нет.")
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        for first in range(0, len(lines), 6):
+            await feedback(interaction, "\n".join(lines[first:first + 6]))
 
     @tree.command(name="изменить_сбор", description="Изменить сведения о сборе или перенести его")
     @app_commands.guild_only()
     async def edit(interaction: discord.Interaction, номер: int, название: str | None = None,
                    описание: str | None = None, время: str | None = None,
-                   место: str | None = None, тип: str | None = None):
+                   место: str | None = None, тип: str | None = None, обязательный: bool | None = None):
         await interaction.response.defer(ephemeral=True, thinking=True)
         async with bot.event_lock(номер):
             row = await bot.checked_event(interaction, номер, manage=True)
@@ -337,7 +341,7 @@ def register(bot):
             result = await bot.call("edit", номер, название if название is not None else row["title"],
                                     описание if описание is not None else row["description"], starts,
                                     место if место is not None else row["place"],
-                                    тип if тип is not None else row["kind"])
+                                    тип if тип is not None else row["kind"], обязательный)
             if not result:
                 raise ValueError("Изменять можно только открытый сбор.")
             await refresh_after_write(bot, interaction, номер)
@@ -366,7 +370,8 @@ def register(bot):
     async def statistics(interaction: discord.Interaction, участник: discord.Member | None = None,
                          дней: app_commands.Range[int, 1, 365] | None = None):
         rows = await bot.call("report", interaction.guild_id, дней, участник.id if участник else None)
-        card = discord.Embed(title="Статистика сборов", color=THEMES["Золото"])
+        settings = await bot.call("settings", interaction.guild_id)
+        card = discord.Embed(title="Статистика сборов", color=THEMES[settings["theme"]])
         for label, value in summarize(rows).items():
             card.add_field(name=label, value=str(value))
         await interaction.response.send_message(embed=card, ephemeral=True)
@@ -420,7 +425,8 @@ def register(bot):
     @tree.command(name="помощь", description="Справка по командам Majestic Family Control")
     @app_commands.guild_only()
     async def help_command(interaction: discord.Interaction):
-        card = discord.Embed(title="Majestic Family Control", color=THEMES["Золото"])
+        settings = await bot.call("settings", interaction.guild_id)
+        card = discord.Embed(title="Majestic Family Control", color=THEMES[settings["theme"]])
         card.description = "\n".join(f"**/{command.name}** · {command.description}" for command in tree.get_commands())
         await interaction.response.send_message(embed=card, ephemeral=True)
 
