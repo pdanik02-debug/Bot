@@ -1,0 +1,276 @@
+import csv
+import hashlib
+import json
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+DEFAULTS = {
+    "zone": "Europe/Moscow", "intervals": [60, 30, 15, 5, 0],
+    "theme": "Золото", "logo": "", "organizer_role": 0, "test": True,
+}
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings(guild INTEGER PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS events(
+ id INTEGER PRIMARY KEY, guild INTEGER NOT NULL, channel INTEGER NOT NULL,
+ organizer INTEGER NOT NULL, role INTEGER NOT NULL, title TEXT NOT NULL,
+ description TEXT NOT NULL, starts INTEGER NOT NULL, place TEXT NOT NULL,
+ kind TEXT NOT NULL, mandatory INTEGER NOT NULL, emergency INTEGER NOT NULL,
+ state TEXT NOT NULL DEFAULT 'active', message INTEGER, revision INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS members(
+ guild INTEGER, member INTEGER, name TEXT NOT NULL, PRIMARY KEY(guild, member)
+);
+CREATE TABLE IF NOT EXISTS roster(
+ event INTEGER REFERENCES events, member INTEGER, PRIMARY KEY(event, member)
+);
+CREATE TABLE IF NOT EXISTS replies(
+ event INTEGER REFERENCES events, member INTEGER, status TEXT NOT NULL,
+ reason TEXT NOT NULL, PRIMARY KEY(event, member)
+);
+CREATE TABLE IF NOT EXISTS reply_history(
+ event INTEGER REFERENCES events, member INTEGER, status TEXT, reason TEXT, recorded INTEGER
+);
+CREATE TABLE IF NOT EXISTS attendance(
+ event INTEGER REFERENCES events, member INTEGER, confirmed_by INTEGER,
+ PRIMARY KEY(event, member)
+);
+CREATE TABLE IF NOT EXISTS deliveries(
+ event INTEGER REFERENCES events, revision INTEGER, slot TEXT, claimed INTEGER,
+ PRIMARY KEY(event, revision, slot)
+);
+CREATE TABLE IF NOT EXISTS emergency(guild INTEGER PRIMARY KEY, sent INTEGER);
+CREATE TABLE IF NOT EXISTS links(discord INTEGER PRIMARY KEY, telegram INTEGER UNIQUE);
+CREATE TABLE IF NOT EXISTS codes(digest TEXT PRIMARY KEY, discord INTEGER UNIQUE, expires INTEGER);
+"""
+
+
+def parse_date(value, zone):
+    local = datetime.strptime(value, "%d.%m.%Y %H:%M")
+    tz = ZoneInfo(zone)
+    first = local.replace(tzinfo=tz, fold=0)
+    second = local.replace(tzinfo=tz, fold=1)
+    if first.utcoffset() != second.utcoffset():
+        raise ValueError("Это время неоднозначно или отсутствует в выбранном часовом поясе.")
+    return int(first.timestamp())
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        with self.db() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(SCHEMA)
+
+    @contextmanager
+    def db(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA foreign_keys=ON")
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def settings(self, guild):
+        with self.db() as db:
+            row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
+            return DEFAULTS | (json.loads(row[0]) if row else {})
+
+    def update_settings(self, guild, **updates):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
+            data = (json.loads(row[0]) if row else {}) | updates
+            db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (guild, json.dumps(data)))
+
+    def create(self, *, guild, channel, organizer, role, title, description, starts,
+               place, kind, mandatory, emergency, members):
+        self.validate(title, description, starts, place, kind)
+        with self.db() as db:
+            event = db.execute("""
+                INSERT INTO events(guild,channel,organizer,role,title,description,starts,place,kind,mandatory,emergency)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            """, (guild, channel, organizer, role, title, description, starts, place,
+                  kind, mandatory, emergency)).lastrowid
+            db.executemany("INSERT OR REPLACE INTO members VALUES(?,?,?)",
+                           ((guild, member, name) for member, name in members))
+            db.executemany("INSERT INTO roster VALUES(?,?)", ((event, member) for member, _ in members))
+            return event
+
+    @staticmethod
+    def validate(title, description, starts, place, kind):
+        if not all(value.strip() for value in (title, place, kind)):
+            raise ValueError("Укажите название, место и тип сбора.")
+        if any(len(value) > limit for value, limit in
+               ((title, 150), (description, 1500), (place, 250), (kind, 80))):
+            raise ValueError("Превышена допустимая длина поля.")
+        if starts < int(time.time()):
+            raise ValueError("Укажите время в будущем.")
+
+    def event(self, event, guild=None):
+        with self.db() as db:
+            return db.execute("SELECT * FROM events WHERE id=? AND (? IS NULL OR guild=?)",
+                              (event, guild, guild)).fetchone()
+
+    def events(self, guild=None, active=None):
+        with self.db() as db:
+            return db.execute("""
+                SELECT * FROM events WHERE (? IS NULL OR guild=?)
+                AND (? IS NULL OR (state='active')=?) ORDER BY starts,id
+            """, (guild, guild, active, active)).fetchall()
+
+    def edit(self, event, title, description, starts, place, kind):
+        self.validate(title, description, starts, place, kind)
+        with self.db() as db:
+            return db.execute("""
+                UPDATE events SET title=?, description=?, revision=revision+(starts<>?), starts=?, place=?, kind=?
+                WHERE id=? AND state='active'
+            """, (title, description, starts, starts, place, kind, event)).rowcount == 1
+
+    def transition(self, event, state):
+        if state not in ("cancelled", "completed"):
+            raise ValueError("Недопустимый статус")
+        with self.db() as db:
+            return db.execute("UPDATE events SET state=? WHERE id=? AND state='active'",
+                              (state, event)).rowcount == 1
+
+    def message(self, event, message):
+        with self.db() as db:
+            db.execute("UPDATE events SET message=? WHERE id=?", (message, event))
+
+    def reply(self, event, member, name, status, reason=""):
+        if status not in ("yes", "no", "late"):
+            raise ValueError("Недопустимый ответ")
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT guild,state FROM events WHERE id=?", (event,)).fetchone()
+            if not row or row["state"] != "active":
+                raise ValueError("Ответы на этот сбор закрыты.")
+            db.execute("INSERT OR REPLACE INTO members VALUES(?,?,?)", (row["guild"], member, name))
+            db.execute("INSERT OR IGNORE INTO roster VALUES(?,?)", (event, member))
+            result = db.execute("""
+                INSERT INTO replies VALUES(?,?,?,?) ON CONFLICT(event,member) DO UPDATE
+                SET status=excluded.status,reason=excluded.reason
+                WHERE replies.status<>excluded.status OR replies.reason<>excluded.reason
+            """, (event, member, status, reason))
+            if result.rowcount:
+                db.execute("INSERT INTO reply_history VALUES(?,?,?,?,?)",
+                           (event, member, status, reason, int(time.time())))
+
+    def confirm(self, event, member, by):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT state,starts FROM events WHERE id=?", (event,)).fetchone()
+            if not row or row["state"] == "cancelled" or row["starts"] > time.time():
+                raise ValueError("Посещаемость доступна после начала сбора.")
+            db.execute("INSERT OR IGNORE INTO roster VALUES(?,?)", (event, member))
+            db.execute("INSERT OR REPLACE INTO attendance VALUES(?,?,?)", (event, member, by))
+
+    def report(self, guild=None, days=None, member=None, event=None):
+        since = int(time.time() - timedelta(days=days).total_seconds()) if days else None
+        with self.db() as db:
+            return db.execute("""
+                SELECT e.id,e.guild,e.title,e.starts,e.state,r.member,
+                       COALESCE(m.name, CAST(r.member AS TEXT)) AS name,
+                       p.status, a.confirmed_by IS NOT NULL AS present
+                FROM events e LEFT JOIN roster r ON r.event=e.id
+                LEFT JOIN members m ON m.guild=e.guild AND m.member=r.member
+                LEFT JOIN replies p ON p.event=e.id AND p.member=r.member
+                LEFT JOIN attendance a ON a.event=e.id AND a.member=r.member
+                WHERE (? IS NULL OR e.guild=?) AND (? IS NULL OR e.id=?)
+                  AND (? IS NULL OR r.member=?) AND (? IS NULL OR e.starts BETWEEN ? AND ?)
+                ORDER BY e.starts DESC, e.id, r.member
+            """, (guild, guild, event, event, member, member, since, since, int(time.time()))).fetchall()
+
+    def pending(self, now):
+        for event in self.events(active=True):
+            if not event["message"] or now > event["starts"] + 120:
+                continue
+            intervals = self.settings(event["guild"])["intervals"]
+            due = [slot for slot in intervals if 0 <= now - (event["starts"] - slot * 60) <= 120]
+            if due:
+                yield event, min(due)
+
+    def claim(self, event, revision, slot, now):
+        with self.db() as db:
+            return db.execute("""
+                INSERT OR IGNORE INTO deliveries SELECT id,revision,?,? FROM events
+                WHERE id=? AND revision=? AND state='active'
+            """, (str(slot), now, event, revision)).rowcount == 1
+
+    def emergency_allowed(self, guild, now):
+        with self.db() as db:
+            return db.execute("""
+                INSERT INTO emergency VALUES(?,?) ON CONFLICT(guild) DO UPDATE SET sent=excluded.sent
+                WHERE emergency.sent<=excluded.sent-1800
+            """, (guild, now)).rowcount == 1
+
+    def backup(self, destination):
+        with self.db() as source:
+            target = sqlite3.connect(destination)
+            try:
+                source.backup(target)
+            finally:
+                target.close()
+
+    def issue_code(self, discord):
+        code = secrets.token_hex(16)
+        with self.db() as db:
+            db.execute("INSERT OR REPLACE INTO codes VALUES(?,?,?)",
+                       (hashlib.sha256(code.encode()).hexdigest(), discord, int(time.time()) + 600))
+        return code
+
+    def consume_code(self, code, telegram):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            digest = hashlib.sha256(code.strip().encode()).hexdigest()
+            row = db.execute("SELECT discord FROM codes WHERE digest=? AND expires>=?",
+                             (digest, int(time.time()))).fetchone()
+            if not row:
+                return None
+            try:
+                db.execute("INSERT INTO links VALUES(?,?)", (row[0], telegram))
+            except sqlite3.IntegrityError:
+                return None
+            db.execute("DELETE FROM codes WHERE digest=?", (digest,))
+            return row[0]
+
+    def reply_telegram(self, event, telegram, name, status, reason=""):
+        with self.db() as db:
+            row = db.execute("SELECT discord FROM links WHERE telegram=?", (telegram,)).fetchone()
+            enrolled = row and db.execute("SELECT 1 FROM roster WHERE event=? AND member=?",
+                                         (event, row[0])).fetchone()
+        if not enrolled:
+            raise ValueError("Участник не привязан к этому сбору.")
+        self.reply(event, row[0], name, status, reason)
+
+
+def summarize(rows):
+    return {
+        "Сборов": len({row["id"] for row in rows}),
+        "Будут": sum(row["status"] == "yes" for row in rows),
+        "Отказы": sum(row["status"] == "no" for row in rows),
+        "Опоздают": sum(row["status"] == "late" for row in rows),
+        "Без ответа": sum(row["member"] is not None and row["status"] is None for row in rows),
+        "Присутствовали": sum(row["present"] for row in rows),
+    }
+
+
+def write_csv(path, rows):
+    def cell(value):
+        if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+            return "'" + value
+        return value
+    with open(path, "w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle, delimiter=";")
+        writer.writerow(["Номер", "Сервер", "Название", "Начало UTC", "Участник", "Ответ", "Присутствие"])
+        for row in rows:
+            writer.writerow([row["id"], row["guild"], cell(row["title"]),
+                             datetime.fromtimestamp(row["starts"], timezone.utc).isoformat(),
+                             cell(row["name"]), {"yes": "Буду", "no": "Не буду", "late": "Опоздаю"}.get(row["status"], ""),
+                             "Да" if row["present"] else ""])
