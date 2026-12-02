@@ -39,7 +39,7 @@ jobs:
         shell: pwsh
         run: |
           $exe = 'dist/GarpiHelper.exe'
-          $env:QT_QPA_PLATFORM = 'offscreen'
+          $env:QT_QPA_PLATFORM = 'windows'
           $process = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru
           if (-not $process.WaitForExit(90000)) {
             taskkill /PID $process.Id /T /F
@@ -53,7 +53,7 @@ jobs:
       - name: Снять экраны Windows
         shell: pwsh
         run: |
-          $env:QT_QPA_PLATFORM = 'offscreen'
+          $env:QT_QPA_PLATFORM = 'windows'
           python scripts/capture_ui.py dist/GarpiHelper-Screenshots
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path dist/GarpiHelper-Screenshots/*.png -DestinationPath dist/GarpiHelper-Screenshots.zip

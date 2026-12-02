@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -307,6 +308,22 @@ class Window(QMainWindow):
             QApplication.instance().quit()
 
 
+def configure_fonts(app):
+    if sys.platform != "win32" or app.platformName() != "offscreen":
+        return
+    from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics
+    font_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Fonts"
+    loaded = [QFontDatabase.addApplicationFont(str(font_dir / name))
+              for name in ("segoeui.ttf", "segoeuib.ttf", "arial.ttf", "arialbd.ttf")]
+    families = {family for font_id in loaded if font_id >= 0
+                for family in QFontDatabase.applicationFontFamilies(font_id)}
+    for family in ("Segoe UI", "Arial"):
+        if family in families and QFontMetrics(QFont(family)).inFont("Я"):
+            app.setFont(QFont(family, 10))
+            return
+    raise RuntimeError("Qt offscreen не загрузил шрифт с кириллицей.")
+
+
 def main():
     from logging.handlers import RotatingFileHandler
     from tempfile import TemporaryDirectory
@@ -316,6 +333,7 @@ def main():
     temporary = TemporaryDirectory() if smoke else None
 
     app = QApplication(sys.argv)
+    configure_fonts(app)
     app.setApplicationName("MajesticFamilyControl")
     app.setQuitOnLastWindowClosed(False)
     app.setStyleSheet(STYLE)

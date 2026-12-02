@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication
 
+from majestic.app import configure_fonts
 from majestic.store import Store
 from majestic.ui import GarpiWindow, STYLE
 
@@ -59,6 +60,7 @@ def seed(store):
 
 def capture(folder):
     app = QApplication([])
+    configure_fonts(app)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     folder.mkdir(parents=True, exist_ok=True)
