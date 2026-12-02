@@ -232,10 +232,14 @@ class Registration:
             return db.execute("""SELECT * FROM action_log WHERE (? IS NULL OR guild=?)
                                  ORDER BY id DESC LIMIT 150""", (guild, guild)).fetchall()
 
-    def notify(self, event, kind):
+    @staticmethod
+    def _notify(db, event, kind, discord_sent=False):
+        db.execute("""INSERT INTO notification_queue(event,member,kind,discord_sent)
+                      SELECT event,member,?,? FROM signups WHERE event=?""", (kind, discord_sent, event))
+
+    def notify(self, event, kind, *, discord_sent=False):
         with self.db() as db:
-            db.execute("""INSERT INTO notification_queue(event,member,kind)
-                          SELECT event,member,? FROM signups WHERE event=?""", (kind, event))
+            self._notify(db, event, kind, discord_sent)
 
     def notify_announcement(self, event):
         with self.db() as db:

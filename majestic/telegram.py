@@ -195,7 +195,12 @@ class Telegram:
                             if await self.available(event, member):
                                 await self.send_card(event, link["telegram"], member.id)
                         else:
-                            text = NOTICES[item["kind"]]
+                            kind = item["kind"]
+                            if kind.startswith("start:"):
+                                slot = int(kind.split(":")[1])
+                                text = f"Начало через {slot} мин." if slot else "Сбор начинается."
+                            else:
+                                text = NOTICES[kind]
                             await self.client.send_message(link["telegram"], f"GARPI · Сбор №{item['event']}\n{text}")
                     except (TelegramAPIError, ValueError):
                         LOG.info("Уведомление Telegram недоступно")

@@ -226,6 +226,8 @@ class FamilyBot(commands.Bot):
                             and await self.call("emergency_allowed", event["guild"], now))
                     mention = self.role_mention(channel, role, ping)
                     when = f"Начало через {slot} мин." if slot else "Сбор начинается."
+                    if self.telegram:
+                        await self.call("notify", number, f"start:{slot}", discord_sent=True)
                     await channel.send(f"{mention} **Сбор №{number}** · {when}\n"
                                        f"https://discord.com/channels/{event['guild']}/{event['channel']}/{event['message']}",
                                        allowed_mentions=discord.AllowedMentions(roles=[role] if mention else False))
@@ -369,8 +371,6 @@ def register(bot):
                                     тип if тип is not None else row["kind"], обязательный)
             if not result:
                 raise ValueError("Изменять можно только открытый сбор.")
-            if starts != row["starts"]:
-                await bot.call("notify", номер, "rescheduled")
             await bot.call("audit", interaction.guild_id, номер, interaction.user.id, "Изменён сбор")
             await refresh_after_write(bot, interaction, номер)
 
@@ -381,11 +381,11 @@ def register(bot):
     async def close_event(interaction: discord.Interaction, номер: int, действие: discord.app_commands.Choice[str]):
         await interaction.response.defer(ephemeral=True, thinking=True)
         async with bot.event_lock(номер):
-            await bot.checked_event(interaction, номер, manage=True)
+            event = await bot.checked_event(interaction, номер, manage=True)
+            if not await bot.can_manage(interaction, event["organizer"]):
+                raise ValueError("Завершить или отменить сбор может его коллер или руководство.")
             if not await bot.call("transition", номер, действие.value):
                 raise ValueError("Сбор уже закрыт.")
-            if действие.value == "cancelled":
-                await bot.call("notify", номер, "cancelled")
             await bot.call("audit", interaction.guild_id, номер, interaction.user.id, STATES[действие.value])
             await refresh_after_write(bot, interaction, номер)
 

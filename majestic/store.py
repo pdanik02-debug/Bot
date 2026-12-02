@@ -136,18 +136,25 @@ class Store(Registration):
             if not row:
                 return False
             self.validate(title, description, starts, place, kind, check_start=starts != row["starts"])
-            return db.execute("""
+            db.execute("""
                 UPDATE events SET title=?, description=?, revision=revision+(starts<>?), starts=?, place=?, kind=?,
-                    mandatory=COALESCE(?,mandatory)
-                WHERE id=? AND state='active'
-            """, (title, description, starts, starts, place, kind, mandatory, event)).rowcount == 1
+                    mandatory=COALESCE(?,mandatory) WHERE id=?
+            """, (title, description, starts, starts, place, kind, mandatory, event))
+            if starts != row["starts"]:
+                db.execute("UPDATE registration_config SET closes=closes+? WHERE event=?",
+                           (starts - row["starts"], event))
+                self._notify(db, event, "rescheduled")
+            return True
 
     def transition(self, event, state):
         if state not in ("cancelled", "completed"):
             raise ValueError("Недопустимый статус")
         with self.db() as db:
-            return db.execute("UPDATE events SET state=? WHERE id=? AND state='active'",
-                              (state, event)).rowcount == 1
+            changed = db.execute("UPDATE events SET state=? WHERE id=? AND state='active'",
+                                 (state, event)).rowcount == 1
+            if changed and state == "cancelled":
+                self._notify(db, event, "cancelled")
+            return changed
 
     def message(self, event, message):
         with self.db() as db:

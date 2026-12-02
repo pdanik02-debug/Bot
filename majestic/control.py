@@ -153,8 +153,6 @@ class EventForm(SafeModal, title="Сведения о сборе"):
                 if not await self.bot.can_manage(interaction, current["organizer"]):
                     raise ValueError("Право на редактирование сбора отозвано.")
                 if await self.bot.call("edit", self.event, **data):
-                    if current["starts"] != starts:
-                        await self.bot.call("notify", self.event, "rescheduled")
                     await audit(self.bot, interaction, self.event, "Изменён сбор")
                     self.bot.dirty.add(self.event)
             await reply(interaction, "Сведения сохранены.")
@@ -168,6 +166,7 @@ class FormOptions(SafeView):
         super().__init__(timeout=300)
         self.bot, self.owner, self.data, self.emergency = bot, owner, data, emergency
         self.defaults = defaults
+        self.submitted = False
         self.options = {key: defaults.get(key, fallback) for key, fallback in
                         (("roles", []), ("priority_roles", []), ("role", 0), ("voice", 0))}
         for key, label, maximum in (("roles", "Допустимые роли", 10),
@@ -243,6 +242,9 @@ class RegistrationForm(SafeModal, title="Параметры регистраци
         data = dict(self.options.data, mandatory=mandatory == "да", emergency=self.options.emergency)
 
         async def commit(confirmed):
+            if self.options.submitted:
+                raise ValueError("Сбор из этой формы уже отправлен.")
+            self.options.submitted = True
             await create_event(bot, confirmed, data, config)
 
         preview = (f"**GARPI | {data['title']}**\n{data['description'][:600]}\n"
@@ -384,8 +386,6 @@ class EventControl(SafeView):
                             await bot.call("notify", number, key)
                     else:
                         changed = await bot.call("transition", number, key)
-                        if changed and key == "cancelled":
-                            await bot.call("notify", number, key)
                     if changed:
                         await audit(bot, confirmed, number, {
                             "tag": "Закрыта запись с уведомлением", "quiet": "Запись закрыта бесшумно",
