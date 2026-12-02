@@ -4,6 +4,7 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -88,7 +89,7 @@ class GarpiTests(unittest.TestCase):
 
     def test_migrate_original_schema_and_backup(self):
         old = self.path.with_name("old.sqlite3")
-        with sqlite3.connect(old) as db:
+        with closing(sqlite3.connect(old)) as db, db:
             db.executescript(SCHEMA)
             db.execute("""INSERT INTO events(id,guild,channel,organizer,role,title,description,starts,place,
                                              kind,mandatory,emergency,message)
@@ -103,7 +104,7 @@ class GarpiTests(unittest.TestCase):
         self.assertEqual(migrated.settings(11)["organizer_role"], 9)
         self.assertEqual(migrated.settings(11)["zone"], "Europe/Berlin")
         backup, = old.parent.glob("old.sqlite3.pre-garpi-*.sqlite3")
-        with sqlite3.connect(backup) as db:
+        with closing(sqlite3.connect(backup)) as db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT reason FROM replies").fetchone()[0], "причина")
         Store(old)
