@@ -161,35 +161,35 @@ class FamilyBot(commands.Bot):
         return message
 
     async def embed(self, event):
+        from .render import event_embed
         settings = await self.call("settings", event["guild"])
         config = await self.call("registration", event["id"])
         players = await self.call("lineup", event["id"])
-        primary = [row["member"] for row in players if not row["reserved"]]
-        reserve = [row["member"] for row in players if row["reserved"]]
-        card = discord.Embed(title=f"GARPI | {event['title'].upper()}"[:256],
-                             description=event["description"] or None, color=THEMES["Красный"])
-        if settings["logo"]:
-            card.set_thumbnail(url=settings["logo"])
-        card.add_field(name="Создал", value=f"<@{event['organizer']}>")
-        card.add_field(name="Дата", value=f"<t:{event['starts']}:F> · <t:{event['starts']}:R>", inline=False)
-        card.add_field(name="Место", value=event["place"])
-        card.add_field(name="Роли", value=" ".join(f"<@&{role}>" for role in config["roles"][:20]) or "Все участники сервера")
-        if config["voice"]:
-            card.add_field(name="Голосовой канал", value=f"<#{config['voice']}>")
-        state = STATES[event["state"]] if event["state"] != "active" else (
-            "Запись закрыта" if config["closed"] else "Запись открыта")
-        card.add_field(name="Статус", value=state + (" · Обязательно" if event["mandatory"] else ""))
-        for label, ids in ((f"Участники ({len(primary)}/{config['capacity']})", primary),
-                           (f"Резерв ({len(reserve)})", reserve)):
-            lines = [f"{index}. <@{member}>" for index, member in enumerate(ids[:27], 1)]
-            if len(ids) > 27:
-                lines.append(f"… и ещё {len(ids) - 27}")
-            card.add_field(name=label, value="\n".join(lines) or "—", inline=False)
-        card.add_field(name="Свободных мест", value=str(max(0, config["capacity"] - len(primary))))
-        if config["closes"] and state == "Запись открыта":
-            card.add_field(name="Закрытие записи", value=f"<t:{config['closes']}:f>")
-        card.set_footer(text=f"GARPI FAMILY • Сбор №{event['id']:03d}")
-        return card
+        return event_embed(event, config, players, {"logo": settings["logo"]} | settings.get("design", {}))
+
+    async def refresh_pages(self, event, channel):
+        from .render import overflow_texts
+        known = await self.call("event_pages", event["id"])
+        players = await self.call("lineup", event["id"])
+        settings = await self.call("settings", event["guild"])
+        texts = list(overflow_texts(event["id"], players, settings.get("design", {}).get("reserve", True)))
+        for page, text in enumerate(texts, 1):
+            if page in known:
+                message = channel.get_partial_message(known[page])
+                try:
+                    await message.edit(content=text, allowed_mentions=QUIET)
+                    continue
+                except discord.NotFound:
+                    pass
+            message = await channel.send(text, allowed_mentions=QUIET)
+            await self.call("event_pages", event["id"], page, message.id)
+        for page, message_id in known.items():
+            if page > len(texts):
+                try:
+                    await channel.get_partial_message(message_id).delete()
+                except discord.NotFound:
+                    pass
+                await self.call("event_pages", event["id"], page)
 
     async def channel(self, channel_id):
         return self.get_channel(channel_id) or await self.fetch_channel(channel_id)
@@ -202,6 +202,7 @@ class FamilyBot(commands.Bot):
             message = channel.get_partial_message(event["message"])
             view = EventView(self, number) if event["state"] == "active" else None
             await message.edit(embed=await self.embed(event), view=view, allowed_mentions=QUIET)
+            await self.refresh_pages(event, channel)
         self.dirty.discard(number)
         if self.telegram:
             await self.telegram.refresh(event)

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from .registration import Registration
+from .workspace import WorkspaceData
 
 DEFAULTS = {
     "zone": "Europe/Moscow", "intervals": [60, 30, 15, 5, 0],
@@ -61,13 +62,14 @@ def parse_date(value, zone):
     return int(first.timestamp())
 
 
-class Store(Registration):
+class Store(Registration, WorkspaceData):
     def __init__(self, path):
         self.path = path
         self.migrate()
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+        self.migrate_workspace()
 
     @contextmanager
     def db(self):
@@ -152,6 +154,9 @@ class Store(Registration):
         with self.db() as db:
             changed = db.execute("UPDATE events SET state=? WHERE id=? AND state='active'",
                                  (state, event)).rowcount == 1
+            if changed and state == "completed":
+                db.execute("""INSERT INTO completed_lineup SELECT event,member FROM signups
+                              WHERE event=? AND reserved=0""", (event,))
             if changed and state == "cancelled":
                 self._notify(db, event, "cancelled")
             return changed
@@ -207,6 +212,7 @@ class Store(Registration):
                 LEFT JOIN signups s ON s.event=e.id AND s.member=r.member
                 LEFT JOIN attendance a ON a.event=e.id AND a.member=r.member
                 WHERE (? IS NULL OR e.guild=?) AND (? IS NULL OR e.id=?)
+                  AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
                   AND (? IS NULL OR r.member=?) AND (? IS NULL OR e.starts>=?) AND (? IS NULL OR e.starts<=?)
                 ORDER BY e.starts DESC, e.id, r.member
             """, (guild, guild, event, event, member, member, since, since, until, until)).fetchall()

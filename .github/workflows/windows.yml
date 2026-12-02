@@ -46,10 +46,17 @@ jobs:
             throw 'EXE не завершил проверку за 90 секунд'
           }
           if ($process.ExitCode -ne 0) { throw "Ошибка запуска EXE: $($process.ExitCode)" }
-          Compress-Archive -Path $exe,README.md,CHANGELOG.md -DestinationPath dist/GarpiHelper-Windows.zip
+          Compress-Archive -Path $exe,README.md,CHANGELOG.md,ACCEPTANCE.md -DestinationPath dist/GarpiHelper-Windows.zip
           Get-FileHash -Algorithm SHA256 -Path $exe,'dist/GarpiHelper-Windows.zip' |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content -Encoding ascii dist/SHA256SUMS.txt
+      - name: Снять экраны Windows
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          python scripts/capture_ui.py dist/GarpiHelper-Screenshots
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path dist/GarpiHelper-Screenshots/*.png -DestinationPath dist/GarpiHelper-Screenshots.zip
       - uses: actions/upload-artifact@v4
         with:
           name: GarpiHelper-Windows
@@ -57,6 +64,7 @@ jobs:
             dist/GarpiHelper.exe
             dist/GarpiHelper-Windows.zip
             dist/SHA256SUMS.txt
+            dist/GarpiHelper-Screenshots.zip
           if-no-files-found: error
 
   release:

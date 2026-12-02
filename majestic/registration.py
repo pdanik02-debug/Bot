@@ -38,7 +38,7 @@ class Registration:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 2:
+            if version in (2, 3):
                 return
             if version != 0:
                 raise RuntimeError("Неподдерживаемая версия базы данных.")
@@ -150,6 +150,7 @@ class Registration:
                        (event, member, reserved, priority))
             db.execute("INSERT OR REPLACE INTO members VALUES(?,?,?)", (row["guild"], member, name))
             db.execute("INSERT OR IGNORE INTO roster VALUES(?,?)", (event, member))
+            self._log(db, row["guild"], event, member, "Запись в резерв" if reserved else "Запись на сбор")
             return reserved
 
     def leave(self, event, member, actor=None):
@@ -159,8 +160,8 @@ class Registration:
             deleted = db.execute("DELETE FROM signups WHERE event=? AND member=?", (event, member)).rowcount
             if deleted:
                 self._promote(db, event)
-                if actor is not None:
-                    self._log(db, row["guild"], event, actor, f"Удалён участник {member}")
+                self._log(db, row["guild"], event, actor or member,
+                          f"Удалён участник {member}" if actor is not None else "Выход из сбора")
             return bool(deleted)
 
     def checkin(self, event, member, method="self", now=None):
@@ -174,8 +175,11 @@ class Registration:
             if not db.execute("SELECT 1 FROM signups WHERE event=? AND member=? AND reserved=0",
                               (event, member)).fetchone():
                 raise ValueError("Отметиться может только участник основного состава.")
-            return bool(db.execute("INSERT OR IGNORE INTO checkins VALUES(?,?,?,?)",
-                                   (event, member, method, now)).rowcount)
+            saved = bool(db.execute("INSERT OR IGNORE INTO checkins VALUES(?,?,?,?)",
+                                    (event, member, method, now)).rowcount)
+            if saved:
+                self._log(db, row["guild"], event, member, "Отметка в голосовом канале" if method == "voice" else "Отметка на сборе")
+            return saved
 
     def registration_state(self, event, actor, state):
         with self.db() as db:
@@ -305,13 +309,8 @@ class Registration:
             """, (guild, guild, since, since, until, until)).fetchall()
 
     def analytics(self, guild=None, since=None, until=None):
-        with self.db() as db:
-            return db.execute("""
-                SELECT e.*, (SELECT COUNT(*) FROM roster WHERE event=e.id) eligible,
-                   (SELECT COUNT(*) FROM attendance WHERE event=e.id) present
-                FROM events e WHERE (? IS NULL OR e.guild=?) AND (? IS NULL OR e.starts>=?)
-                AND (? IS NULL OR e.starts<=?) ORDER BY e.starts DESC
-            """, (guild, guild, since, since, until, until)).fetchall()
+        return [row for row in reversed(self.event_cards(guild))
+                if (since is None or row["starts"] >= since) and (until is None or row["starts"] <= until)]
 
     def weekly_claim(self, guild, week):
         with self.db() as db:

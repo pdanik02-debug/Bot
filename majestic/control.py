@@ -12,8 +12,6 @@ from .store import parse_date
 
 LOG = logging.getLogger(__name__)
 RED = 0xD93446
-STANDARD = ("Капт", "Война семей", "Общий сбор", "Экстренный сбор", "Тренировка",
-            "Захват территории", "Собрание руководства")
 NOTICES = {"promoted": "Вы переведены из резерва в основной состав.",
            "reserve": "Вы переведены в резерв после изменения лимита.",
            "closed": "Регистрация закрыта.", "cancelled": "Сбор отменён.",
@@ -64,7 +62,11 @@ class ControlView(SafeView):
         ):
             async def action(interaction, key=key):
                 await self.handle(interaction, key)
-            add_button(self, label, action, custom_id=f"garpi:control:{key}")
+            styles = {"new": discord.ButtonStyle.success, "emergency": discord.ButtonStyle.danger,
+                      "active": discord.ButtonStyle.primary}
+            add_button(self, label, action, styles.get(key, discord.ButtonStyle.secondary),
+                       custom_id=f"garpi:control:{key}")
+            self.children[-1].row = (len(self.children)-1) // 2
 
     async def handle(self, interaction, action):
         panel = await self.bot.call("panel", interaction.guild_id)
@@ -485,8 +487,11 @@ async def statistics(bot, guild, days):
 
 async def templates(bot, interaction):
     await guard(bot, interaction)
-    stored = await bot.call("template", interaction.guild_id)
-    options = list(dict.fromkeys((*STANDARD, *stored)))[:25]
+    stored = await bot.call("templates", interaction.guild_id)
+    options = list(stored)[:25]
+    if not options:
+        await reply(interaction, "Шаблонов нет.")
+        return
     view = SafeView(timeout=180)
     picker = discord.ui.Select(placeholder="Выбрать шаблон", options=[
         discord.SelectOption(label=name[:100], value=name[:100]) for name in options])
@@ -494,7 +499,7 @@ async def templates(bot, interaction):
     async def selected(interaction):
         await guard(bot, interaction)
         name = picker.values[0]
-        data = (await bot.call("template", interaction.guild_id, name)).get(name, {"title": name, "kind": name})
+        data = (await bot.call("templates", interaction.guild_id)).get(name, {"title": name, "kind": name})
         await interaction.response.send_modal(EventForm(bot, defaults=data, emergency=name == "Экстренный сбор"))
     picker.callback = selected
     view.add_item(picker)
@@ -522,10 +527,15 @@ async def update_panel(bot, guild, *, install=False):
         return
     rows = await bot.call("events", guild.id, True)
     upcoming = next((row for row in rows if row["starts"] >= time.time()), None)
-    data = await statistics(bot, guild.id, 30)
-    embed = card("ЦЕНТР УПРАВЛЕНИЯ", f"Активных сборов · {len(rows)}\n"
-                 f"Участников сервера · {sum(not m.bot for m in guild.members)}\n"
-                 f"Ближайший · {event_label(upcoming) if upcoming else '—'}\n\n{data}")
+    from .workspace import attendance_rate, percentage
+    report = await bot.call("analytics", guild.id)
+    players = await bot.call("directory", guild.id)
+    embed = card("ПАНЕЛЬ УПРАВЛЕНИЯ СЕМЬЁЙ", "Добро пожаловать, руководство семьи Garpi.")
+    for name, value in (("Активные сборы", len(rows)), ("Участники", len(players)),
+                        ("Посещаемость", percentage(attendance_rate(report)))):
+        embed.add_field(name=name, value=str(value), inline=True)
+    if upcoming:
+        embed.add_field(name="Ближайший сбор", value=event_label(upcoming), inline=False)
     if existing and existing["channel"] == channel_id:
         try:
             await channel.get_partial_message(existing["message"]).edit(embed=embed, view=ControlView(bot))
@@ -634,24 +644,24 @@ def register_control(bot):
                 event = await bot.checked_event(interaction, номер, manage=True)
                 data = dict(event) | await bot.call("registration", номер)
             else:
-                data = (await bot.call("template", guild, название)).get(название,
+                data = (await bot.call("templates", guild)).get(название,
                         {"title": название, "kind": название})
             await interaction.response.send_modal(EventForm(bot, defaults=data))
         elif действие.value == "save":
             event = await bot.checked_event(interaction, номер, manage=True)
             data = dict(event) | await bot.call("registration", номер)
-            await bot.call("template", guild, название, data)
+            await bot.call("edit_template", guild, название, data)
             await reply(interaction, "Шаблон сохранён.")
         elif действие.value == "copy":
-            data = (await bot.call("template", guild, источник)).get(источник)
+            data = (await bot.call("templates", guild)).get(источник)
             if data is None:
                 raise ValueError("Укажите существующий шаблон-источник.")
-            await bot.call("template", guild, название, data)
+            await bot.call("edit_template", guild, название, data)
             await reply(interaction, "Шаблон скопирован.")
         else:
             async def commit(confirmed):
                 await guard(bot, confirmed, 2)
-                await bot.call("template", guild, название, delete=True)
+                await bot.call("edit_template", guild, название, delete=True)
                 await reply(confirmed, "Шаблон удалён.")
             await reply(interaction, "Удалить шаблон?", ConfirmView(interaction.user.id, commit))
 
