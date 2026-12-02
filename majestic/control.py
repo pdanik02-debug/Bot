@@ -27,8 +27,8 @@ async def reply(interaction, text, view=None):
     await sender(text, view=view, ephemeral=True, allowed_mentions=QUIET)
 
 
-def add_button(view, label, callback, style=discord.ButtonStyle.secondary, custom_id=None):
-    item = discord.ui.Button(label=label, style=style, custom_id=custom_id)
+def add_button(view, label, callback, style=discord.ButtonStyle.secondary, custom_id=None, row=None):
+    item = discord.ui.Button(label=label, style=style, custom_id=custom_id, row=row)
     item.callback = callback
     view.add_item(item)
 
@@ -65,8 +65,7 @@ class ControlView(SafeView):
             styles = {"new": discord.ButtonStyle.success, "emergency": discord.ButtonStyle.danger,
                       "active": discord.ButtonStyle.primary}
             add_button(self, label, action, styles.get(key, discord.ButtonStyle.secondary),
-                       custom_id=f"garpi:control:{key}")
-            self.children[-1].row = (len(self.children)-1) // 2
+                       custom_id=f"garpi:control:{key}", row=len(self.children)//2)
 
     async def handle(self, interaction, action):
         panel = await self.bot.call("panel", interaction.guild_id)
@@ -239,6 +238,9 @@ class RegistrationForm(SafeModal, title="Параметры регистраци
         start = self.options.data["starts"]
         if start - close * 60 <= time.time():
             raise ValueError("Выбранное время закрытия уже прошло.")
+        config["extras"] = {key: self.options.defaults[key]
+                            for key in ("reserve_limit", "intervals", "embed_color", "image")
+                            if key in self.options.defaults}
         config.update(capacity=capacity, priority_slots=priority, check_before=before,
                       check_after=after, voice_minutes=voice_minutes, closes=start - close * 60)
         data = dict(self.options.data, mandatory=mandatory == "да", emergency=self.options.emergency)
@@ -474,13 +476,13 @@ async def statistics(bot, guild, days):
     end = int(time.time())
     rows = await bot.call("analytics", guild, end - days * 86400, end)
     completed = [row for row in rows if row["state"] == "completed"]
-    rates = [row["present"] / row["eligible"] for row in completed if row["eligible"]]
+    from .workspace import attendance_rate, percentage
     types = Counter(row["kind"] for row in completed)
     ranks = await bot.call("player_rankings", guild, end - days * 86400, end)
     top = ", ".join(f"<@{row['member']}> {row['rate']:.0%}" for row in ranks[:3]) or "—"
     bottom = ", ".join(f"<@{row['member']}> {row['rate']:.0%}" for row in ranks[-3:][::-1]) or "—"
     return (f"Последние {days} дн.\nПроведено · {len(completed)}\n"
-            f"Средняя посещаемость · {sum(rates) / max(len(rates), 1):.1%}\n"
+            f"Средняя посещаемость · {percentage(attendance_rate(completed))}\n"
             f"Выше всего · {top}\nНиже всего · {bottom}\n"
             + "\n".join(f"{kind} · {count}" for kind, count in types.most_common(12)))
 

@@ -13,6 +13,8 @@ DDL = (
     """CREATE TABLE IF NOT EXISTS hidden_events(event INTEGER PRIMARY KEY REFERENCES events)""",
     """CREATE TABLE IF NOT EXISTS event_pages(event INTEGER, page INTEGER, message INTEGER,
        PRIMARY KEY(event,page))""",
+    """CREATE TABLE IF NOT EXISTS registration_extras(event INTEGER PRIMARY KEY REFERENCES events,
+       options TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS template_tombstones(guild INTEGER, name TEXT,
        PRIMARY KEY(guild,name))""",
 )
@@ -46,7 +48,7 @@ class WorkspaceData:
     def migrate_workspace(self):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("PRAGMA user_version").fetchone()[0] == 3:
+            if db.execute("PRAGMA user_version").fetchone()[0] == 4:
                 return
             path = Path(self.path)
             if db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
@@ -54,10 +56,10 @@ class WorkspaceData:
                 self.backup(path.with_name(f"{path.name}.pre-2.1-{time.time_ns()}.sqlite3"))
             for statement in DDL:
                 db.execute(statement)
-            db.execute("""INSERT INTO completed_lineup
+            db.execute("""INSERT OR IGNORE INTO completed_lineup
                           SELECT s.event,s.member FROM signups s JOIN events e ON e.id=s.event
                           WHERE s.reserved=0 AND e.state='completed'""")
-            db.execute("PRAGMA user_version=3")
+            db.execute("PRAGMA user_version=4")
 
     def restore(self, source):
         import sqlite3

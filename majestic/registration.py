@@ -38,7 +38,7 @@ class Registration:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version in (2, 3):
+            if version in (2, 3, 4):
                 return
             if version != 0:
                 raise RuntimeError("Неподдерживаемая версия базы данных.")
@@ -64,7 +64,9 @@ class Registration:
     def registration(self, event):
         with self.db() as db:
             row = db.execute("SELECT * FROM registration_config WHERE event=?", (event,)).fetchone()
-        return dict(row) | {key: json.loads(row[key]) for key in ("roles", "priority_roles")}
+            extras = db.execute("SELECT options FROM registration_extras WHERE event=?", (event,)).fetchone()
+        return (dict(row) | {key: json.loads(row[key]) for key in ("roles", "priority_roles")} |
+                (json.loads(extras[0]) if extras else {}))
 
     def lineup(self, event):
         with self.db() as db:
@@ -72,7 +74,7 @@ class Registration:
 
     def set_registration(self, event, actor, *, capacity, closes=None, roles=(), priority_roles=(),
                          priority_slots=0, voice=0, check_before=15, check_after=60, voice_minutes=0,
-                         confirm=False):
+                         confirm=False, extras=None):
         if not 1 <= capacity <= 500 or not 0 <= priority_slots <= capacity:
             raise ValueError("Допустимо 1–500 мест. Приоритетных мест не больше общего лимита.")
         with self.db() as db:
@@ -89,6 +91,9 @@ class Registration:
                 priority_slots=?,voice=?,check_before=?,check_after=?,voice_minutes=? WHERE event=?
             """, (capacity, closes, json.dumps(list(roles)), json.dumps(list(priority_roles)),
                   priority_slots, voice, check_before, check_after, voice_minutes, event))
+            if extras is not None:
+                db.execute("INSERT OR REPLACE INTO registration_extras VALUES(?,?)",
+                           (event, json.dumps(extras)))
             for player in slots[capacity:]:
                 db.execute("UPDATE signups SET reserved=1 WHERE event=? AND member=?", (event, player[0]))
                 self._queue(db, event, player[0], "reserve")
@@ -146,6 +151,12 @@ class Registration:
                 raise ValueError("Регистрация закрыта.")
             priority = bool(set(json.loads(config["priority_roles"])).intersection(roles))
             reserved = not self._room(db, config, priority)
+            if reserved:
+                entry = db.execute("SELECT options FROM registration_extras WHERE event=?", (event,)).fetchone()
+                limit = json.loads(entry[0]).get("reserve_limit") if entry else None
+                if limit is not None and db.execute(
+                        "SELECT count(*) FROM signups WHERE event=? AND reserved=1", (event,)).fetchone()[0] >= limit:
+                    raise ValueError("Основной состав и резерв заполнены.")
             db.execute("INSERT INTO signups(event,member,reserved,priority) VALUES(?,?,?,?)",
                        (event, member, reserved, priority))
             db.execute("INSERT OR REPLACE INTO members VALUES(?,?,?)", (row["guild"], member, name))

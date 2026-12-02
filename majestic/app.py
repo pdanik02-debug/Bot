@@ -87,8 +87,10 @@ class BotThread(QThread, DesktopActions):
             raise ValueError("Настройте закрытый канал управления для загрузки изображения.")
         if not channel.permissions_for(guild.me).attach_files:
             raise ValueError("Для загрузки логотипа разрешите боту прикреплять файлы в закрытом канале.")
-        message = await channel.send("Логотип семьи Garpi", file=discord.File(path))
-        return message.attachments[0].url
+        await self.operator(guild, administrator=True)
+        message = await channel.send("Изображение семьи Garpi", file=discord.File(path))
+        asset = message.attachments[0]
+        return {"url": asset.url, "channel": channel.id, "message": message.id, "attachment": asset.id}
 
     async def inventory(self):
         if not self.bot.is_ready():

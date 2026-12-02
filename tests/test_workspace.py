@@ -51,6 +51,19 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(self.store.analytics(1))
         self.assertIsNotNone(self.store.event(event))
 
+    def test_reserve_limit_and_event_interval_persist(self):
+        now = int(time.time())
+        event = self.store.create(guild=1, channel=2, organizer=3, role=4, title="Капт",
+                                  description="", starts=now+60*21, place="Штаб",
+                                  kind="Капт", mandatory=False, emergency=False, members=[])
+        self.store.set_registration(event, 3, capacity=1, extras={"reserve_limit": 1, "intervals": [21]})
+        self.assertFalse(self.store.signup(event, 10, "А", []))
+        self.assertTrue(self.store.signup(event, 11, "Б", []))
+        with self.assertRaises(ValueError):
+            self.store.signup(event, 12, "В", [])
+        self.store.message(event, 22)
+        self.assertEqual(next(Store(self.path).pending(now))[1], 21)
+
     def test_builtin_template_edit_delete_and_restore(self):
         self.assertIn("Капт", self.store.templates(1))
         self.store.edit_template(1, "Капт", {"title": "Капт", "capacity": 40})

@@ -221,7 +221,9 @@ class Store(Registration, WorkspaceData):
         for event in self.events(active=True):
             if not event["message"] or now > event["starts"] + 120:
                 continue
-            intervals = self.settings(event["guild"])["intervals"]
+            intervals = self.registration(event["id"]).get("intervals")
+            if intervals is None:
+                intervals = self.settings(event["guild"])["intervals"]
             due = [slot for slot in intervals if 0 <= now - (event["starts"] - slot * 60) <= 120]
             if due:
                 yield event, min(due)

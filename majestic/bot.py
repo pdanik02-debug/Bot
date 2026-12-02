@@ -165,7 +165,31 @@ class FamilyBot(commands.Bot):
         settings = await self.call("settings", event["guild"])
         config = await self.call("registration", event["id"])
         players = await self.call("lineup", event["id"])
-        return event_embed(event, config, players, {"logo": settings["logo"]} | settings.get("design", {}))
+        style = {"logo": settings["logo"]} | settings.get("design", {})
+        if style.get("assets"):
+            await self.resolve_assets(style)
+        return event_embed(event, config, players, style)
+
+    async def resolve_assets(self, style):
+        from urllib.parse import parse_qs, urlsplit
+
+        for key, asset in style["assets"].items():
+            url = asset["url"]
+            cached = getattr(self, "asset_urls", None)
+            if cached is None:
+                cached = self.asset_urls = {}
+            identity = asset["attachment"]
+            url = cached.get(identity, url)
+            try:
+                expiry = int(parse_qs(urlsplit(url).query).get("ex", ["0"])[0], 16)
+                if expiry - time.time() < 3600:
+                    channel = await self.channel(asset["channel"])
+                    msg = await channel.fetch_message(asset["message"])
+                    url = next(item.url for item in msg.attachments if item.id == identity)
+                    cached[identity] = url
+            except (discord.HTTPException, StopIteration, ValueError):
+                pass
+            style[key] = url
 
     async def refresh_pages(self, event, channel):
         from .render import overflow_texts
@@ -443,6 +467,9 @@ def register(bot):
             if логотип != "-" and (not логотип.startswith("https://") or len(логотип) > 500):
                 raise ValueError("Укажите HTTPS-ссылку или «-», чтобы удалить логотип.")
             updates["logo"] = "" if логотип == "-" else логотип
+            design = (await bot.call("settings", interaction.guild_id)).get("design", {})
+            assets = {key: value for key,value in design.get("assets", {}).items() if key != "logo"}
+            updates["design"] = design | {"logo": updates["logo"], "assets": assets}
         if организаторы:
             if организаторы.is_default() or организаторы.managed:
                 raise ValueError("Выберите обычную роль организаторов.")

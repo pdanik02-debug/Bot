@@ -17,6 +17,10 @@ def example():
 
 def event_embed(event, config, players, style=None):
     style = DEFAULT_STYLE | (style or {})
+    if config.get("embed_color"):
+        style["color"] = config["embed_color"]
+    if config.get("image"):
+        style["banner"] = config["image"]
     try:
         color = int(style["color"].removeprefix("#"), 16)
         if not 0 <= color <= 0xffffff:

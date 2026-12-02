@@ -110,6 +110,7 @@ class DesktopActions:
         data = {key: fields[key] for key in ("title", "description", "starts", "place", "kind", "mandatory")}
         config = {key: fields[key] for key in ("capacity", "roles", "priority_slots", "priority_roles",
                   "voice", "check_before", "check_after", "voice_minutes")}
+        config["extras"] = {key: fields[key] for key in ("reserve_limit", "intervals", "embed_color", "image")}
         config["closes"] = fields["starts"] - 60*fields["close_before"]
         if not number:
             if config["closes"] <= time.time():

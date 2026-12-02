@@ -91,11 +91,9 @@ def horizontal(parent):
     return layout
 
 
-def wrap(page, horizontal=False):
+def wrap(page):
     area = QScrollArea()
     area.setWidgetResizable(True)
-    if not horizontal:
-        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     body = QWidget()
     box = QVBoxLayout(body)
     box.setContentsMargins(22, 20, 22, 20)
@@ -903,16 +901,29 @@ class GarpiWindow(BaseWindow):
         form.addRow("Описание", desc)
         values["description"] = desc
         for key, title, default, minimum, maximum in (
-                ("capacity", "Основных мест", 30, 1, 500), ("priority_slots", "Приоритетных мест", 0, 0, 500),
+                ("capacity", "Основных мест", 30, 1, 500),
+                ("reserve_limit", "Лимит резерва", -1, -1, 500), ("priority_slots", "Приоритетных мест", 0, 0, 500),
                 ("close_before", "Закрыть за минут до начала", 0, 0, 1440),
                 ("check_before", "Отметка: минут до начала", 15, 0, 1440),
                 ("check_after", "Отметка: минут после начала", 60, 0, 1440),
                 ("voice_minutes", "Автоотметка: минут в голосе", 0, 0, 1440)):
             widget = QSpinBox()
             widget.setRange(minimum, maximum)
-            widget.setValue(data.get(key, default))
+            value = data.get(key, default)
+            widget.setValue(default if value is None else value)
+            if key == "reserve_limit":
+                widget.setSpecialValueText("Без ограничения")
             form.addRow(title, widget)
             values[key] = widget
+        for key, title, value in (
+            ("intervals", "Напоминания (минуты)", ", ".join(map(str, data.get("intervals") or []))),
+            ("embed_color", "Цвет Embed (опционально)", data.get("embed_color") or ""),
+            ("image", "Изображение HTTPS", data.get("image") or ""),
+        ):
+            item = QLineEdit(value)
+            item.setPlaceholderText("Настройки сервера")
+            form.addRow(title, item)
+            values[key] = item
         guild = data.get("guild") or self.current_guild()
         inventory = self.inventory.get(guild, {})
         choices = inventory.get("roles", [])
@@ -958,6 +969,22 @@ class GarpiWindow(BaseWindow):
             raise ValueError("Проверьте количество приоритетных мест и роли.")
         if values["voice_minutes"] and not values["voice"]:
             raise ValueError("Для автоотметки нужен голосовой канал.")
+        values["reserve_limit"] = None if values["reserve_limit"] < 0 else values["reserve_limit"]
+        raw = values["intervals"]
+        if raw:
+            try:
+                intervals = sorted({int(value.strip()) for value in raw.split(",")}, reverse=True)
+                if len(intervals) > 20 or any(not 0 <= value <= 10080 for value in intervals):
+                    raise ValueError()
+            except ValueError:
+                raise ValueError("Укажите до 20 интервалов от 0 до 10080 минут.") from None
+            values["intervals"] = intervals
+        else:
+            values["intervals"] = None
+        if values["embed_color"] and not re.fullmatch(r"#[0-9a-fA-F]{6}", values["embed_color"]):
+            raise ValueError("Цвет задаётся в формате #FF5365.")
+        if values["image"] and (not values["image"].startswith("https://") or len(values["image"]) > 500):
+            raise ValueError("Для изображения нужна HTTPS-ссылка длиной до 500 символов.")
         return values
 
     def event_form(self, data=None, *, event=None, day=None):
@@ -1187,6 +1214,7 @@ class GarpiWindow(BaseWindow):
         self.design_server = self.combo([])
         form.addRow("Сервер", self.design_server)
         self.style_fields = {}
+        self.style_assets = {}
         for key, title, default in (
                 ("family", "Название семьи", "GARPI"), ("heading", "Заголовок", "{family} | {title}"),
                 ("color", "Цвет Embed", "#ff5365"), ("footer", "Подпись", "GARPI FAMILY"),
@@ -1250,6 +1278,7 @@ class GarpiWindow(BaseWindow):
     def style_load(self, *_):
         from .render import DEFAULT_STYLE
         settings = self.store.settings(self.design_server.currentData())
+        self.style_assets = dict(settings.get("design", {}).get("assets", {}))
         data = DEFAULT_STYLE | {"logo": settings["logo"]} | settings.get("design", {})
         for key, field in self.style_fields.items():
             if isinstance(field, QLineEdit):
@@ -1264,6 +1293,8 @@ class GarpiWindow(BaseWindow):
         for key in ("logo", "banner"):
             if style[key] and not style[key].startswith("https://"):
                 raise ValueError("Ссылка на изображение должна начинаться с HTTPS.")
+        style["assets"] = {key: asset for key, asset in self.style_assets.items()
+                           if style.get(key) == asset["url"]}
         return style
 
     def style_save(self):
@@ -1300,7 +1331,10 @@ class GarpiWindow(BaseWindow):
             self.warn("Выберите корректное изображение размером до 8 МБ и 8000 пикселей.")
             return
         if self.confirm_dialog("Загрузить изображение", "Отправить изображение в настроенный закрытый Discord-канал?"):
-            self.network(lambda worker: worker.upload_logo(guild, path), self.style_fields[key].setText)
+            def uploaded(asset):
+                self.style_assets[key] = asset
+                self.style_fields[key].setText(asset["url"])
+            self.network(lambda worker: worker.upload_logo(guild, path), uploaded)
 
     def style_test(self):
         guild = self.design_server.currentData()
