@@ -5,6 +5,8 @@ from datetime import date, datetime, time as clock, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .multiguild import SCHEMA as GUILD_SCHEMA
+
 DDL = (
     """CREATE TABLE IF NOT EXISTS directory_members(guild INTEGER, member INTEGER,
        name TEXT, rank TEXT, avatar TEXT, caller INTEGER, PRIMARY KEY(guild,member))""",
@@ -41,25 +43,43 @@ def attendance_rate(rows):
 
 
 def percentage(rate):
-    return "Нет данных" if rate is None else f"{rate:.0%}"
+    return "Нет статистики посещаемости" if rate is None else f"{rate:.0%}"
 
 
 class WorkspaceData:
     def migrate_workspace(self):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("PRAGMA user_version").fetchone()[0] == 4:
+            if db.execute("PRAGMA user_version").fetchone()[0] == 5:
                 return
             path = Path(self.path)
             if db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
                     "SELECT 1 FROM settings LIMIT 1").fetchone():
-                self.backup(path.with_name(f"{path.name}.pre-2.1-{time.time_ns()}.sqlite3"))
-            for statement in DDL:
+                self.backup(path.with_name(f"{path.name}.pre-2.2-{time.time_ns()}.sqlite3"))
+            for statement in (*DDL, *GUILD_SCHEMA):
                 db.execute(statement)
             db.execute("""INSERT OR IGNORE INTO completed_lineup
                           SELECT s.event,s.member FROM signups s JOIN events e ON e.id=s.event
                           WHERE s.reserved=0 AND e.state='completed'""")
-            db.execute("PRAGMA user_version=4")
+            for row in db.execute("SELECT guild,data FROM settings").fetchall():
+                data = json.loads(row["data"])
+                legacy = data.get("design")
+                if legacy and "design_variants" not in data:
+                    from .render import PUBLIC_ORDER, defaults
+                    variant = defaults("public") | {
+                        key: legacy[key] for key in ("family", "heading", "color", "footer", "logo", "banner", "assets")
+                        if key in legacy
+                    }
+                    variant["fields"] = list(PUBLIC_ORDER) + ["free", "state"]
+                    if legacy.get("place", True):
+                        variant["fields"].insert(2, "place")
+                    if not legacy.get("reserve", True):
+                        variant["fields"].remove("reserve")
+                    if not legacy.get("signature", True):
+                        variant["footer"] = ""
+                    data["design_variants"] = {"public": {"Импорт из 2.1": variant}}
+                    db.execute("UPDATE settings SET data=? WHERE guild=?", (json.dumps(data), row["guild"]))
+            db.execute("PRAGMA user_version=5")
 
     def restore(self, source):
         import sqlite3
@@ -123,10 +143,10 @@ class WorkspaceData:
         with self.db() as db:
             return [row[0] for row in db.execute("""
                 SELECT guild FROM settings UNION SELECT guild FROM events
-                UNION SELECT guild FROM directory_members
+                UNION SELECT guild FROM directory_members UNION SELECT guild FROM guild_registry
             """)]
 
-    def event_cards(self, guild=None):
+    def event_cards(self, guild=None, *, trash=False):
         with self.db() as db:
             return db.execute("""
                 SELECT e.*,c.capacity,c.closed,c.closes,
@@ -139,17 +159,15 @@ class WorkspaceData:
                 FROM events e JOIN registration_config c ON c.event=e.id
                 LEFT JOIN directory_members d ON d.guild=e.guild AND d.member=e.organizer
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=e.organizer
-                WHERE (? IS NULL OR e.guild=?) AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
+                WHERE (? IS NULL OR e.guild=?) AND EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)=?
                 ORDER BY e.starts,e.id
-            """, (guild, guild)).fetchall()
+            """, (guild, guild, trash)).fetchall()
 
     def hide_event(self, event, actor):
-        with self.db() as db:
-            row = db.execute("SELECT guild FROM events WHERE id=? AND state<>'active'", (event,)).fetchone()
-            if not row:
-                raise ValueError("В архив можно скрыть только завершённый или отменённый сбор.")
-            if db.execute("INSERT OR IGNORE INTO hidden_events VALUES(?)", (event,)).rowcount:
-                self._log(db, row["guild"], event, actor, "Запись скрыта из истории")
+        row = self.event(event, include_hidden=True)
+        if not row:
+            raise ValueError("Сбор недоступен.")
+        self.trash_operation(row["guild"], [event], actor, "trash")
 
     def event_options(self, event, role, emergency):
         with self.db() as db:

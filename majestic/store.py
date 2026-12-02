@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from .registration import Registration
 from .workspace import WorkspaceData
+from .multiguild import MultiGuild
 
 DEFAULTS = {
     "zone": "Europe/Moscow", "intervals": [60, 30, 15, 5, 0],
@@ -62,7 +63,7 @@ def parse_date(value, zone):
     return int(first.timestamp())
 
 
-class Store(Registration, WorkspaceData):
+class Store(Registration, WorkspaceData, MultiGuild):
     def __init__(self, path):
         self.path = path
         self.migrate()
@@ -98,11 +99,14 @@ class Store(Registration, WorkspaceData):
                place, kind, mandatory, emergency, members):
         self.validate(title, description, starts, place, kind)
         with self.db() as db:
-            event = db.execute("""
-                INSERT INTO events(guild,channel,organizer,role,title,description,starts,place,kind,mandatory,emergency)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?)
-            """, (guild, channel, organizer, role, title, description, starts, place,
-                  kind, mandatory, emergency)).lastrowid
+            db.execute("BEGIN IMMEDIATE")
+            event = db.execute("SELECT MAX(value)+1 FROM (SELECT COALESCE(MAX(id),0) value FROM events "
+                               "UNION ALL SELECT COALESCE(MAX(event),0) FROM purged_events)").fetchone()[0]
+            db.execute("""
+                INSERT INTO events(id,guild,channel,organizer,role,title,description,starts,place,kind,mandatory,emergency)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+            """, (event, guild, channel, organizer, role, title, description, starts, place,
+                  kind, mandatory, emergency))
             db.executemany("INSERT OR REPLACE INTO members VALUES(?,?,?)",
                            ((guild, member, name) for member, name in members))
             db.executemany("INSERT INTO roster VALUES(?,?)", ((event, member) for member, _ in members))
@@ -111,24 +115,26 @@ class Store(Registration, WorkspaceData):
 
     @staticmethod
     def validate(title, description, starts, place, kind, *, check_start=True):
-        if not all(value.strip() for value in (title, place, kind)):
-            raise ValueError("Укажите название, место и тип сбора.")
+        if not all(value.strip() for value in (title, kind)):
+            raise ValueError("Укажите название и тип сбора.")
         if any(len(value) > limit for value, limit in
                ((title, 150), (description, 1500), (place, 250), (kind, 80))):
             raise ValueError("Превышена допустимая длина поля.")
         if check_start and starts < int(time.time()):
             raise ValueError("Укажите время в будущем.")
 
-    def event(self, event, guild=None):
+    def event(self, event, guild=None, *, include_hidden=False):
         with self.db() as db:
-            return db.execute("SELECT * FROM events WHERE id=? AND (? IS NULL OR guild=?)",
-                              (event, guild, guild)).fetchone()
+            return db.execute("""SELECT * FROM events WHERE id=? AND (? IS NULL OR guild=?)
+                AND (? OR NOT EXISTS(SELECT 1 FROM hidden_events WHERE event=events.id))""",
+                              (event, guild, guild, include_hidden)).fetchone()
 
     def events(self, guild=None, active=None):
         with self.db() as db:
             return db.execute("""
                 SELECT * FROM events WHERE (? IS NULL OR guild=?)
-                AND (? IS NULL OR (state='active')=?) ORDER BY starts,id
+                AND (? IS NULL OR (state='active')=?)
+                AND NOT EXISTS(SELECT 1 FROM hidden_events WHERE event=events.id) ORDER BY starts,id
             """, (guild, guild, active, active)).fetchall()
 
     def edit(self, event, title, description, starts, place, kind, mandatory=None):
@@ -219,7 +225,7 @@ class Store(Registration, WorkspaceData):
 
     def pending(self, now):
         for event in self.events(active=True):
-            if not event["message"] or now > event["starts"] + 120:
+            if not self.guild_enabled(event["guild"]) or not event["message"] or now > event["starts"] + 120:
                 continue
             intervals = self.registration(event["id"]).get("intervals")
             if intervals is None:

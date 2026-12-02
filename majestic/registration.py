@@ -38,7 +38,7 @@ class Registration:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version in (2, 3, 4):
+            if version in (2, 3, 4, 5):
                 return
             if version != 0:
                 raise RuntimeError("Неподдерживаемая версия базы данных.")
@@ -181,7 +181,7 @@ class Registration:
             db.execute("BEGIN IMMEDIATE")
             row = self._active(db, event)
             config = db.execute("SELECT * FROM registration_config WHERE event=?", (event,)).fetchone()
-            if not row["starts"] - config["check_before"] * 60 <= now <= row["starts"] + config["check_after"] * 60:
+            if not row["starts"] - config["check_before"] * 60 <= now <= row["starts"] + max(59, config["check_after"] * 60):
                 raise ValueError("Сейчас отметки не принимаются.")
             if not db.execute("SELECT 1 FROM signups WHERE event=? AND member=? AND reserved=0",
                               (event, member)).fetchone():
@@ -216,7 +216,8 @@ class Registration:
         with self.db() as db:
             return [row[0] for row in db.execute("""
                 UPDATE registration_config SET closed=1 WHERE closed=0 AND closes<=?
-                AND event IN (SELECT id FROM events WHERE state='active') RETURNING event
+                AND event IN (SELECT id FROM events WHERE state='active'
+                AND NOT EXISTS(SELECT 1 FROM guild_registry g WHERE g.guild=events.guild AND g.disabled=1)) RETURNING event
             """, (now,))]
 
     def manager(self, event, member):
@@ -267,7 +268,11 @@ class Registration:
         with self.db() as db:
             return db.execute(f"""
                 UPDATE notification_queue SET {column}=1 WHERE id IN (
-                    SELECT id FROM notification_queue WHERE {column}=0 ORDER BY id LIMIT 30
+                    SELECT q.id FROM notification_queue q JOIN events e ON e.id=q.event
+                    LEFT JOIN guild_registry g ON e.guild=g.guild
+                    LEFT JOIN hidden_events h ON h.event=e.id
+                    WHERE q.{column}=0 AND COALESCE(g.disabled,0)=0 AND h.event IS NULL
+                    ORDER BY q.id LIMIT 30
                 ) RETURNING id,event,member,kind
             """).fetchall()
 
@@ -315,6 +320,7 @@ class Registration:
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=r.member
                 LEFT JOIN attendance a ON a.event=e.id AND a.member=r.member
                 WHERE e.state='completed' AND (? IS NULL OR e.guild=?)
+                    AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
                     AND (? IS NULL OR e.starts>=?) AND (? IS NULL OR e.starts<=?)
                 GROUP BY r.member ORDER BY rate DESC,present DESC,r.member
             """, (guild, guild, since, since, until, until)).fetchall()

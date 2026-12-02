@@ -1,71 +1,160 @@
-"""Shared Discord card renderer for the bot and desktop preview."""
+"""Discord presentation shared by published messages and the desktop preview."""
+import re
+
 import discord
 
-DEFAULT_STYLE = {
-    "family": "GARPI", "heading": "{family} | {title}", "footer": "GARPI FAMILY",
-    "color": "#ff5365", "place": True, "reserve": True, "signature": True,
-    "logo": "", "banner": "",
+KINDS = {
+    "public": "Публичный сбор", "control": "Закрытая панель", "notice": "Уведомление",
+    "reminder": "Напоминание", "completed": "Завершённый сбор", "cancelled": "Отменённый сбор",
 }
+FIELD_NAMES = {
+    "organizer": "Создал", "date": "Дата", "roles": "Роли", "players": "Участники",
+    "reserve": "Резерв", "place": "Место", "voice": "Голосовой канал", "free": "Свободных мест",
+    "state": "Статус", "active": "Активные сборы", "people": "Участники",
+    "attendance": "Посещаемость", "next": "Ближайший сбор",
+}
+PUBLIC_ORDER = ("organizer", "date", "roles", "players", "reserve")
+CONTROL_ORDER = ("active", "people", "attendance", "next")
+ACTION_NAMES = ("Создать сбор", "Экстренный сбор", "Активные сборы", "Редактировать сбор",
+                "Статистика состава", "История сборов", "Шаблоны сборов", "Настройки")
+DEFAULT_STYLE = {
+    "family": "CRAMER", "heading": "{title}", "description": "{description}", "footer": "",
+    "color": "#ff5365", "fields": list(PUBLIC_ORDER), "labels": {}, "date": "F",
+    "format": "numbered", "count": True, "logo": "", "banner": "", "buttons": [],
+}
+
+
+def defaults(kind):
+    style = dict(DEFAULT_STYLE)
+    if kind == "control":
+        style.update(heading="ПАНЕЛЬ УПРАВЛЕНИЯ СЕМЬЁЙ", description="Добро пожаловать, руководство семьи {family}.",
+                     fields=list(CONTROL_ORDER))
+    elif kind in ("notice", "reminder"):
+        style.update(heading="{title}", fields=[])
+    elif kind in ("completed", "cancelled"):
+        style.update(fields=[*PUBLIC_ORDER, "state"])
+    return style
+
+
+def guild_style(settings, kind):
+    legacy = settings.get("design", {})
+    common = {key: legacy[key] for key in ("family", "logo", "banner", "assets") if key in legacy}
+    if common.get("family") == "GARPI":
+        common["family"] = "CRAMER"
+    return defaults(kind) | {"logo": settings.get("logo", "")} | common | settings.get("designs", {}).get(kind, {})
+
+
+def sample(kind="public"):
+    event, config, people = example()
+    if kind in ("completed", "cancelled"):
+        event["state"] = kind
+    return event, config, people
 
 
 def example():
     return ({"id": 1, "title": "Капт", "description": "", "organizer": 1, "starts": 1796232600,
-             "place": "Особняк семьи", "state": "active", "mandatory": False},
+             "place": "", "state": "active", "mandatory": False},
             {"capacity": 30, "roles": [], "closed": False, "voice": 0, "closes": None},
-            [{"member": member, "reserved": False} for member in (1, 2)])
+            [])
+
+
+def substitute(value, **args):
+    return re.sub(r"\{(\w+)\}", lambda match: str(args.get(match[1], match[0])), value)
+
+
+def base_embed(style, title, description, **data):
+    mapping = {"family": style["family"], "title": title, "description": description} | data
+    try:
+        colour = int(style["color"].removeprefix("#"), 16)
+        if not 0 <= colour <= 0xffffff:
+            raise ValueError()
+    except (TypeError, ValueError):
+        colour = 0xff5365
+    out = discord.Embed(title=substitute(style["heading"], **mapping)[:256] or title[:256] or "Cramer",
+                        description=substitute(style["description"], **mapping)[:1700] or None, color=colour)
+    if style["logo"]:
+        out.set_thumbnail(url=style["logo"])
+    if style["banner"]:
+        out.set_image(url=style["banner"])
+    if style["footer"]:
+        out.set_footer(text=substitute(style["footer"], **mapping)[:200])
+    return out
+
+
+def list_lines(ids, formatting="numbered", start=1):
+    return [f"{i}. <@{member}>" if formatting == "numbered" else f"• <@{member}>"
+            for i, member in enumerate(ids, start)]
 
 
 def event_embed(event, config, players, style=None):
-    style = DEFAULT_STYLE | (style or {})
+    kind = event["state"] if event["state"] in ("completed", "cancelled") else "public"
+    style = defaults(kind) | (style or {})
     if config.get("embed_color"):
         style["color"] = config["embed_color"]
     if config.get("image"):
         style["banner"] = config["image"]
-    try:
-        color = int(style["color"].removeprefix("#"), 16)
-        if not 0 <= color <= 0xffffff:
-            raise ValueError()
-    except ValueError:
-        color = 0xff5365
-    title = style["heading"].replace("{family}", style["family"]).replace("{title}", event["title"].upper())
-    card = discord.Embed(title=title[:256], description=event["description"] or None, color=color)
-    if style["logo"]:
-        card.set_thumbnail(url=style["logo"])
-    if style["banner"]:
-        card.set_image(url=style["banner"])
-    primary = [row["member"] for row in players if not row["reserved"]]
+    if style.get("place") is False:
+        style["fields"] = [item for item in style["fields"] if item != "place"]
+    if style.get("reserve") is False:
+        style["fields"] = [item for item in style["fields"] if item != "reserve"]
+    out = base_embed(style, event["title"], event["description"], number=event["id"])
+    main = [row["member"] for row in players if not row["reserved"]]
     reserve = [row["member"] for row in players if row["reserved"]]
-    card.add_field(name="Создал", value=f"<@{event['organizer']}>", inline=False)
-    card.add_field(name="Дата", value=f"<t:{event['starts']}:F>", inline=False)
-    if style["place"]:
-        card.add_field(name="Место", value=event["place"], inline=False)
-    card.add_field(name="Роли", value=" ".join(f"<@&{role}>" for role in config["roles"][:20])
-                   or "Без ограничений", inline=False)
-    if config["voice"]:
-        card.add_field(name="Голосовой канал", value=f"<#{config['voice']}>", inline=False)
-    for name, ids in ((f"Участники ({len(primary)}/{config['capacity']})", primary),
-                      (f"Резерв ({len(reserve)})", reserve)):
-        if ids is reserve and not style["reserve"]:
-            continue
-        lines = [f"{i}. <@{member}>" for i, member in enumerate(ids[:27], 1)]
-        if len(ids) > 27:
-            lines.append("Продолжение списка ниже.")
-        card.add_field(name=name, value="\n".join(lines) or "—", inline=False)
-        if ids is primary:
-            card.add_field(name="Свободных мест", value=str(max(0, config["capacity"]-len(primary))), inline=False)
-    status = {"cancelled": "Отменён", "completed": "Завершён"}.get(event["state"])
-    if status or config["closed"] or event["mandatory"]:
-        card.add_field(name="Статус", value=status or ("Запись закрыта" if config["closed"] else "Обязательно"))
-    card.set_footer(text=f"{style['footer']} • Сбор №{event['id']:03d}" if style["signature"] else "")
-    return card
+    lines = []
+    values = {
+        "organizer": f"<@{event['organizer']}>",
+        "date": f"<t:{event['starts']}:{style['date']}>",
+        "roles": " ".join(f"<@&{role}>" for role in config["roles"][:20]) or "Без ограничений",
+        "place": event["place"], "voice": f"<#{config['voice']}>" if config["voice"] else "",
+        "free": str(max(0, config["capacity"] - len(main))),
+        "state": {"completed": "Завершён", "cancelled": "Отменён"}.get(event["state"],
+                  "Запись закрыта" if config["closed"] else "Запись открыта"),
+    }
+    for key in style["fields"]:
+        label = style["labels"].get(key) or FIELD_NAMES.get(key, "")
+        if key in ("players", "reserve"):
+            ids = main if key == "players" else reserve
+            if key == "reserve" and not ids:
+                continue
+            if style["count"]:
+                label += f" ({len(ids)}/{config['capacity']})" if key == "players" else f" ({len(ids)})"
+            lines.extend(("", f"**{label}**"))
+            lines.extend(list_lines(ids[:27], style["format"]))
+            if len(ids) > 27:
+                lines.append("Продолжение списка ниже.")
+        elif values.get(key):
+            lines.append(f"**{label}:** {values[key]}")
+    out.description = "\n".join(part for part in (out.description, "\n".join(lines).strip()) if part)[:4096] or None
+    return out
 
 
-def overflow_texts(event, players, reserve_visible=True):
+def control_embed(style, values):
+    out = base_embed(style, "Панель управления", "")
+    for key in style["fields"]:
+        if values.get(key) is not None:
+            out.add_field(name=style["labels"].get(key) or FIELD_NAMES[key],
+                          value=str(values[key]), inline=key != "next")
+    return out
+
+
+def notice_embed(style, event, text):
+    return base_embed(style, event["title"], text, number=event["id"])
+
+
+def preview_embed(kind, style):
+    if kind == "control":
+        return control_embed(style, {"active": 2, "people": 10, "attendance": "Нет статистики посещаемости",
+                                     "next": "Капт"})
+    if kind in ("notice", "reminder"):
+        return notice_embed(style, {"title": "Капт", "id": 1}, "Начало сбора · <t:1796232600:F>")
+    return event_embed(*sample(kind), style)
+
+
+def overflow_texts(event, players, reserve_visible=True, formatting="numbered"):
     for reserved, title in ((False, "Основной состав"), (True, "Резерв")):
         if reserved and not reserve_visible:
             continue
         members = [row["member"] for row in players if bool(row["reserved"]) == reserved]
         for start in range(27, len(members), 55):
             yield (f"**Сбор №{event:03d} · {title}**\n" +
-                   "\n".join(f"{i}. <@{member}>" for i, member in
-                             enumerate(members[start:start+55], start+1)))
+                   "\n".join(list_lines(members[start:start+55], formatting, start+1)))

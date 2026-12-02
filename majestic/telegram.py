@@ -51,7 +51,7 @@ class Telegram:
                 self.discord.telegram = None
 
     async def help(self, message):
-        await message.answer("Garpi Helper\n/link КОД — привязка из /код_привязки в Discord\n"
+        await message.answer("Cramer Helper\n/link КОД — привязка из /код_привязки в Discord\n"
                              "/events — активные сборы\n/stats — личная статистика")
 
     async def link(self, message, command):
@@ -66,7 +66,7 @@ class Telegram:
         if event is None:
             return link["discord"]
         guild = self.discord.get_guild(event["guild"])
-        if not self.discord.is_ready() or not guild:
+        if not self.discord.is_ready() or not guild or not await self.discord.call("guild_enabled", event["guild"]):
             raise ValueError("Сервер Discord сейчас недоступен.")
         try:
             member = await guild.fetch_member(link["discord"])
@@ -93,7 +93,7 @@ class Telegram:
         status = ("Резерв" if entry["reserved"] else "Основной состав") if entry else "Нет записи"
         state = {"cancelled": "Отменён", "completed": "Завершён"}.get(event["state"],
                 "Запись закрыта" if config["closed"] else "Запись открыта")
-        text = (f"GARPI | {event['title']} · №{event['id']:03d}\n{event['description']}\n"
+        text = (f"CRAMER | {event['title']} · №{event['id']:03d}\n{event['description']}\n"
                 f"{start:%d.%m.%Y %H:%M %Z} · {event['place']}\n{state}\n"
                 f"Основной состав · {sum(not row['reserved'] for row in rows)}/{config['capacity']}\n"
                 f"Ваш статус · {status}")
@@ -146,10 +146,22 @@ class Telegram:
         except ValueError as exc:
             await message.answer(str(exc))
             return
-        rows = [row for row in await self.discord.call("report", None, 30, member) if row["state"] == "completed"]
-        count = sum(row["present"] for row in rows)
-        await message.answer(f"Последние 30 дней\nДоступных завершённых · {len(rows)}\n"
-                             f"Посещено · {count}\nПосещаемость · {count / max(1, len(rows)):.1%}")
+        sections = []
+        for guild in self.discord.guilds:
+            try:
+                _, account = await self.identity(message.from_user.id, {"guild": guild.id})
+            except ValueError:
+                continue
+            settings = await self.discord.call("settings", guild.id)
+            family = settings.get("family_roles", [])
+            if family and not {role.id for role in account.roles}.intersection(family):
+                continue
+            rows = [row for row in await self.discord.call("report", guild.id, 30, member) if row["state"] == "completed"]
+            count = sum(row["present"] for row in rows)
+            rate = f"{count / len(rows):.1%}" if rows else "Нет статистики посещаемости"
+            sections.append(f"{guild.name} · Доступно: {len(rows)} · Посещено: {count} · {rate}")
+        await message.answer(("Последние 30 дней\n" + "\n".join(sections))[:4000] if sections
+                             else "Нет доступных серверов.")
 
     async def action(self, query):
         try:
@@ -174,6 +186,12 @@ class Telegram:
         for item in await self.discord.call("cards", event["id"]):
             link = await self.discord.call("linked", telegram=item["chat"])
             if link:
+                try:
+                    _, member = await self.identity(item["chat"], event)
+                except ValueError:
+                    continue
+                if not await self.available(event, member):
+                    continue
                 text, keyboard = await self.render(event, link["discord"])
                 try:
                     await self.client.edit_message_text(text, chat_id=item["chat"], message_id=item["message"],
@@ -190,10 +208,13 @@ class Telegram:
                         continue
                     try:
                         event = await self.discord.call("event", item["event"])
+                        if not event or not await self.discord.call("guild_enabled", event["guild"]):
+                            continue
+                        _, member = await self.identity(link["telegram"], event)
+                        if not await self.available(event, member):
+                            continue
                         if item["kind"] == "announcement":
-                            _, member = await self.identity(link["telegram"], event)
-                            if await self.available(event, member):
-                                await self.send_card(event, link["telegram"], member.id)
+                            await self.send_card(event, link["telegram"], member.id)
                         else:
                             kind = item["kind"]
                             if kind.startswith("start:"):
@@ -201,7 +222,7 @@ class Telegram:
                                 text = f"Начало через {slot} мин." if slot else "Сбор начинается."
                             else:
                                 text = NOTICES[kind]
-                            await self.client.send_message(link["telegram"], f"GARPI · Сбор №{item['event']}\n{text}")
+                            await self.client.send_message(link["telegram"], f"CRAMER · Сбор №{item['event']}\n{text}")
                     except (TelegramAPIError, ValueError):
                         LOG.info("Уведомление Telegram недоступно")
             await asyncio.sleep(5)

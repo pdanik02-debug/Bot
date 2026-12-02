@@ -49,7 +49,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(attendance_rate([result]), 1)
         self.store.hide_event(event, 3)
         self.assertFalse(self.store.analytics(1))
-        self.assertIsNotNone(self.store.event(event))
+        self.assertIsNotNone(self.store.event(event, include_hidden=True))
 
     def test_reserve_limit_and_event_interval_persist(self):
         now = int(time.time())
@@ -92,7 +92,7 @@ class WorkspaceTests(unittest.TestCase):
         migrated = Store(self.path)
         self.assertEqual(migrated.settings(1)["zone"], "Europe/Berlin")
         self.assertEqual(migrated.event_pages(123), {})
-        self.assertEqual(len(list(self.path.parent.glob("*.pre-2.1-*.sqlite3"))), 1)
+        self.assertEqual(len(list(self.path.parent.glob("*.pre-2.2-*.sqlite3"))), 1)
 
 
 class QtTests(unittest.TestCase):

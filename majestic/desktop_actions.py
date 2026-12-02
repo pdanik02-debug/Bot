@@ -6,7 +6,7 @@ import discord
 
 from .bot import QUIET, missing_permissions, publish
 from .control import tag_lineup, update_panel
-from .render import event_embed, example
+from .render import preview_embed
 
 
 async def sync_directory(bot, guild):
@@ -30,7 +30,7 @@ class DesktopActions:
             raise ValueError("Сервер Discord сейчас недоступен.")
         return guild
 
-    async def operator(self, guild, *, administrator=False):
+    async def operator(self, guild, *, administrator=False, allow_disabled=False):
         application = await self.bot.application_info()
         user = application.owner
         if not user:
@@ -39,10 +39,67 @@ class DesktopActions:
             member = await guild.fetch_member(user.id)
         except discord.HTTPException:
             raise ValueError("Владелец приложения не найден на сервере Discord.") from None
-        tier = await self.bot.tier(SimpleNamespace(guild_id=guild.id, user=member))
+        if allow_disabled and not await self.bot.call("guild_enabled", guild.id):
+            settings = await self.bot.call("settings", guild.id)
+            admin = set(settings["access"].get("admin", []))
+            tier = 3 if member.guild_permissions.manage_guild or admin.intersection(role.id for role in member.roles) else 0
+        else:
+            tier = await self.bot.tier(SimpleNamespace(guild_id=guild.id, user=member))
         if tier < (3 if administrator else 1):
-            raise ValueError("Владельцу приложения нужны соответствующие права в Garpi.")
+            raise ValueError("Владельцу приложения нужны соответствующие права в Cramer.")
         return member, tier
+
+    async def toggle_guild(self, guild_id, enabled):
+        guild = self.resolve_guild(guild_id)
+        operator, _ = await self.operator(guild, administrator=True, allow_disabled=True)
+        await self.bot.call("set_guild_enabled", guild_id, enabled, operator.id)
+        if enabled:
+            await self.sync_directory(guild)
+            events = await self.bot.call("events", guild_id)
+            self.bot.dirty.update(row["id"] for row in events if row["message"])
+
+    async def manage_trash(self, guild_id, ids, action):
+        guild = self.resolve_guild(guild_id)
+        operator, _ = await self.operator(guild, administrator=True)
+        await self.bot.call("trash_operation", guild_id, ids, operator.id, action)
+
+    async def invitation(self):
+        if not self.bot.user:
+            raise ValueError("Сначала запустите Discord-бота.")
+        permissions = discord.Permissions(view_channel=True, send_messages=True, embed_links=True,
+                                          read_message_history=True)
+        return discord.utils.oauth_url(self.bot.user.id, permissions=permissions, scopes=("bot", "applications.commands"))
+
+    async def change_caller(self, guild_id, member_id, role_id, add):
+        guild = self.resolve_guild(guild_id)
+        operator, _ = await self.operator(guild, administrator=True)
+        settings = await self.bot.call("settings", guild_id)
+        callers = set(settings["access"].get("caller", [])) | {settings["organizer_role"]}
+        member = await guild.fetch_member(member_id)
+        role = guild.get_role(role_id)
+        family = set(settings.get("family_roles", []))
+        if member.bot or not role or role.id not in callers or role.managed or role.is_default() or (
+                family and not family.intersection(item.id for item in member.roles)):
+
+            raise ValueError("Выберите назначенную роль коллера и участника семьи.")
+        if not guild.me.guild_permissions.manage_roles or role >= guild.me.top_role:
+            raise ValueError("Боту нужно право «Управлять ролями» и его роль должна быть выше роли коллера.")
+        if add:
+            await member.add_roles(role, reason="Cramer Helper")
+        else:
+            await member.remove_roles(role, reason="Cramer Helper")
+        await self.bot.call("audit", guild_id, None, operator.id,
+                            f"{'Назначен' if add else 'Снят'} коллер · {member.display_name} · {role.name}")
+        await self.sync_directory(guild)
+        current = [dict(row) for row in await self.bot.call("directory", guild_id)]
+        # Gateway member updates can arrive after the REST response.
+        current_ids = {item.id for item in member.roles}
+        current_ids = current_ids | {role_id} if add else current_ids - {role_id}
+        await self.bot.call("update_directory", guild_id, [
+            (row["member"], row["name"], row["rank"], row["avatar"],
+             bool(current_ids.intersection(callers)) if row["member"] == member.id else row["caller"])
+            for row in current
+        ])
 
     async def sync_directory(self, guild):
         if not guild.chunked:
@@ -87,13 +144,13 @@ class DesktopActions:
         async with self.bot.event_lock(("panel", guild_id)):
             await update_panel(self.bot, guild, install=True)
 
-    async def test_embed(self, guild_id, channel_id, style):
+    async def test_embed(self, guild_id, channel_id, kind, style):
         guild = self.resolve_guild(guild_id)
         await self.operator(guild, administrator=True)
         channel = guild.get_channel(channel_id)
         if not isinstance(channel, discord.TextChannel) or missing_permissions(channel):
             raise ValueError("Проверьте права бота в выбранном канале.")
-        await channel.send("Предпросмотр оформления Garpi", embed=event_embed(*example(), style),
+        await channel.send("Предпросмотр оформления Cramer", embed=preview_embed(kind, style),
                            allowed_mentions=QUIET)
 
     async def desktop_event(self, guild_id, fields, number=None):
@@ -111,9 +168,9 @@ class DesktopActions:
         config = {key: fields[key] for key in ("capacity", "roles", "priority_slots", "priority_roles",
                   "voice", "check_before", "check_after", "voice_minutes")}
         config["extras"] = {key: fields[key] for key in ("reserve_limit", "intervals", "embed_color", "image")}
-        config["closes"] = fields["starts"] - 60*fields["close_before"]
+        config["closes"] = None if fields["close_before"] < 0 else fields["starts"] - 60*fields["close_before"]
         if not number:
-            if config["closes"] <= time.time():
+            if config["closes"] is not None and config["closes"] <= time.time():
                 raise ValueError("Закрытие записи должно быть в будущем.")
             if not guild.chunked:
                 await guild.chunk()

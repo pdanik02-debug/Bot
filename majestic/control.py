@@ -19,7 +19,7 @@ NOTICES = {"promoted": "Вы переведены из резерва в осн�
 
 
 def card(title, text):
-    return discord.Embed(title=f"GARPI | {title}", description=text, color=RED)
+    return discord.Embed(title=f"CRAMER | {title}", description=text, color=RED)
 
 
 async def reply(interaction, text, view=None):
@@ -35,23 +35,23 @@ def add_button(view, label, callback, style=discord.ButtonStyle.secondary, custo
 
 async def guard(bot, interaction, tier=1):
     if not interaction.guild_id or await bot.tier(interaction) < tier:
-        raise ValueError("Недостаточно полномочий Garpi.")
+        raise ValueError("Недостаточно полномочий Cramer.")
 
 
 class SafeView(discord.ui.View):
     async def on_error(self, interaction, error, item):
-        LOG.warning("Ошибка панели Garpi (%s)", type(error).__name__)
+        LOG.warning("Ошибка панели Cramer (%s)", type(error).__name__)
         await feedback(interaction, str(error) if isinstance(error, ValueError) else "Операция не выполнена.")
 
 
 class SafeModal(discord.ui.Modal):
     async def on_error(self, interaction, error):
-        LOG.warning("Ошибка формы Garpi (%s)", type(error).__name__)
+        LOG.warning("Ошибка формы Cramer (%s)", type(error).__name__)
         await feedback(interaction, str(error) if isinstance(error, ValueError) else "Не удалось сохранить форму.")
 
 
 class ControlView(SafeView):
-    def __init__(self, bot):
+    def __init__(self, bot, button_config=()):
         super().__init__(timeout=None)
         self.bot = bot
         for key, label in (
@@ -64,10 +64,16 @@ class ControlView(SafeView):
                 await self.handle(interaction, key)
             styles = {"new": discord.ButtonStyle.success, "emergency": discord.ButtonStyle.danger,
                       "active": discord.ButtonStyle.primary}
-            add_button(self, label, action, styles.get(key, discord.ButtonStyle.secondary),
-                       custom_id=f"garpi:control:{key}", row=len(self.children)//2)
+            index = len(self.children)
+            options = button_config[index] if index < len(button_config) else {}
+            style = discord.ButtonStyle(options["style"]) if options.get("style") else styles.get(key, discord.ButtonStyle.secondary)
+            add_button(self, options.get("label") or label, action, style,
+                       custom_id=f"garpi:control:{key}", row=index//2)
+            if options.get("emoji"):
+                self.children[-1].emoji = options["emoji"]
 
     async def handle(self, interaction, action):
+        await self.bot.require_guild(interaction.guild_id)
         panel = await self.bot.call("panel", interaction.guild_id)
         if not panel or panel["message"] != interaction.message.id:
             raise ValueError("Откройте действующую панель управления.")
@@ -202,7 +208,7 @@ class FormOptions(SafeView):
 
 class RegistrationForm(SafeModal, title="Параметры регистрации"):
     capacity = discord.ui.TextInput(label="Основные места / приоритетные", default="30/0", max_length=9)
-    closes = discord.ui.TextInput(label="Закрыть запись за N минут до начала", required=False, default="0", max_length=5)
+    closes = discord.ui.TextInput(label="Минут до закрытия, пусто — вручную", required=False, default="", max_length=5)
     mandatory = discord.ui.TextInput(label="Участие обязательно? (да/нет)", default="нет", max_length=3)
     window = discord.ui.TextInput(label="Отметка · минут до / после начала", default="15/60", max_length=10)
     voice = discord.ui.TextInput(label="Минут в голосе для автоотметки · 0 выкл.", default="0", max_length=4)
@@ -215,6 +221,7 @@ class RegistrationForm(SafeModal, title="Параметры регистраци
         self.mandatory.default = "да" if defaults.get("mandatory") else "нет"
         self.window.default = f"{defaults.get('check_before', 15)}/{defaults.get('check_after', 60)}"
         self.voice.default = str(defaults.get("voice_minutes", 0))
+        self.closes.default = str(defaults["close_before"]) if defaults.get("close_before", -1) >= 0 else ""
 
     async def on_submit(self, interaction):
         bot = self.options.bot
@@ -222,13 +229,13 @@ class RegistrationForm(SafeModal, title="Параметры регистраци
         try:
             capacity, priority = map(int, self.capacity.value.split("/"))
             before, after = map(int, self.window.value.split("/"))
-            close = int(self.closes.value or "0")
+            close = int(self.closes.value) if self.closes.value else None
             voice_minutes = int(self.voice.value)
         except ValueError as exc:
             raise ValueError("Укажите числовые параметры и разделите пары знаком /.") from exc
         mandatory = self.mandatory.value.casefold()
         if (not 1 <= capacity <= 500 or not 0 <= priority <= capacity or mandatory not in ("да", "нет")
-                or not all(0 <= item <= 1440 for item in (before, after, close, voice_minutes))):
+                or not all(0 <= item <= 1440 for item in (before, after, close or 0, voice_minutes))):
             raise ValueError("Проверьте число мест, интервалы и обязательность.")
         config = dict(self.options.options)
         if priority and not config["priority_roles"]:
@@ -236,13 +243,14 @@ class RegistrationForm(SafeModal, title="Параметры регистраци
         if voice_minutes and not config["voice"]:
             raise ValueError("Для автоматической отметки выберите голосовой канал.")
         start = self.options.data["starts"]
-        if start - close * 60 <= time.time():
+        closes = start - close * 60 if close is not None else None
+        if closes is not None and closes <= time.time():
             raise ValueError("Выбранное время закрытия уже прошло.")
         config["extras"] = {key: self.options.defaults[key]
                             for key in ("reserve_limit", "intervals", "embed_color", "image")
                             if key in self.options.defaults}
         config.update(capacity=capacity, priority_slots=priority, check_before=before,
-                      check_after=after, voice_minutes=voice_minutes, closes=start - close * 60)
+                      check_after=after, voice_minutes=voice_minutes, closes=closes)
         data = dict(self.options.data, mandatory=mandatory == "да", emergency=self.options.emergency)
 
         async def commit(confirmed):
@@ -251,10 +259,10 @@ class RegistrationForm(SafeModal, title="Параметры регистраци
             self.options.submitted = True
             await create_event(bot, confirmed, data, config)
 
-        preview = (f"**GARPI | {data['title']}**\n{data['description'][:600]}\n"
+        preview = (f"**CRAMER | {data['title']}**\n{data['description'][:600]}\n"
                    f"Начало · <t:{start}:F>\nМесто · {data['place']}\n"
                    f"Мест · {capacity}, приоритетных · {priority}\n"
-                   f"Закрытие записи · <t:{config['closes']}:f>")
+                   f"Закрытие записи · {f'<t:{closes}:f>' if closes is not None else 'Вручную'}")
         await reply(interaction, preview, ConfirmView(interaction.user.id, commit))
 
 
@@ -509,6 +517,10 @@ async def templates(bot, interaction):
 
 
 async def update_panel(bot, guild, *, install=False):
+    if not await bot.call("guild_enabled", guild.id):
+        if install:
+            raise ValueError("Сервер отключён.")
+        return
     settings = await bot.call("settings", guild.id)
     channel_id = settings["channels"].get("control")
     if not channel_id:
@@ -532,15 +544,17 @@ async def update_panel(bot, guild, *, install=False):
     from .workspace import attendance_rate, percentage
     report = await bot.call("analytics", guild.id)
     players = await bot.call("directory", guild.id)
-    embed = card("ПАНЕЛЬ УПРАВЛЕНИЯ СЕМЬЁЙ", "Добро пожаловать, руководство семьи Garpi.")
-    for name, value in (("Активные сборы", len(rows)), ("Участники", len(players)),
-                        ("Посещаемость", percentage(attendance_rate(report)))):
-        embed.add_field(name=name, value=str(value), inline=True)
-    if upcoming:
-        embed.add_field(name="Ближайший сбор", value=event_label(upcoming), inline=False)
+    from .render import guild_style, control_embed
+    style = guild_style(settings, "control")
+    if style.get("assets"):
+        await bot.resolve_assets(style)
+    embed = control_embed(style, {"active": len(rows), "people": len(players),
+                          "attendance": percentage(attendance_rate(report)),
+                          "next": event_label(upcoming) if upcoming else None})
+    view = ControlView(bot, style["buttons"])
     if existing and existing["channel"] == channel_id:
         try:
-            await channel.get_partial_message(existing["message"]).edit(embed=embed, view=ControlView(bot))
+            await channel.get_partial_message(existing["message"]).edit(embed=embed, view=view)
             return
         except discord.NotFound:
             if not install:
@@ -552,18 +566,20 @@ async def update_panel(bot, guild, *, install=False):
                 for row in candidate.components for component in row.children
             ):
                 await bot.call("panel", guild.id, channel.id, candidate.id)
-                await candidate.edit(embed=embed, view=ControlView(bot))
+                await candidate.edit(embed=embed, view=view)
                 return
-        message = await channel.send(embed=embed, view=ControlView(bot))
+        message = await channel.send(embed=embed, view=view)
         await bot.call("panel", guild.id, channel.id, message.id)
 
 
 async def maintenance(bot, now):
     try:
         for event in await bot.call("events", None, True):
+            if not bot.get_guild(event["guild"]) or not await bot.call("guild_enabled", event["guild"]):
+                continue
             config = await bot.call("registration", event["id"])
             if (not config["voice_minutes"] or not event["starts"] - config["check_before"] * 60
-                    <= now <= event["starts"] + config["check_after"] * 60):
+                    <= now <= event["starts"] + max(59, config["check_after"] * 60)):
                 for key in list(bot.voice_seen):
                     if key[0] == event["id"]:
                         del bot.voice_seen[key]
@@ -587,16 +603,22 @@ async def maintenance(bot, now):
         for item in await bot.call("notifications", "discord"):
             try:
                 event = await bot.call("event", item["event"])
+                if not event or not await bot.call("guild_enabled", event["guild"]):
+                    continue
                 user = bot.get_user(item["member"]) or await bot.fetch_user(item["member"])
                 text = NOTICES[item["kind"]]
                 if item["kind"] == "rescheduled":
                     text += f" Новое начало · <t:{event['starts']}:F>."
-                await user.send(f"GARPI · Сбор №{event['id']}\n{text}", allowed_mentions=QUIET)
+                from .render import guild_style, notice_embed
+                settings = await bot.call("settings", event["guild"])
+                await user.send(embed=notice_embed(guild_style(settings, "notice"), event, text), allowed_mentions=QUIET)
             except discord.HTTPException:
                 LOG.info("Личное уведомление Discord недоступно")
         if not getattr(bot, "last_panel_update", 0) or now - bot.last_panel_update >= 60:
             bot.last_panel_update = now
             for guild in bot.guilds:
+                if not await bot.call("guild_enabled", guild.id):
+                    continue
                 try:
                     await update_panel(bot, guild)
                     settings = await bot.call("settings", guild.id)
@@ -608,9 +630,9 @@ async def maintenance(bot, now):
                                 and await bot.call("weekly_claim", guild.id, local.date().isoformat())):
                             await channel.send(embed=card("ОТЧЁТ ЗА НЕДЕЛЮ", await statistics(bot, guild.id, 7)))
                 except discord.HTTPException:
-                    LOG.warning("Не удалось обновить панель или опубликовать отчёт Garpi")
+                    LOG.warning("Не удалось обновить панель или опубликовать отчёт Cramer")
     except (OSError, ValueError) as error:
-        LOG.warning("Фоновая обработка Garpi (%s)", type(error).__name__)
+        LOG.warning("Фоновая обработка Cramer (%s)", type(error).__name__)
 
 
 def register_control(bot):

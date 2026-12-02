@@ -14,7 +14,8 @@ from .bot import FamilyBot, missing_permissions
 from .desktop_actions import DesktopActions
 from .store import Store
 
-SERVICE = "Garpi Helper"
+SERVICE = "Cramer Helper"
+VERSION = "2.2.0"
 LEGACY_SERVICE = "Majestic Family Control"
 LOG = logging.getLogger(__name__)
 def credential_store():
@@ -89,7 +90,7 @@ class BotThread(QThread, DesktopActions):
         if not channel.permissions_for(guild.me).attach_files:
             raise ValueError("Для загрузки логотипа разрешите боту прикреплять файлы в закрытом канале.")
         await self.operator(guild, administrator=True)
-        message = await channel.send("Изображение семьи Garpi", file=discord.File(path))
+        message = await channel.send("Изображение семьи Cramer", file=discord.File(path))
         asset = message.attachments[0]
         return {"url": asset.url, "channel": channel.id, "message": message.id, "attachment": asset.id}
 
@@ -97,7 +98,9 @@ class BotThread(QThread, DesktopActions):
         if not self.bot.is_ready():
             result = []
         for guild in self.bot.guilds:
-            await self.sync_directory(guild)
+            await self.bot.call("remember_guild", guild.id, guild.name)
+            if await self.bot.call("guild_enabled", guild.id):
+                await self.sync_directory(guild)
             result.append({"id": guild.id, "name": guild.name,
                            "channels": [(channel.id, channel.name,
                                          not channel.permissions_for(guild.default_role).view_channel,
@@ -164,13 +167,14 @@ class Window(QMainWindow):
         if registry.status() != QSettings.Status.NoError:
             QMessageBox.warning(self, SERVICE, "Не удалось изменить автозапуск Windows.")
 
-    def submit(self, task, done=lambda _: None, *, quiet=False):
+    def submit(self, task, done=lambda _: None, *, quiet=False, on_error=None):
         if self.job is not None:
             if not quiet:
                 QMessageBox.information(self, SERVICE, "Дождитесь завершения текущей операции.")
             return
         job = self.job = Job(task)
         self.job_callback = done
+        self.job_error_callback = on_error
         job.result.connect(self.deliver_job, Qt.ConnectionType.QueuedConnection)
         if not quiet:
             job.error.connect(self.job_error, Qt.ConnectionType.QueuedConnection)
@@ -182,7 +186,10 @@ class Window(QMainWindow):
         self.job_callback(data)
 
     def job_error(self, message):
-        QMessageBox.warning(self, SERVICE, message)
+        if self.job_error_callback:
+            self.job_error_callback(message)
+        else:
+            QMessageBox.warning(self, SERVICE, message)
 
     def job_finished(self):
         self.job = None
@@ -206,9 +213,17 @@ class Window(QMainWindow):
                         lambda _: QMessageBox.information(self, SERVICE, "Резервная копия сохранена."))
 
     @staticmethod
-    def discord_token():
+    def saved_token(platform):
         vault = credential_store()
-        return vault.get_password(SERVICE, "discord") or vault.get_password(LEGACY_SERVICE, "discord")
+        for service in (SERVICE, "Garpi Helper", LEGACY_SERVICE):
+            token = vault.get_password(service, platform)
+            if token:
+                return token
+        return None
+
+    @classmethod
+    def discord_token(cls):
+        return cls.saved_token("discord")
 
     def first_run(self):
         self.preferences.setValue("setup_shown", True)
@@ -243,7 +258,7 @@ class Window(QMainWindow):
             self.configure_token()
             return
         try:
-            telegram_token = credential_store().get_password(SERVICE, "telegram")
+            telegram_token = self.saved_token("telegram")
         except Exception:
             telegram_token = None
         self.worker = BotThread(self.store, token, telegram_token,
@@ -324,6 +339,35 @@ def configure_fonts(app):
     raise RuntimeError("Qt offscreen не загрузил шрифт с кириллицей.")
 
 
+def migrate_data_directory(destination):
+    """Take a consistent copy of the previous local database, keeping the original."""
+    import shutil
+    import sqlite3
+    from tempfile import TemporaryDirectory
+
+    if (destination / "majestic.sqlite3").exists():
+        return
+    old = destination.parent / "MajesticFamilyControl"
+    source = old / "majestic.sqlite3"
+    if not source.is_file():
+        return
+    destination.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination) as folder:
+        staged = Path(folder) / "majestic.sqlite3"
+        incoming = sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)
+        outgoing = sqlite3.connect(staged)
+        try:
+            incoming.backup(outgoing)
+            if outgoing.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise ValueError("Не удалось проверить прежнюю базу данных.")
+        finally:
+            outgoing.close()
+            incoming.close()
+        os.replace(staged, destination / "majestic.sqlite3")
+    if (old / "backups").exists():
+        shutil.copytree(old / "backups", destination / "backups", dirs_exist_ok=True)
+
+
 def main():
     from logging.handlers import RotatingFileHandler
     from tempfile import TemporaryDirectory
@@ -334,11 +378,13 @@ def main():
 
     app = QApplication(sys.argv)
     configure_fonts(app)
-    app.setApplicationName("MajesticFamilyControl")
+    app.setApplicationName("CramerHelper")
     app.setQuitOnLastWindowClosed(False)
     app.setStyleSheet(STYLE)
     directory = Path(temporary.name if temporary else QStandardPaths.writableLocation(
         QStandardPaths.StandardLocation.AppLocalDataLocation))
+    if not smoke:
+        migrate_data_directory(directory)
     directory.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
         format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO,
@@ -347,7 +393,7 @@ def main():
     )
     # Emit application-owned Discord summaries only. Library errors can include request URLs.
     logging.getLogger("discord").setLevel(logging.CRITICAL + 1)
-    LOG.info("Запуск Garpi Helper 2.1")
+    LOG.info("Запуск Cramer Helper")
     window = GarpiWindow(Store(directory / "majestic.sqlite3"), directory, smoke=smoke)
     window.show()
     if smoke:

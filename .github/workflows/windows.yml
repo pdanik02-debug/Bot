@@ -34,11 +34,11 @@ jobs:
             exit $testExit
           }
       - name: Собрать EXE
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name GarpiHelper --collect-data tzdata run.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerHelper --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --collect-data tzdata run.py
       - name: Проверить запуск и создать ZIP
         shell: pwsh
         run: |
-          $exe = 'dist/GarpiHelper.exe'
+          $exe = 'dist/CramerHelper.exe'
           $env:QT_QPA_PLATFORM = 'windows'
           $process = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru
           if (-not $process.WaitForExit(90000)) {
@@ -46,25 +46,25 @@ jobs:
             throw 'EXE не завершил проверку за 90 секунд'
           }
           if ($process.ExitCode -ne 0) { throw "Ошибка запуска EXE: $($process.ExitCode)" }
-          Compress-Archive -Path $exe,README.md,CHANGELOG.md,ACCEPTANCE.md -DestinationPath dist/GarpiHelper-Windows.zip
-          Get-FileHash -Algorithm SHA256 -Path $exe,'dist/GarpiHelper-Windows.zip' |
+          Compress-Archive -Path $exe,README.md,CHANGELOG.md,ACCEPTANCE.md -DestinationPath dist/CramerHelper-Windows.zip
+          Get-FileHash -Algorithm SHA256 -Path $exe,'dist/CramerHelper-Windows.zip' |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content -Encoding ascii dist/SHA256SUMS.txt
       - name: Снять экраны Windows
         shell: pwsh
         run: |
           $env:QT_QPA_PLATFORM = 'windows'
-          python scripts/capture_ui.py dist/GarpiHelper-Screenshots
+          python scripts/capture_ui.py dist/CramerHelper-Screenshots
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path dist/GarpiHelper-Screenshots/*.png -DestinationPath dist/GarpiHelper-Screenshots.zip
+          Compress-Archive -Path dist/CramerHelper-Screenshots/*.png -DestinationPath dist/CramerHelper-Screenshots.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: GarpiHelper-Windows
+          name: CramerHelper-Windows
           path: |
-            dist/GarpiHelper.exe
-            dist/GarpiHelper-Windows.zip
+            dist/CramerHelper.exe
+            dist/CramerHelper-Windows.zip
             dist/SHA256SUMS.txt
-            dist/GarpiHelper-Screenshots.zip
+            dist/CramerHelper-Screenshots.zip
           if-no-files-found: error
 
   release:
@@ -76,7 +76,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: GarpiHelper-Windows
+          name: CramerHelper-Windows
           path: release
       - name: Опубликовать релиз
         env:

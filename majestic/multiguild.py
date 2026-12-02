@@ -1,0 +1,72 @@
+"""Server lifecycle, scoped history and profiles."""
+import time
+
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS guild_registry(
+       guild INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '', disabled INTEGER NOT NULL DEFAULT 0)""",
+    """CREATE TABLE IF NOT EXISTS player_notes(
+       guild INTEGER, member INTEGER, notes TEXT NOT NULL, PRIMARY KEY(guild,member))""",
+    """CREATE TABLE IF NOT EXISTS purged_events(
+       event INTEGER PRIMARY KEY, guild INTEGER NOT NULL, removed INTEGER NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS trash_details(event INTEGER PRIMARY KEY, removed INTEGER, actor INTEGER)""",
+)
+
+
+class MultiGuild:
+    def remember_guild(self, guild, name):
+        with self.db() as db:
+            db.execute("""INSERT INTO guild_registry(guild,name) VALUES(?,?)
+                          ON CONFLICT(guild) DO UPDATE SET name=excluded.name""", (guild,name))
+
+    def guild_info(self):
+        with self.db() as db:
+            return {row["guild"]: dict(row) for row in db.execute("SELECT * FROM guild_registry")}
+
+    def guild_enabled(self, guild):
+        if guild is None:
+            return False
+        with self.db() as db:
+            row = db.execute("SELECT disabled FROM guild_registry WHERE guild=?", (guild,)).fetchone()
+            return not row or not row[0]
+
+    def set_guild_enabled(self, guild, enabled, actor):
+        with self.db() as db:
+            db.execute("""INSERT INTO guild_registry(guild,disabled) VALUES(?,?)
+                          ON CONFLICT(guild) DO UPDATE SET disabled=excluded.disabled""", (guild,not enabled))
+            self._log(db, guild, None, actor, "Сервер подключён" if enabled else "Сервер отключён")
+
+    def notes(self, guild, member, text=None):
+        with self.db() as db:
+            if text is not None:
+                db.execute("INSERT OR REPLACE INTO player_notes VALUES(?,?,?)", (guild,member,text))
+            row = db.execute("SELECT notes FROM player_notes WHERE guild=? AND member=?", (guild,member)).fetchone()
+            return row[0] if row else ""
+
+    def trash_operation(self, guild, ids, actor, action):
+        if action not in ("trash", "restore", "purge"):
+            raise ValueError("Неизвестное действие с историей.")
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for event in dict.fromkeys(ids):
+                row = db.execute("""SELECT e.title,h.event IS NOT NULL AS hidden
+                   FROM events e LEFT JOIN hidden_events h ON h.event=e.id
+                   WHERE e.id=? AND e.guild=? AND e.state<>'active'""", (event,guild)).fetchone()
+                if not row or (action == "trash") == bool(row["hidden"]):
+                    raise ValueError("Один из выбранных сборов недоступен. Обновите список.")
+                if action == "trash":
+                    db.execute("INSERT INTO hidden_events VALUES(?)", (event,))
+                    db.execute("INSERT OR REPLACE INTO trash_details VALUES(?,?,?)", (event,int(time.time()),actor))
+                    display = "Перемещён в корзину"
+                else:
+                    db.execute("DELETE FROM trash_details WHERE event=?", (event,))
+                    db.execute("DELETE FROM hidden_events WHERE event=?", (event,))
+                    display = "Восстановлен из корзины"
+                    if action == "purge":
+                        db.execute("INSERT INTO purged_events VALUES(?,?,?)", (event,guild,int(time.time())))
+                        for table in ("registration_extras", "registration_config", "event_pages", "completed_lineup",
+                                      "signups", "checkins", "event_moderators", "notification_queue", "telegram_cards",
+                                      "replies", "reply_history", "attendance", "roster", "deliveries"):
+                            db.execute(f"DELETE FROM {table} WHERE event=?", (event,))
+                        db.execute("DELETE FROM events WHERE id=?", (event,))
+                        display = "Окончательно удалён"
+                self._log(db, guild, event, actor, f"{display} · {row['title']}")

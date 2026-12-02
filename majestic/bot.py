@@ -7,7 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from .store import parse_date, summarize
+from .store import parse_date
 
 LOG = logging.getLogger(__name__)
 THEMES = {"Красный": 0xD93446}
@@ -59,9 +59,20 @@ class FamilyBot(commands.Bot):
         self.dirty = set()
         self.telegram = None
         self.voice_seen = {}
+        self.tree.interaction_check = self.check_app_guild
         register(self)
         from .control import register_control
         register_control(self)
+
+    async def check_app_guild(self, interaction):
+        if interaction.guild_id and await self.call("guild_enabled", interaction.guild_id):
+            return True
+        await feedback(interaction, "Этот сервер отключён в Cramer Helper.")
+        return False
+
+    async def require_guild(self, guild_id):
+        if not await self.call("guild_enabled", guild_id):
+            raise ValueError("Этот сервер отключён в Cramer Helper.")
 
     def event_lock(self, event):
         return self.locks.setdefault(event, asyncio.Lock())
@@ -84,9 +95,19 @@ class FamilyBot(commands.Bot):
                 if key[1] == member.id:
                     self.voice_seen.pop(key, None)
 
+    async def on_guild_join(self, guild):
+        await self.call("remember_guild", guild.id, guild.name)
+        self.set_state("Подключён")
+
+    async def on_guild_remove(self, guild):
+        self.set_state("Подключён")
+
     async def on_ready(self):
         self.set_state("Подключён")
         for guild in self.guilds:
+            await self.call("remember_guild", guild.id, guild.name)
+            if not await self.call("guild_enabled", guild.id):
+                continue
             await self.call("sync_members", guild.id, [(m.id, m.display_name) for m in guild.members if not m.bot])
         try:
             await self.tree.sync()
@@ -105,6 +126,7 @@ class FamilyBot(commands.Bot):
     async def checked_event(self, interaction, number, *, manage=False):
         if interaction.guild_id is None:
             raise ValueError("Действие доступно только на сервере.")
+        await self.require_guild(interaction.guild_id)
         event = await self.call("event", number, interaction.guild_id)
         if not event:
             raise ValueError("Сбор не найден на этом сервере.")
@@ -117,6 +139,7 @@ class FamilyBot(commands.Bot):
         return event
 
     async def tier(self, interaction):
+        await self.require_guild(interaction.guild_id)
         settings = await self.call("settings", interaction.guild_id)
         roles = {role.id for role in interaction.user.roles}
         access = settings["access"]
@@ -133,7 +156,7 @@ class FamilyBot(commands.Bot):
         return tier >= 2 or tier == 1 and (organizer is None or organizer == interaction.user.id)
 
     async def player_action(self, guild, number, member, action):
-        if not guild or not await self.call("event", number, guild.id):
+        if not guild or not await self.call("guild_enabled", guild.id) or not await self.call("event", number, guild.id):
             raise ValueError("Сбор не найден на этом сервере.")
         if member.bot or member.pending:
             raise ValueError("Регистрация доступна участникам сервера.")
@@ -161,11 +184,12 @@ class FamilyBot(commands.Bot):
         return message
 
     async def embed(self, event):
-        from .render import event_embed
+        from .render import event_embed, guild_style
         settings = await self.call("settings", event["guild"])
         config = await self.call("registration", event["id"])
         players = await self.call("lineup", event["id"])
-        style = {"logo": settings["logo"]} | settings.get("design", {})
+        kind = event["state"] if event["state"] in ("completed", "cancelled") else "public"
+        style = guild_style(settings, kind)
         if style.get("assets"):
             await self.resolve_assets(style)
         return event_embed(event, config, players, style)
@@ -192,11 +216,14 @@ class FamilyBot(commands.Bot):
             style[key] = url
 
     async def refresh_pages(self, event, channel):
-        from .render import overflow_texts
+        from .render import guild_style, overflow_texts
         known = await self.call("event_pages", event["id"])
         players = await self.call("lineup", event["id"])
         settings = await self.call("settings", event["guild"])
-        texts = list(overflow_texts(event["id"], players, settings.get("design", {}).get("reserve", True)))
+        kind = event["state"] if event["state"] in ("completed", "cancelled") else "public"
+        style = guild_style(settings, kind)
+        players = [row for row in players if row["reserved"] or "players" in style["fields"]]
+        texts = list(overflow_texts(event["id"], players, "reserve" in style["fields"], style["format"]))
         for page, text in enumerate(texts, 1):
             if page in known:
                 message = channel.get_partial_message(known[page])
@@ -221,6 +248,9 @@ class FamilyBot(commands.Bot):
     async def refresh(self, number):
         self.dirty.add(number)
         event = await self.call("event", number)
+        if not event or not await self.call("guild_enabled", event["guild"]):
+            self.dirty.discard(number)
+            return
         if event["message"]:
             channel = await self.channel(event["channel"])
             message = channel.get_partial_message(event["message"])
@@ -242,7 +272,7 @@ class FamilyBot(commands.Bot):
             number = event["id"]
             try:
                 async with self.event_lock(number):
-                    if not await self.call("claim", number, event["revision"], slot, now):
+                    if not await self.call("guild_enabled", event["guild"]) or not await self.call("claim", number, event["revision"], slot, now):
                         continue
                     channel = await self.channel(event["channel"])
                     settings = await self.call("settings", event["guild"])
@@ -253,8 +283,10 @@ class FamilyBot(commands.Bot):
                     when = f"Начало через {slot} мин." if slot else "Сбор начинается."
                     if self.telegram:
                         await self.call("notify", number, f"start:{slot}", discord_sent=True)
-                    await channel.send(f"{mention} **Сбор №{number}** · {when}\n"
-                                       f"https://discord.com/channels/{event['guild']}/{event['channel']}/{event['message']}",
+                    from .render import guild_style, notice_embed
+                    link = f"https://discord.com/channels/{event['guild']}/{event['channel']}/{event['message']}"
+                    await channel.send(mention or None, embed=notice_embed(guild_style(settings, "reminder"),
+                                       event, f"{when}\n[Открыть сбор]({link})"),
                                        allowed_mentions=discord.AllowedMentions(roles=[role] if mention else False))
             except (discord.HTTPException, OSError, ValueError):
                 LOG.warning("Не удалось доставить напоминание для сбора №%s", number)
@@ -430,10 +462,20 @@ def register(bot):
                          дней: app_commands.Range[int, 1, 365] | None = None):
         if await bot.tier(interaction) == 0:
             участник = interaction.user
-        rows = await bot.call("report", interaction.guild_id, дней, участник.id if участник else None)
-        settings = await bot.call("settings", interaction.guild_id)
-        card = discord.Embed(title="Статистика сборов", color=THEMES[settings["theme"]])
-        for label, value in summarize(rows).items():
+        from .workspace import attendance_rate, percentage
+        card = discord.Embed(title="Статистика завершённых сборов", color=THEMES["Красный"])
+        if участник:
+            report = await bot.call("report", interaction.guild_id, дней, участник.id)
+            rows = [row for row in report if row["state"] == "completed"]
+            count = sum(row["present"] for row in rows)
+            rate = count / len(rows) if rows else None
+        else:
+            report = await bot.call("analytics", interaction.guild_id,
+                                    int(time.time())-дней*86400 if дней else None, int(time.time()))
+            rows = [row for row in report if row["state"] == "completed"]
+            count = sum(row["present"] for row in rows)
+            rate = attendance_rate(rows)
+        for label, value in (("Завершено", len(rows)), ("Посещений", count), ("Посещаемость", percentage(rate))):
             card.add_field(name=label, value=str(value))
         await interaction.response.send_message(embed=card, ephemeral=True)
 
@@ -443,7 +485,7 @@ def register(bot):
                        интервалы: str | None = None, тема: str | None = None, логотип: str | None = None,
                        организаторы: discord.Role | None = None, тест: bool | None = None):
         if await bot.tier(interaction) < 3:
-            raise ValueError("Требуются права администратора Garpi.")
+            raise ValueError("Требуются права администратора Cramer.")
         updates = {}
         if пояс is not None:
             try:
@@ -470,6 +512,10 @@ def register(bot):
             design = (await bot.call("settings", interaction.guild_id)).get("design", {})
             assets = {key: value for key,value in design.get("assets", {}).items() if key != "logo"}
             updates["design"] = design | {"logo": updates["logo"], "assets": assets}
+            current = (await bot.call("settings", interaction.guild_id)).get("designs", {})
+            if "public" in current:
+                own_assets = {key: value for key, value in current["public"].get("assets", {}).items() if key != "logo"}
+                updates["designs"] = current | {"public": current["public"] | {"logo": updates["logo"], "assets": own_assets}}
         if организаторы:
             if организаторы.is_default() or организаторы.managed:
                 raise ValueError("Выберите обычную роль организаторов.")
@@ -485,11 +531,11 @@ def register(bot):
                        f"Тема · {current['theme']}\nТестовый режим · {'да' if current['test'] else 'нет'}\n"
                        f"Права бота в канале · {', '.join(missing) if missing else 'достаточно'}")
 
-    @tree.command(name="помощь", description="Справка по командам Garpi Helper")
+    @tree.command(name="помощь", description="Справка по командам Cramer Helper")
     @app_commands.guild_only()
     async def help_command(interaction: discord.Interaction):
         settings = await bot.call("settings", interaction.guild_id)
-        card = discord.Embed(title="Garpi Helper", color=THEMES[settings["theme"]])
+        card = discord.Embed(title="Cramer Helper", color=THEMES[settings["theme"]])
         card.description = "\n".join(f"**/{command.name}** · {command.description}" for command in tree.get_commands())
         await interaction.response.send_message(embed=card, ephemeral=True)
 
