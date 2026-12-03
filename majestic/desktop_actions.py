@@ -26,7 +26,7 @@ async def sync_directory(bot, guild):
 class DesktopActions:
     def resolve_guild(self, guild_id):
         guild = self.bot.get_guild(guild_id)
-        if not guild or not self.bot.is_ready():
+        if not guild or guild.unavailable or not self.bot.is_ready():
             raise ValueError("Сервер Discord сейчас недоступен.")
         return guild
 
@@ -102,8 +102,12 @@ class DesktopActions:
         ])
 
     async def sync_directory(self, guild):
+        if not self.bot.intents.members:
+            raise ValueError("Для синхронизации состава требуется Server Members Intent.")
         if not guild.chunked:
             await guild.chunk()
+        if guild.unavailable or not guild.chunked or not self.bot.is_ready():
+            raise OSError("Discord отключился во время загрузки состава.")
         await sync_directory(self.bot, guild)
 
     async def check_routes(self, guild_id, routes):

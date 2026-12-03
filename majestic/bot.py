@@ -115,6 +115,9 @@ class FamilyBot(commands.Bot):
         except discord.HTTPException:
             LOG.warning("Не удалось синхронизировать команды Discord")
 
+    async def on_resumed(self):
+        self.set_state("Подключён")
+
     async def on_disconnect(self):
         self.voice_seen.clear()
         self.set_state("Переподключение")

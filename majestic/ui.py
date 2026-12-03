@@ -177,6 +177,9 @@ class GarpiWindow(BaseWindow):
         self.preferences = (QSettings(str(directory / "test-settings.ini"), QSettings.Format.IniFormat)
                             if smoke else QSettings("Majestic", "FamilyControl"))
         self.inventory = {}
+        self.inventory_revision = 0
+        self.inventory_retry = QTimer(self, interval=250, singleShot=True)
+        self.inventory_retry.timeout.connect(lambda: self.load_inventory(quiet=True))
         self.selected = self.preferences.value("selected_guild", 0, type=int)
         self.month = date.today().replace(day=1)
         self.day = date.today()
@@ -291,13 +294,21 @@ class GarpiWindow(BaseWindow):
             return
         def run():
             future = asyncio.run_coroutine_threadsafe(make(worker), worker.loop)
-            return future.result(timeout=45)
+            try:
+                return future.result(timeout=45)
+            except TimeoutError:
+                future.cancel()
+                raise ValueError("Discord не ответил вовремя. Повторите операцию.") from None
         self.submit(run, done, on_error=error)
 
     def set_state(self, state):
         super().set_state(state)
+        self.inventory_revision += 1
         if state == "Подключён":
-            QTimer.singleShot(500, lambda: self.load_inventory(quiet=True))
+            self.inventory_retry.start()
+        else:
+            self.inventory_retry.stop()
+            self.channel_note.setText(f"Discord · {state}. Сохранённые привязки доступны локально.")
 
     def refresh(self):
         self.discord_badge.setText(f"● Discord · {self.status}")
@@ -1392,33 +1403,68 @@ class GarpiWindow(BaseWindow):
                          lambda _: self.receive_inventory(list(self.inventory.values())))
 
     def load_inventory(self, quiet=False):
-        if self.worker and self.worker.loop and self.worker.bot:
-            self.channel_note.setText("Загрузка серверов, каналов и ролей…")
-            self.network(lambda worker: worker.inventory(), self.receive_inventory, self.channel_note.setText)
-        elif not quiet:
-            self.warn("Подключите Discord для синхронизации.")
+        worker = self.worker
+        if self.exit_requested:
+            return
+        if not worker or not worker.loop or not worker.bot:
+            if not quiet:
+                self.channel_note.setText("Подключите Discord для синхронизации.")
+            return
+        if self.job is not None:
+            self.inventory_retry.start()
+            return
+        self.inventory_retry.stop()
+        revision = self.inventory_revision
+        self.channel_note.setText("Загрузка серверов, каналов и ролей…")
+
+        def current():
+            return self.worker is worker and self.inventory_revision == revision
+
+        def loaded(items):
+            if current():
+                self.receive_inventory(items)
+
+        def failed(message):
+            if current():
+                self.channel_note.setText(message)
+
+        self.network(lambda active_worker: active_worker.inventory(), loaded, failed)
 
     def receive_inventory(self, items):
         previous = self.current_guild()
-        self.inventory = {row["id"]: row for row in items}
+        inventory = {}
+        for row in items:
+            key = row["id"]
+            cached = self.inventory.get(key)
+            if cached and not row.get("available", True):
+                row = row | {name: cached[name] for name in ("channels", "voice", "roles")}
+            inventory[key] = row
+        self.inventory = inventory
         saved = self.store.guild_info()
         options = {key: self.inventory.get(key, {}).get("name") or
-                   saved.get(key, {}).get("name") or f"Сохранённый сервер {i+1}"
-                   for i, key in enumerate(dict.fromkeys((*self.inventory, *self.store.guild_ids())))}
+                   saved.get(key, {}).get("name") or f"Discord ID {key}"
+                   for key in dict.fromkeys((*self.inventory, *self.store.guild_ids()))}
         self.server.blockSignals(True)
         self.server.clear()
         for key, name in options.items():
             suffix = " · отключён" if not self.store.guild_enabled(key) else (
-                " · вне сети" if key not in self.inventory else "")
+                " · вне сети" if not self.inventory.get(key, {}).get("available", key in self.inventory) else "")
             self.server.addItem(name + suffix, key)
         if not options:
             self.server.addItem("Нет серверов", 0)
         self.server.setCurrentIndex(max(0, self.server.findData(previous)))
         self.server.blockSignals(False)
-        self.select_server()
-        self.channel_note.setText("Каналы загружены." if items else "Подключите Discord для загрузки каналов и ролей.")
+        self.apply_server()
+        warnings = [row["warning"] for row in items if row.get("warning")]
+        self.channel_note.setText("\n".join(warnings) or ("Каналы, роли и состав загружены." if items else
+                                  "Подключите Discord. После подключения здесь появятся серверы с ботом."))
 
     def select_server(self, *_):
+        self.apply_server()
+        if self.status == "Подключён":
+            self.load_inventory(quiet=True)
+
+    def apply_server(self):
         self.selected = self.server.currentData() or 0
         self.preferences.setValue("selected_guild", self.selected)
         if self.profile_key:
@@ -1502,8 +1548,8 @@ class GarpiWindow(BaseWindow):
             self.warn(exc)
             return
         roles = {key: self.checked_roles(item) for key, item in self.role_pickers.items()}
-        if not guild or not self.inventory:
-            self.warn("Загрузите сервер Discord.")
+        if not guild or not self.inventory.get(guild, {}).get("available", guild in self.inventory):
+            self.warn("Загрузите данные выбранного сервера Discord.")
             return
         unique = [value for value in values.values() if value]
         if len(set(unique)) != len(unique):

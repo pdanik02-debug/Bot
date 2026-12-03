@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import sys
+import traceback
 from pathlib import Path
 
 import discord
@@ -15,9 +16,17 @@ from .desktop_actions import DesktopActions
 from .store import Store
 
 SERVICE = "Cramer Helper"
-VERSION = "2.2.1"
+VERSION = "2.2.2"
 LEGACY_SERVICE = "Majestic Family Control"
 LOG = logging.getLogger(__name__)
+def log_traceback(message, error):
+    # Exception messages and source snippets can contain API URLs or credentials.
+    frames = "\n".join(f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
+                       for frame in traceback.extract_tb(error.__traceback__))
+    LOG.error("%s (%s)\nTraceback (most recent call last):\n%s\n%s",
+              message, type(error).__name__, frames, type(error).__name__)
+
+
 def credential_store():
     if sys.platform != "win32":
         raise RuntimeError("Хранилище учётных данных Windows недоступно.")
@@ -46,7 +55,7 @@ class BotThread(QThread, DesktopActions):
         except discord.LoginFailure:
             self.state.emit("Discord отклонил токен")
         except Exception as exc:
-            LOG.error("Ошибка работы бота (%s)", type(exc).__name__)
+            log_traceback("Ошибка работы бота", exc)
             self.state.emit("Ошибка подключения")
         finally:
             self.token = None
@@ -95,24 +104,47 @@ class BotThread(QThread, DesktopActions):
         return {"url": asset.url, "channel": channel.id, "message": message.id, "attachment": asset.id}
 
     async def inventory(self):
-        if not self.bot.is_ready():
-            result = []
-        for guild in self.bot.guilds:
-            await self.bot.call("remember_guild", guild.id, guild.name)
-            if await self.bot.call("guild_enabled", guild.id):
-                await self.sync_directory(guild)
-            result.append({"id": guild.id, "name": guild.name,
-                           "channels": [(channel.id, channel.name,
-                                         not channel.permissions_for(guild.default_role).view_channel,
-                                         missing_permissions(channel)) for channel in guild.text_channels],
-                           "voice": [(channel.id, channel.name) for channel in
-                                     (*guild.voice_channels, *guild.stage_channels)],
-                           "roles": [(role.id, role.name) for role in guild.roles if not role.is_default()]})
+        bot = self.bot
+        if not bot or not bot.is_ready():
+            raise ValueError("Discord ещё подключается. Сохранённые настройки доступны локально.")
+        guilds = tuple(bot.guilds)
+        limit = asyncio.Semaphore(4)
+
+        async def read_guild(guild):
+            await bot.call("remember_guild", guild.id, guild.name)
+            available = not guild.unavailable and guild.me is not None
+            item = {"id": guild.id, "name": guild.name, "available": available,
+                    "channels": [], "voice": [], "roles": []}
+            if not available:
+                item["warning"] = f"{guild.name}: данные сервера временно недоступны."
+                return item
+            item.update(
+                channels=[(channel.id, channel.name,
+                           not channel.permissions_for(guild.default_role).view_channel,
+                           missing_permissions(channel)) for channel in guild.text_channels],
+                voice=[(channel.id, channel.name) for channel in (*guild.voice_channels, *guild.stage_channels)],
+                roles=[(role.id, role.name) for role in guild.roles if not role.is_default()],
+            )
+            if await bot.call("guild_enabled", guild.id):
+                try:
+                    async with limit:
+                        await asyncio.wait_for(self.sync_directory(guild), timeout=15)
+                except (discord.DiscordException, OSError, ValueError) as error:
+                    log_traceback("Не удалось обновить состав Discord", error)
+                    item["warning"] = f"{guild.name}: состав не обновлён. Проверьте Server Members Intent и повторите."
+            return item
+
+        result = await asyncio.gather(*(read_guild(guild) for guild in guilds))
+        if not bot.is_ready():
+            raise ValueError("Соединение Discord прервалось во время загрузки.")
         return result
 
     @staticmethod
     def log_async_error(_loop, context):
-        LOG.error("Ошибка фоновой задачи Discord (%s)", type(context.get("exception")).__name__)
+        if error := context.get("exception"):
+            log_traceback("Ошибка фоновой задачи Discord", error)
+        else:
+            LOG.error("Ошибка фоновой задачи Discord")
 
     def stop(self):
         self.stop_requested = True
@@ -136,7 +168,7 @@ class Job(QThread):
         try:
             self.result.emit(self.task())
         except Exception as exc:
-            LOG.error("Ошибка локальной операции (%s)", type(exc).__name__)
+            log_traceback("Ошибка локальной операции", exc)
             self.error.emit(str(exc) if isinstance(exc, ValueError) else "Операция не выполнена. Откройте журнал работы.")
 
 
@@ -183,7 +215,11 @@ class Window(QMainWindow):
         job.start()
 
     def deliver_job(self, data):
-        self.job_callback(data)
+        try:
+            self.job_callback(data)
+        except Exception as exc:
+            log_traceback("Ошибка обработки результата в Qt", exc)
+            self.job_error("Не удалось обновить интерфейс. Подробности в техническом журнале.")
 
     def job_error(self, message):
         if self.job_error_callback:
