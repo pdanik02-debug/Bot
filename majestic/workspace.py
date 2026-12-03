@@ -50,7 +50,7 @@ class WorkspaceData:
     def migrate_workspace(self):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("PRAGMA user_version").fetchone()[0] == 6:
+            if db.execute("PRAGMA user_version").fetchone()[0] == 7:
                 return
             path = Path(self.path)
             if db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
@@ -82,7 +82,12 @@ class WorkspaceData:
             db.execute("""CREATE TABLE IF NOT EXISTS attendance_absences(
                 event INTEGER REFERENCES events, member INTEGER, confirmed_by INTEGER,
                 PRIMARY KEY(event,member))""")
-            db.execute("PRAGMA user_version=6")
+            db.execute("""CREATE TABLE IF NOT EXISTS directory_snapshots(guild INTEGER PRIMARY KEY)""")
+            db.execute("INSERT OR IGNORE INTO directory_snapshots SELECT DISTINCT guild FROM directory_members")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(directory_members)")}
+            if "family" not in columns:
+                db.execute("ALTER TABLE directory_members ADD COLUMN family INTEGER NOT NULL DEFAULT 1")
+            db.execute("PRAGMA user_version=7")
 
     def restore(self, source):
         import sqlite3
@@ -117,10 +122,10 @@ class WorkspaceData:
         with self.db() as db:
             return db.execute("""
                 WITH players AS (
-                  SELECT guild,member,name,rank,avatar,caller FROM directory_members
+                  SELECT guild,member,name,rank,avatar,caller,family FROM directory_members
                   UNION ALL
-                  SELECT m.guild,m.member,m.name,'','',0 FROM members m
-                  WHERE NOT EXISTS(SELECT 1 FROM directory_members d WHERE d.guild=m.guild)
+                  SELECT m.guild,m.member,m.name,'','',0,1 FROM members m
+                  WHERE NOT EXISTS(SELECT 1 FROM directory_snapshots d WHERE d.guild=m.guild)
                 )
                 SELECT d.*,p.nickname,p.static_id,
                     (SELECT count(*) FROM roster r JOIN events e ON e.id=r.event
@@ -131,7 +136,7 @@ class WorkspaceData:
                      WHERE e.guild=d.guild AND e.state='completed' AND a.member=d.member
                      AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)) AS present
                 FROM players d LEFT JOIN profiles p USING(guild,member)
-                WHERE (? IS NULL OR d.guild=?) AND (?=0 OR d.caller=1)
+                WHERE (? IS NULL OR d.guild=?) AND CASE WHEN ? THEN d.caller=1 ELSE d.family=1 END
                 ORDER BY d.name COLLATE NOCASE
             """, (guild, guild, callers)).fetchall()
 
@@ -139,8 +144,13 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM directory_members WHERE guild=?", (guild,))
-            db.executemany("INSERT INTO directory_members VALUES(?,?,?,?,?,?)",
-                           ((guild, *member) for member in members))
+            db.executemany("INSERT INTO directory_members VALUES(?,?,?,?,?,?,?)",
+                           ((guild, *member, *((1,) if len(member)==5 else ())) for member in members))
+            db.execute("INSERT OR IGNORE INTO directory_snapshots VALUES(?)", (guild,))
+
+    def set_directory_caller(self, guild, member, caller):
+        with self.db() as db:
+            db.execute("UPDATE directory_members SET caller=? WHERE guild=? AND member=?", (caller,guild,member))
 
     def guild_ids(self):
         with self.db() as db:

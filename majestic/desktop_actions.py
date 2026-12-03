@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import discord
 
 from .bot import QUIET, missing_permissions, publish
+from .channels import configured_text_channel
 from .control import tag_lineup, update_panel
 from .render import preview_embed, status_text
 
@@ -16,18 +17,26 @@ async def sync_directory(bot, guild):
     records = []
     for member in guild.members:
         roles = {role.id for role in member.roles}
-        if member.bot or member.pending or family and not family.intersection(roles):
+        if member.bot or member.pending:
             continue
-        records.append((member.id, member.display_name, member.top_role.name, member.display_avatar.url,
-                        bool(roles.intersection(callers))))
+        in_family = not family or bool(family.intersection(roles))
+        is_caller = bool(roles.intersection(callers))
+        if in_family or is_caller:
+            records.append((member.id, member.display_name, member.top_role.name, member.display_avatar.url,
+                            is_caller, in_family))
     await bot.call("update_directory", guild.id, records)
+    return sum(record[5] for record in records), sum(record[4] for record in records)
 
 
 class DesktopActions:
     def resolve_guild(self, guild_id):
+        if not self.bot.is_ready():
+            raise ValueError("Discord-бот не подключён. Запустите его во вкладке «Подключения».")
         guild = self.bot.get_guild(guild_id)
-        if not guild or guild.unavailable or not self.bot.is_ready():
-            raise ValueError("Сервер Discord сейчас недоступен.")
+        if not guild:
+            raise ValueError("Выбранный сервер недоступен этому боту. Переключите сервер или пригласите бота.")
+        if guild.unavailable:
+            raise ValueError("Discord временно не даёт доступ к выбранному серверу. Повторите позже.")
         return guild
 
     async def operator(self, guild, *, administrator=False, allow_disabled=False):
@@ -91,24 +100,47 @@ class DesktopActions:
         await self.bot.call("audit", guild_id, None, operator.id,
                             f"{'Назначен' if add else 'Снят'} коллер · {member.display_name} · {role.name}")
         await self.sync_directory(guild)
-        current = [dict(row) for row in await self.bot.call("directory", guild_id)]
-        # Gateway member updates can arrive after the REST response.
         current_ids = {item.id for item in member.roles}
         current_ids = current_ids | {role_id} if add else current_ids - {role_id}
-        await self.bot.call("update_directory", guild_id, [
-            (row["member"], row["name"], row["rank"], row["avatar"],
-             bool(current_ids.intersection(callers)) if row["member"] == member.id else row["caller"])
-            for row in current
-        ])
+        await self.bot.call("set_directory_caller", guild_id, member.id, bool(current_ids.intersection(callers)))
 
     async def sync_directory(self, guild):
         if not self.bot.intents.members:
-            raise ValueError("Для синхронизации состава требуется Server Members Intent.")
+            raise ValueError("В Discord Developer Portal откройте приложение бота → Bot → Privileged Gateway Intents → Server Members Intent, включите и перезапустите бота.")
         if not guild.chunked:
             await guild.chunk()
         if guild.unavailable or not guild.chunked or not self.bot.is_ready():
             raise OSError("Discord отключился во время загрузки состава.")
-        await sync_directory(self.bot, guild)
+        return await sync_directory(self.bot, guild)
+
+    async def save_routes(self, guild_id, routes, roles):
+        guild = self.resolve_guild(guild_id)
+        operator, _ = await self.operator(guild, administrator=True)
+        tracked = set().union(*roles.values())
+        missing = [str(role) for role in sorted(tracked)
+                   if not (item := guild.get_role(role)) or item.is_default()]
+        if missing:
+            raise ValueError("Выбранные роли больше недоступны в Discord: " + ", ".join(missing) +
+                             ". Снимите недействительные привязки.")
+        issues = await self.check_routes(guild_id, routes, roles)
+        if issues:
+            raise ValueError("\n".join(issues))
+        prior = await self.bot.call("settings", guild_id)
+        access = {key: values for key,values in roles.items() if key != "family"}
+        await self.bot.call("update_settings", guild_id, channels=routes, access=access,
+                            family_roles=roles["family"], organizer_role=0)
+        await self.bot.call("audit", guild_id, None, operator.id,
+                            f"Настроены каналы и права · {prior['channels']} → {routes}; {prior['access']} → {access}")
+        try:
+            import asyncio
+            return await asyncio.wait_for(self.sync_directory(guild), timeout=20)
+        except TimeoutError:
+            raise ValueError("Настройки сохранены. Discord не прислал список участников вовремя. Повторите синхронизацию.") from None
+        except discord.Forbidden:
+            raise ValueError("Настройки сохранены. Discord запретил загрузку участников. Проверьте доступ бота.") from None
+        except (discord.DiscordException, OSError, ValueError) as error:
+            reason = str(error) if isinstance(error, (OSError, ValueError)) else type(error).__name__
+            raise ValueError(f"Настройки сохранены. Не удалось синхронизировать состав: {reason}") from None
 
     async def check_routes(self, guild_id, routes, choices=None):
         guild = self.resolve_guild(guild_id)
@@ -177,9 +209,9 @@ class DesktopActions:
         guild = self.resolve_guild(guild_id)
         member, tier = await self.operator(guild)
         settings = await bot.call("settings", guild_id)
-        channel = guild.get_channel(settings["channels"].get("public", 0))
-        if not number and (not isinstance(channel, discord.TextChannel) or missing_permissions(channel)):
-            raise ValueError("Сначала настройте доступный публичный канал.")
+        channel = None
+        if not number:
+            channel = await configured_text_channel(bot, guild, settings["channels"].get("public"), "public")
         if fields["voice"] and not isinstance(guild.get_channel(fields["voice"]),
                                                (discord.VoiceChannel, discord.StageChannel)):
             raise ValueError("Выбранный голосовой канал недоступен.")

@@ -525,15 +525,17 @@ async def update_panel(bot, guild, *, install=False):
     channel_id = settings["channels"].get("control")
     if not channel_id:
         if install:
-            raise ValueError("Настройте канал управления в Windows.")
+            raise ValueError("Не выбран канал управления сборами.")
         return
     existing = await bot.call("panel", guild.id)
     if not install and (not existing or existing["channel"] != channel_id):
         return
-    channel = guild.get_channel(channel_id)
-    if not isinstance(channel, discord.TextChannel) or missing_permissions(channel):
+    from .channels import ChannelProblem, configured_text_channel
+    try:
+        channel = await configured_text_channel(bot, guild, channel_id, "control")
+    except ChannelProblem:
         if install:
-            raise ValueError("Проверьте доступ бота к каналу управления.")
+            raise
         return
     if channel.permissions_for(guild.default_role).view_channel:
         if install:

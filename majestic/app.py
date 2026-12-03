@@ -16,7 +16,7 @@ from .desktop_actions import DesktopActions
 from .store import Store
 
 SERVICE = "Cramer Helper"
-VERSION = "2.2.3"
+VERSION = "2.2.4"
 LEGACY_SERVICE = "Majestic Family Control"
 LOG = logging.getLogger(__name__)
 def log_traceback(message, error):
@@ -124,6 +124,7 @@ class BotThread(QThread, DesktopActions):
                            missing_permissions(channel)) for channel in guild.text_channels],
                 voice=[(channel.id, channel.name) for channel in (*guild.voice_channels, *guild.stage_channels)],
                 roles=[(role.id, role.name) for role in guild.roles if not role.is_default()],
+                role_colors={role.id: str(role.color) for role in guild.roles if role.color.value},
             )
             if await bot.call("guild_enabled", guild.id):
                 try:

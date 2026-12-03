@@ -100,6 +100,16 @@ class FamilyBot(commands.Bot):
     async def on_guild_remove(self, guild):
         self.set_state("Подключён")
 
+    async def on_member_join(self, member):
+        self.set_state("Подключён")
+
+    async def on_member_remove(self, member):
+        self.set_state("Подключён")
+
+    async def on_member_update(self, before, after):
+        if before.roles != after.roles or before.display_name != after.display_name:
+            self.set_state("Подключён")
+
     async def on_guild_channel_create(self, channel):
         self.set_state("Подключён")
 

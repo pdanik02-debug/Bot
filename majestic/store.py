@@ -86,7 +86,17 @@ class Store(Registration, WorkspaceData, MultiGuild):
     def settings(self, guild):
         with self.db() as db:
             row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
-            return DEFAULTS | (json.loads(row[0]) if row else {}) | {"theme": "Красный"}
+            settings = DEFAULTS | (json.loads(row[0]) if row else {}) | {"theme": "Красный"}
+            channels = dict(settings["channels"])
+            for key, names in (("public", ("public_channel_id", "announcement_channel_id")),
+                               ("control", ("control_channel_id", "management_channel_id"))):
+                if key not in channels:
+                    for name in names:
+                        value = channels.get(name) or settings.get(name)
+                        if isinstance(value, int) and value > 0 or isinstance(value, str) and value.isdecimal():
+                            channels[key] = int(value)
+                            break
+            return settings | {"channels": channels}
 
     def update_settings(self, guild, **updates):
         with self.db() as db:

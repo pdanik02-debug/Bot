@@ -38,7 +38,7 @@ class Registration:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version in (2, 3, 4, 5, 6):
+            if version in (2, 3, 4, 5, 6, 7):
                 return
             if version != 0:
                 raise RuntimeError("Неподдерживаемая версия базы данных.")

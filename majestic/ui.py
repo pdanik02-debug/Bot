@@ -17,11 +17,12 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
     QLayout, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
-    QScrollArea, QSpinBox, QStackedWidget, QStyle, QSystemTrayIcon, QTabWidget, QTextEdit,
+    QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QStyle, QSystemTrayIcon, QTabWidget, QTextEdit,
     QVBoxLayout, QWidget,
 )
 
 from .app import SERVICE, VERSION, Window as BaseWindow
+from .widgets import ChoiceBox, LIST_STYLE, install_wheel_guard
 from .bot import STATES
 from .workspace import attendance_rate, date_bounds, percentage
 
@@ -32,7 +33,7 @@ MONTHS = ("Январь", "Февраль", "Март", "Апрель", "Май"
           "Сентябрь", "Октябрь", "Ноябрь", "Декабрь")
 CHANNEL_KEYS = {"public": "Канал игроков", "control": "Канал коллеров", "history": "История",
                 "stats": "Статистика", "audit": "Журнал", "voice": "Голосовой канал"}
-ROLE_KEYS = {"family": "Семья", "caller": "Коллеры", "lead": "Руководство", "admin": "Администраторы"}
+ROLE_KEYS = {"family": "Участники семьи", "caller": "Коллеры", "lead": "Руководство", "admin": "Администраторы"}
 STYLE = """
 QWidget { background: #18181b; color: #f4f4f5; font: 14px 'Segoe UI'; }
 QWidget#sidebar, QListWidget#navigation { background: #202024; }
@@ -170,6 +171,7 @@ class Bars(QWidget):
 class GarpiWindow(BaseWindow):
     def __init__(self, store, directory, *, smoke=False):
         QMainWindow.__init__(self)
+        install_wheel_guard(QApplication.instance())
         self.store, self.directory = store, directory
         self.worker = self.job = None
         self.restart = self.exit_requested = False
@@ -180,6 +182,10 @@ class GarpiWindow(BaseWindow):
         self.inventory_revision = 0
         self.inventory_retry = QTimer(self, interval=250, singleShot=True)
         self.inventory_retry.timeout.connect(lambda: self.load_inventory(quiet=True))
+        self.inventory_periodic = QTimer(self, interval=300_000)
+        self.inventory_periodic.timeout.connect(lambda: self.status == "Подключён" and self.load_inventory(quiet=True))
+        if not smoke:
+            self.inventory_periodic.start()
         self.selected = self.preferences.value("selected_guild", 0, type=int)
         self.month = date.today().replace(day=1)
         self.day = date.today()
@@ -383,7 +389,7 @@ class GarpiWindow(BaseWindow):
         self.metric_card(self.home_metrics, "Состав семьи", len(directory), "Состав семьи")
         self.metric_card(self.home_metrics, "Активные сборы", len(active), "Сборы")
         self.metric_card(self.home_metrics, "Посещаемость", percentage(attendance_rate(rows)), "Статистика")
-        self.metric_card(self.home_metrics, "Коллеры", sum(row["caller"] for row in directory), "Коллеры")
+        self.metric_card(self.home_metrics, "Коллеры", len(self.store.directory(self.current_guild(), callers=True)), "Коллеры")
         self.home_chart.set_data(self.series(rows, today-timedelta(days=6), today))
         clear(self.home_details)
         card, box = frame()
@@ -555,7 +561,12 @@ class GarpiWindow(BaseWindow):
         roles = [(name, key) for key, name in self.inventory.get(guild, {}).get("roles", []) if key in ids]
         members = self.store.directory(guild)
         if not roles or not members:
-            self.warn("Назначьте роли коллеров и синхронизируйте состав семьи.")
+            if not roles:
+                self.guided_warning("Не назначены доступные роли коллеров.", "Настроить роли",
+                                    lambda: self.go("Каналы и права"))
+            else:
+                self.guided_warning("В выбранном составе семьи нет доступных участников.",
+                                    "Повторить синхронизацию", self.load_inventory)
             return
         dialog, form = self.form_dialog("Полномочия коллера")
         player = self.combo([(row["name"], row["member"]) for row in members])
@@ -817,7 +828,7 @@ class GarpiWindow(BaseWindow):
 
     @staticmethod
     def combo(items):
-        widget = QComboBox()
+        widget = ChoiceBox()
         for title, value in items:
             widget.addItem(title, value)
         return widget
@@ -950,7 +961,7 @@ class GarpiWindow(BaseWindow):
         self.last_date = QDateEdit(QDate.currentDate(), calendarPopup=True)
         for widget in (self.first_date, self.last_date):
             widget.setDisplayFormat("dd.MM.yyyy")
-        self.stats_member = QComboBox()
+        self.stats_member = ChoiceBox()
         self.stats_member.setEditable(True)
         self.stats_member.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.stats_member.setMinimumContentsLength(13)
@@ -1284,7 +1295,10 @@ class GarpiWindow(BaseWindow):
                 f"Приоритетных: {fields['priority_slots']}\n"
                 "При уменьшении лимита лишние игроки будут переведены в резерв.")
         if self.confirm_dialog("Предпросмотр", text):
-            self.network(lambda worker: worker.desktop_event(guild, fields, event), lambda _: self.refresh())
+            if not event and not self.ready_to_publish(guild, "public"):
+                return
+            self.network(lambda worker: worker.desktop_event(guild, fields, event), lambda _: self.refresh(),
+                         lambda error: self.route_error("public", error), operation="Публикация сбора")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1506,8 +1520,13 @@ class GarpiWindow(BaseWindow):
         self.refresh()
 
     def fill_channels(self):
-        inventory = self.inventory.get(self.current_guild(), {})
-        settings = self.store.settings(self.current_guild())
+        guild = self.current_guild()
+        same = getattr(self, "_channel_guild", None) == guild
+        draft_channels = {key: picker.currentData() for key,picker in self.channels.items()} if same else {}
+        draft_roles = {key: self.checked_roles(item) for key,item in self.role_pickers.items()} if same else {}
+        self._channel_guild = guild
+        inventory = self.inventory.get(guild, {})
+        settings = self.store.settings(guild)
         for key, picker in self.channels.items():
             picker.clear()
             picker.addItem("Не выбран" if key in ("public", "control") else "Не используется", 0)
@@ -1515,7 +1534,7 @@ class GarpiWindow(BaseWindow):
                 options = inventory.get("voice", [])
             else:
                 options = [(channel, f"#{name}") for channel, name, _, _ in inventory.get("channels", [])]
-            configured = settings["channels"].get(key, 0)
+            configured = draft_channels.get(key, settings["channels"].get(key, 0))
             if configured and configured not in dict(options):
                 options = [*options, (configured, "Сохранённый канал")]
             for channel, name in options:
@@ -1527,36 +1546,77 @@ class GarpiWindow(BaseWindow):
             selected = settings.get("family_roles", []) if key == "family" else settings["access"].get(key, [])
             if key == "caller" and settings["organizer_role"]:
                 selected = [*selected, settings["organizer_role"]]
-            item = self.role_picker(inventory.get("roles", []), selected)
+            selected = draft_roles.get(key, selected)
+            options = inventory.get("roles", [])
+            colors = inventory.get("role_colors", {})
+            valid_ids = {role for role, _ in options}
+            item = self.role_picker(options, selected)
+            item.setStyleSheet(LIST_STYLE)
+            item.setAccessibleName(title)
+            for index in range(item.count()):
+                entry = item.item(index)
+                identifier = entry.data(Qt.ItemDataRole.UserRole)
+                if color := colors.get(identifier):
+                    entry.setForeground(QColor(color))
+                if identifier not in valid_ids and inventory.get("available", False):
+                    entry.setText(f"Недействительная роль · ID {identifier}")
+                    entry.setForeground(QColor("#ff5365"))
             wrapper = QWidget()
             listing = QVBoxLayout(wrapper)
             listing.setContentsMargins(0,0,0,0)
             search = QLineEdit()
-            search.setPlaceholderText("Поиск роли")
+            search.setPlaceholderText("Поиск роли…")
+            summary = QPushButton("Выбрать роли ▾")
+            summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            details = QWidget()
+            box = QVBoxLayout(details)
+            box.setContentsMargins(0,0,0,0)
+            box.addWidget(search)
+            box.addWidget(item)
+            footer = horizontal(box)
+            count = label("", "muted")
+            footer.addWidget(count)
+            footer.addStretch()
+            done = QPushButton("Готово")
+            footer.addWidget(done)
+            listing.addWidget(summary)
+            listing.addWidget(details)
+            details.hide()
+
+            def summary_text(picker=item, button=summary, detail=details, total=count):
+                names = [picker.item(i).text() for i in range(picker.count())
+                         if picker.item(i).checkState() == Qt.CheckState.Checked]
+                display = ", ".join(names[:3]) or "Выбрать роли"
+                if len(names) > 3:
+                    display += f" +{len(names)-3}"
+                display = button.fontMetrics().elidedText(display, Qt.TextElideMode.ElideRight, max(140,button.width()-28))
+                button.setText(display + (" ▾" if detail.isHidden() else " ▴"))
+                button.setToolTip("\n".join(names))
+                total.setText(f"Выбрано ролей: {len(names)}")
+
             def match(term, picker=item):
+                visible = 0
                 for index in range(picker.count()):
                     option = picker.item(index)
                     option.setHidden(term.casefold() not in option.text().casefold())
+                    visible += not option.isHidden()
+                screen = picker.screen().availableGeometry()
+                picker.setFixedHeight(min(380, max(100, screen.height()-240), max(36, visible*31+4)))
+
+            def toggle(detail=details, update=summary_text, edit=search):
+                detail.setVisible(detail.isHidden())
+                update()
+                if not detail.isHidden():
+                    edit.setFocus()
+
+            summary.clicked.connect(lambda _flag=False, action=toggle: action())
+            # Bind callbacks per group so expanding one group cannot change another.
+            done.clicked.connect(lambda _flag=False, action=toggle: action())
             search.textChanged.connect(match)
-            if item.count():
-                summary = self.button("Выбрать роли ▾", lambda: None)
-                def update_summary(picker=item, button=summary):
-                    count = len(self.checked_roles(picker))
-                    button.setText(f"Выбрано: {count} ▾" if count else "Выбрать роли ▾")
-                update_summary()
-                item.itemChanged.connect(lambda _entry, update=update_summary: update())
-                summary.clicked.connect(lambda _checked=False, picker=item, search=search:
-                                        (picker.setVisible(picker.isHidden()), search.setVisible(search.isHidden())))
-                listing.addWidget(summary)
-                listing.addWidget(search)
-                listing.addWidget(item)
-                search.hide()
-                item.hide()
-            else:
-                item.hide()
-                item.setParent(wrapper)
-                listing.addWidget(label("Нет загруженных ролей", "muted"))
-                search.deleteLater()
+            item.itemChanged.connect(lambda _entry, update=summary_text: update())
+            summary.setEnabled(bool(item.count()))
+            match("")
+            summary_text()
             self.role_pickers[key] = item
             self.role_forms.addRow(title, wrapper)
 
@@ -1603,27 +1663,65 @@ class GarpiWindow(BaseWindow):
             self.warn("Для разделов требуются разные каналы.")
             return
 
-        async def save(worker):
-            issues = await worker.check_routes(guild, values, roles)
-            if issues:
-                raise ValueError("\n".join(issues))
-            operator, _ = await worker.operator(worker.resolve_guild(guild), administrator=True)
-            prior = await worker.bot.call("settings", guild)
-            configured = {key: value for key,value in roles.items() if key != "family"}
-            await worker.bot.call("update_settings", guild, channels=values, access=configured,
-                                  family_roles=roles["family"], organizer_role=0)
-            await worker.bot.call("audit", guild, None, operator.id,
-                                  f"Настроены каналы и права · {prior['channels']} → {values}; "
-                                  f"{prior['access']} → {configured}")
-            await worker.sync_directory(worker.bot.get_guild(guild))
-        self.network(save, lambda _: self.channel_feedback("Настройки сохранены."),
-                     lambda error: self.channel_feedback(error, failed=True), operation="Сохранение привязок")
+        if not self.worker or self.status != "Подключён":
+            self.guided_warning("Discord-бот не подключён. Привязки остаются сохранёнными.",
+                                "Подключения", lambda: self.go("Подключения"))
+            return
+        self.channel_feedback("Синхронизация…")
+        def finished(counts):
+            self.refresh()
+            if guild == self.current_guild():
+                self.channel_feedback(f"Синхронизация завершена. Загружено участников: {counts[0]}. "
+                                      f"Загружено коллеров: {counts[1]}.")
+        def failed(error):
+            if guild == self.current_guild():
+                self.channel_feedback(error, failed=True, retry=True)
+        self.network(lambda worker: worker.save_routes(guild, values, roles), finished,
+                     failed, operation="Сохранение привязок и синхронизация")
+
+    def guided_warning(self, message, action, callback):
+        dialog = QMessageBox(QMessageBox.Icon.Warning, SERVICE, message, parent=self)
+        button = dialog.addButton(action, QMessageBox.ButtonRole.ActionRole)
+        close = dialog.addButton("Закрыть", QMessageBox.ButtonRole.RejectRole)
+        dialog.setEscapeButton(close)
+        dialog.exec()
+        if dialog.clickedButton() is button:
+            callback()
+
+    def open_route_settings(self, key):
+        self.go("Каналы и права")
+        self.channels[key].setFocus()
+
+    def route_error(self, key, error):
+        tone = "Выбрать канал" if key == "public" else "Перейти к настройкам"
+        self.guided_warning(error, tone, lambda: self.open_route_settings(key))
+
+    def ready_to_publish(self, guild, key):
+        if guild != self.current_guild() or not guild:
+            self.guided_warning("Выберите сервер, для которого сохранены настройки.", "Выбрать сервер",
+                                lambda: self.server.setFocus())
+            return False
+        if not self.worker or self.status != "Подключён":
+            self.guided_warning("Discord-бот не подключён.", "Подключения", lambda: self.go("Подключения"))
+            return False
+        saved = self.store.settings(guild)["channels"].get(key, 0)
+        pending = self.channels[key].currentData() or 0
+        if pending != saved:
+            self.route_error(key, "Настройки канала изменены и ещё не сохранены.")
+            return False
+        if not saved:
+            target = "канал управления сборами" if key == "control" else "канал публикации сборов"
+            self.route_error(key, f"Не выбран {target}.")
+            return False
+        return True
 
     def publish_panel(self):
         guild = self.current_guild()
-        if guild and self.confirm_dialog("Панель управления", "Опубликовать или обновить закрытую панель?"):
+        if self.ready_to_publish(guild, "control") and self.confirm_dialog(
+                "Панель управления", "Опубликовать или обновить закрытую панель?"):
             self.network(lambda worker: worker.publish_control(guild),
-                         lambda _: QMessageBox.information(self, SERVICE, "Панель управления опубликована."))
+                         lambda _: QMessageBox.information(self, SERVICE, "Панель управления опубликована."),
+                         lambda error: self.route_error("control", error), operation="Публикация панели")
 
     def setup_design(self):
         from .render import KINDS
