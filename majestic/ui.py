@@ -844,6 +844,7 @@ class GarpiWindow(BaseWindow):
         area.setWidgetResizable(True)
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         content = QWidget()
+        content.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         form = QFormLayout(content)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
@@ -1215,7 +1216,7 @@ class GarpiWindow(BaseWindow):
             form.addRow(title, item)
             values[key] = item
         for key, title in (("mandatory", "Обязательный сбор"), ("emergency", "Экстренный сбор"),
-                           ("voice_auto", "Автоотметка по голосовому каналу")):
+                           ("voice_auto", "Автоотметка в голосе")):
             item = QCheckBox(title)
             item.setChecked(bool(data.get(key, data.get("voice_minutes") if key == "voice_auto" else False)))
             form.addRow(item)

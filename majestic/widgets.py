@@ -55,6 +55,8 @@ class ChoiceBox(QComboBox):
         super().__init__()
         self.setStyleSheet("QComboBox { combobox-popup: 0; }")
         self.setMaxVisibleItems(12)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(8)
         self.setView(QListView(self))
         self.view().setStyleSheet(LIST_STYLE)
 
@@ -74,24 +76,44 @@ class ChoiceBox(QComboBox):
 
 
 def fitted_dialog(parent, title, preferences, key, size=None):
-    from PySide6.QtCore import QSize
-    from PySide6.QtWidgets import QDialog
+    from PySide6.QtCore import QSize, QTimer
+    from PySide6.QtWidgets import QDialog, QFormLayout, QLabel
 
     class FittedDialog(QDialog):
         def showEvent(self, event):
+            form = getattr(self, "content_form", None)
+            if form:
+                for row in range(form.rowCount()):
+                    item = form.itemAt(row, QFormLayout.ItemRole.LabelRole)
+                    if item and isinstance(item.widget(), QLabel):
+                        item.widget().setWordWrap(True)
             screen = parent.screen().availableGeometry()
             maximum = QSize(max(1,screen.width()-32), max(1,screen.height()-64))
             desired = preferences.value("dialogs/" + key, type=QSize)
-            if not desired.isValid():
+            if desired.isEmpty():
                 if size:
                     desired = QSize(*size)
                 else:
                     form = getattr(self, "content_form", None)
                     height = form.sizeHint().height() + 110 if form else self.sizeHint().height()
                     desired = QSize(680, max(280, height))
-            self.resize(desired.boundedTo(maximum))
-            self.move(screen.center()-self.rect().center())
+            self.setMinimumWidth(min(520, maximum.width()) if size else min(460, maximum.width()))
+            def fit():
+                if self.isVisible():
+                    self.resize(desired.boundedTo(maximum))
+                    self.move(screen.center()-self.rect().center())
+            fit()
             super().showEvent(event)
+            # Some platform plugins constrain geometry during the initial show.
+            QTimer.singleShot(0, self, fit)
+
+        def resizeEvent(self, event):
+            form = getattr(self, "content_form", None)
+            if form:
+                mode = (QFormLayout.RowWrapPolicy.WrapAllRows if event.size().width() < 520 else
+                        QFormLayout.RowWrapPolicy.WrapLongRows)
+                form.setRowWrapPolicy(mode)
+            super().resizeEvent(event)
 
     dialog = FittedDialog(parent)
     dialog.setWindowTitle(title)
