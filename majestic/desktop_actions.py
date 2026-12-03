@@ -6,7 +6,7 @@ import discord
 
 from .bot import QUIET, missing_permissions, publish
 from .control import tag_lineup, update_panel
-from .render import preview_embed
+from .render import preview_embed, status_text
 
 
 async def sync_directory(bot, guild):
@@ -110,36 +110,48 @@ class DesktopActions:
             raise OSError("Discord отключился во время загрузки состава.")
         await sync_directory(self.bot, guild)
 
-    async def check_routes(self, guild_id, routes):
+    async def check_routes(self, guild_id, routes, choices=None):
         guild = self.resolve_guild(guild_id)
         warnings = []
         settings = await self.bot.call("settings", guild_id)
-        leaders = set(settings["access"].get("caller", []) + settings["access"].get("lead", [])
-                      + settings["access"].get("admin", [])) | {settings["organizer_role"]}
-        players = set(settings.get("family_roles", []))
+        access = choices if choices is not None else settings["access"]
+        leaders = set().union(*(access.get(key, []) for key in ("caller", "lead", "admin")))
+        if choices is None:
+            leaders.discard(0)
+            if settings["organizer_role"]:
+                leaders.add(settings["organizer_role"])
+        players = set(choices["family"] if choices is not None else settings.get("family_roles", []))
+        purposes = {"public": "Публикация сборов", "control": "Управление сборами", "voice": "Голосовой канал",
+                    "history": "История", "stats": "Статистика", "audit": "Журнал"}
         for key, value in routes.items():
             if not value:
                 continue
             channel = guild.get_channel(value)
+            prefix = f"{purposes[key]} · #{channel.name if channel else value}"
             if key == "voice":
-                if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)) or not channel.permissions_for(guild.me).view_channel:
-                    warnings.append("Голосовой канал недоступен боту.")
+                if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+                    warnings.append(f"{prefix}: голосовой канал не найден.")
+                elif not channel.permissions_for(guild.me).view_channel:
+                    warnings.append(f"{prefix}: боту нужно право «Просмотр канала».")
                 continue
             if not isinstance(channel, discord.TextChannel):
-                warnings.append("Выбранный текстовый канал недоступен.")
+                warnings.append(f"{prefix}: текстовый канал не найден.")
                 continue
             missing = missing_permissions(channel)
             if missing:
-                warnings.append(f"#{channel.name}: {', '.join(missing)}.")
-            if key != "public":
-                visible = channel.permissions_for(guild.default_role).view_channel
-                visible |= any(not member.bot and not member.guild_permissions.manage_guild
-                               and (not players or players.intersection(r.id for r in member.roles))
-                               and not leaders.intersection(r.id for r in member.roles)
-                               and channel.permissions_for(member).view_channel
-                               for member in guild.members)
+                warnings.append(f"{prefix}: боту не хватает прав — {', '.join(missing)}.")
+            if key == "control":
+                for role_id in sorted(leaders):
+                    role = guild.get_role(role_id)
+                    if role and not channel.permissions_for(role).view_channel:
+                        warnings.append(f"{prefix}: роль «{role.name}» не видит канал.")
+                visible = channel.permissions_for(guild.default_role).view_channel or any(
+                    not member.bot and not member.guild_permissions.manage_guild
+                    and (not players or players.intersection(r.id for r in member.roles))
+                    and not leaders.intersection(r.id for r in member.roles)
+                    and channel.permissions_for(member).view_channel for member in guild.members)
                 if visible:
-                    warnings.append(f"#{channel.name}: закрытый канал виден обычным игрокам.")
+                    warnings.append(f"{prefix}: канал виден обычным игрокам.")
         return warnings
 
     async def publish_control(self, guild_id):
@@ -154,8 +166,11 @@ class DesktopActions:
         channel = guild.get_channel(channel_id)
         if not isinstance(channel, discord.TextChannel) or missing_permissions(channel):
             raise ValueError("Проверьте права бота в выбранном канале.")
-        await channel.send("Предпросмотр оформления Cramer", embed=preview_embed(kind, style),
-                           allowed_mentions=QUIET)
+        if style.get("local_images"):
+            await self.bot.resolve_local_images(guild_id, style)
+        status = status_text(style, kind)
+        await channel.send("Предпросмотр оформления Cramer" + (f"\n{status}" if status else ""),
+                           embed=preview_embed(kind, style), allowed_mentions=QUIET)
 
     async def desktop_event(self, guild_id, fields, number=None):
         bot = self.bot
@@ -221,7 +236,7 @@ class DesktopActions:
                 await bot.call("leave", number, int(key.split(":")[1]), member.id)
             elif key.startswith("attendance:"):
                 _, player, present = key.split(":")
-                await bot.call("confirm", number, int(player), member.id, present == "1")
+                await bot.call("confirm", number, int(player), member.id, None if present == "?" else present == "1")
                 await bot.call("audit", guild.id, number, member.id, "Исправлена фактическая явка")
             elif await bot.call("transition", number, key):
                 await bot.call("audit", guild.id, number, member.id,

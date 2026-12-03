@@ -65,7 +65,7 @@ class MultiGuild:
                         db.execute("INSERT INTO purged_events VALUES(?,?,?)", (event,guild,int(time.time())))
                         for table in ("registration_extras", "registration_config", "event_pages", "completed_lineup",
                                       "signups", "checkins", "event_moderators", "notification_queue", "telegram_cards",
-                                      "replies", "reply_history", "attendance", "roster", "deliveries"):
+                                      "replies", "reply_history", "attendance", "attendance_absences", "roster", "deliveries"):
                             db.execute(f"DELETE FROM {table} WHERE event=?", (event,))
                         db.execute("DELETE FROM events WHERE id=?", (event,))
                         display = "Окончательно удалён"

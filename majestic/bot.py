@@ -17,16 +17,14 @@ QUIET = discord.AllowedMentions.none()
 
 
 class EventView(discord.ui.View):
-    def __init__(self, bot, event):
+    def __init__(self, bot, event, kind="public", style=None):
         super().__init__(timeout=None)
+        from .render import button_specs, defaults
         self.bot = bot
         self.event = event
-        for action, label, style in (
-            ("join", "Присоединиться", discord.ButtonStyle.primary),
-            ("leave", "Покинуть", discord.ButtonStyle.danger),
-            ("check", "Отметиться", discord.ButtonStyle.success),
-        ):
-            button = discord.ui.Button(label=label, style=style, custom_id=f"garpi:{event}:{action}")
+        for action, label, color, emoji in button_specs(kind, style or defaults(kind)):
+            button = discord.ui.Button(label=label, style=discord.ButtonStyle(color), emoji=emoji,
+                                       custom_id=f"garpi:{event}:{action}")
 
             async def callback(interaction, action=action):
                 await interaction.response.defer(ephemeral=True, thinking=True)
@@ -100,6 +98,24 @@ class FamilyBot(commands.Bot):
         self.set_state("Подключён")
 
     async def on_guild_remove(self, guild):
+        self.set_state("Подключён")
+
+    async def on_guild_channel_create(self, channel):
+        self.set_state("Подключён")
+
+    async def on_guild_channel_update(self, before, after):
+        self.set_state("Подключён")
+
+    async def on_guild_channel_delete(self, channel):
+        self.set_state("Подключён")
+
+    async def on_guild_role_create(self, role):
+        self.set_state("Подключён")
+
+    async def on_guild_role_update(self, before, after):
+        self.set_state("Подключён")
+
+    async def on_guild_role_delete(self, role):
         self.set_state("Подключён")
 
     async def on_ready(self):
@@ -186,16 +202,61 @@ class FamilyBot(commands.Bot):
                 LOG.warning("Карточка сбора №%s ожидает обновления", number)
         return message
 
-    async def embed(self, event):
-        from .render import event_embed, guild_style
+    async def presentation(self, event):
+        from .render import event_embed, event_kind, guild_style, status_text
         settings = await self.call("settings", event["guild"])
         config = await self.call("registration", event["id"])
-        players = await self.call("lineup", event["id"])
-        kind = event["state"] if event["state"] in ("completed", "cancelled") else "public"
+        kind = event_kind(event, config)
+        players = await self.call("event_detail" if kind == "completed" else "lineup", event["id"])
         style = guild_style(settings, kind)
         if style.get("assets"):
             await self.resolve_assets(style)
-        return event_embed(event, config, players, style)
+        if style.get("local_images"):
+            await self.resolve_local_images(event["guild"], style)
+        view = EventView(self, event["id"], kind, style) if event["state"] == "active" else None
+        return {"embed": event_embed(event, config, [dict(row) for row in players], style),
+                "view": view, "content": status_text(style, kind)}
+
+    async def embed(self, event):
+        return (await self.presentation(event))["embed"]
+
+    async def resolve_local_images(self, guild, style):
+        from pathlib import Path
+        settings = await self.call("settings", guild)
+        channel_id = settings["channels"].get("control")
+        if not channel_id:
+            return
+        for name, filename in style["local_images"].items():
+            if Path(filename).name != filename:
+                continue
+            path = Path(self.store.path).parent / "design-images" / filename
+            if not path.is_file():
+                continue
+            async with self.event_lock(("design-images", guild)):
+                latest = await self.call("settings", guild)
+                uploaded = latest.get("design_uploads", {})
+                asset = uploaded.get(filename)
+                if not asset:
+                    try:
+                        channel = await self.channel(channel_id)
+                        if not isinstance(channel, discord.TextChannel) or channel.permissions_for(channel.guild.default_role).view_channel:
+                            continue
+                        image = discord.File(path)
+                        try:
+                            message = await channel.send("Изображение для оформления Cramer Helper", file=image,
+                                                         allowed_mentions=QUIET)
+                        finally:
+                            image.close()
+                        item = message.attachments[0]
+                        asset = {"channel": channel_id, "message": message.id, "attachment": item.id, "url": item.url}
+                        await self.call("update_settings", guild, design_uploads=uploaded | {filename: asset})
+                    except (discord.HTTPException, OSError):
+                        LOG.warning("Изображение оформления недоступно для сервера %s", guild)
+                        continue
+                style.setdefault("assets", {})[name] = asset
+                style[name] = asset["url"]
+        if style.get("assets"):
+            await self.resolve_assets(style)
 
     async def resolve_assets(self, style):
         from urllib.parse import parse_qs, urlsplit
@@ -221,12 +282,15 @@ class FamilyBot(commands.Bot):
     async def refresh_pages(self, event, channel):
         from .render import guild_style, overflow_texts
         known = await self.call("event_pages", event["id"])
-        players = await self.call("lineup", event["id"])
+        from .render import event_kind
+        config = await self.call("registration", event["id"])
+        kind = event_kind(event, config)
+        players = await self.call("event_detail" if kind == "completed" else "lineup", event["id"])
         settings = await self.call("settings", event["guild"])
-        kind = event["state"] if event["state"] in ("completed", "cancelled") else "public"
         style = guild_style(settings, kind)
-        players = [row for row in players if row["reserved"] or "players" in style["fields"]]
-        texts = list(overflow_texts(event["id"], players, "reserve" in style["fields"], style["format"]))
+        players = [dict(row) for row in players if row["reserved"] or "players" in style["fields"]]
+        texts = list(overflow_texts(event["id"], players, "reserve" in style["fields"], style["format"],
+                                   event=event, style=style if kind == "completed" else None))
         for page, text in enumerate(texts, 1):
             if page in known:
                 message = channel.get_partial_message(known[page])
@@ -240,7 +304,12 @@ class FamilyBot(commands.Bot):
         for page, message_id in known.items():
             if page > len(texts):
                 try:
-                    await channel.get_partial_message(message_id).delete()
+                    message = channel.get_partial_message(message_id)
+                    if event["state"] != "active":
+                        await message.edit(content=f"Сбор №{event['id']:03d} · итог в исходной карточке.",
+                                           allowed_mentions=QUIET)
+                        continue
+                    await message.delete()
                 except discord.NotFound:
                     pass
                 await self.call("event_pages", event["id"], page)
@@ -257,8 +326,7 @@ class FamilyBot(commands.Bot):
         if event["message"]:
             channel = await self.channel(event["channel"])
             message = channel.get_partial_message(event["message"])
-            view = EventView(self, number) if event["state"] == "active" else None
-            await message.edit(embed=await self.embed(event), view=view, allowed_mentions=QUIET)
+            await message.edit(**await self.presentation(event), allowed_mentions=QUIET)
             await self.refresh_pages(event, channel)
         self.dirty.discard(number)
         if self.telegram:
@@ -288,7 +356,10 @@ class FamilyBot(commands.Bot):
                         await self.call("notify", number, f"start:{slot}", discord_sent=True)
                     from .render import guild_style, notice_embed
                     link = f"https://discord.com/channels/{event['guild']}/{event['channel']}/{event['message']}"
-                    await channel.send(mention or None, embed=notice_embed(guild_style(settings, "reminder"),
+                    style = guild_style(settings, "reminder")
+                    if style.get("local_images"):
+                        await self.resolve_local_images(event["guild"], style)
+                    await channel.send(mention or None, embed=notice_embed(style,
                                        event, f"{when}\n[Открыть сбор]({link})"),
                                        allowed_mentions=discord.AllowedMentions(roles=[role] if mention else False))
             except (discord.HTTPException, OSError, ValueError):
@@ -297,7 +368,7 @@ class FamilyBot(commands.Bot):
             try:
                 async with self.event_lock(number):
                     await self.refresh(number)
-            except (discord.NotFound, discord.Forbidden):
+            except discord.NotFound:
                 self.dirty.discard(number)
                 LOG.warning("Сообщение сбора №%s недоступно", number)
             except (discord.HTTPException, OSError):
@@ -456,6 +527,7 @@ def register(bot):
         if not await bot.can_manage(interaction, event["organizer"]):
             raise ValueError("Корректировать посещаемость может коллер этого сбора или руководство.")
         await bot.call("confirm", номер, участник.id, interaction.user.id, присутствовал)
+        bot.dirty.add(номер)
         await bot.call("audit", interaction.guild_id, номер, interaction.user.id, "Скорректирована явка")
         await feedback(interaction, "Присутствие подтверждено.")
 
@@ -573,7 +645,9 @@ async def publish(bot, number, channel, role, settings, quiet=False):
     mention = bot.role_mention(channel, role, not quiet and not settings["test"])
     if mention and not await bot.call("emergency_allowed", event["guild"], int(time.time())):
         mention = ""
-    message = await channel.send(mention or None, embed=await bot.embed(event), view=EventView(bot, number),
+    payload = await bot.presentation(event)
+    content = " ".join(filter(None, (mention, payload.pop("content"))))
+    message = await channel.send(content or None, **payload,
                                  allowed_mentions=discord.AllowedMentions(roles=[role] if mention else False))
     await bot.call("message", number, message.id)
     if bot.telegram:

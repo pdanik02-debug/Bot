@@ -16,7 +16,7 @@ from .desktop_actions import DesktopActions
 from .store import Store
 
 SERVICE = "Cramer Helper"
-VERSION = "2.2.2"
+VERSION = "2.2.3"
 LEGACY_SERVICE = "Majestic Family Control"
 LOG = logging.getLogger(__name__)
 def log_traceback(message, error):
@@ -160,15 +160,16 @@ class Job(QThread):
     result = Signal(object)
     error = Signal(str)
 
-    def __init__(self, task):
+    def __init__(self, task, operation=""):
         super().__init__()
         self.task = task
+        self.operation = operation
 
     def run(self):
         try:
             self.result.emit(self.task())
         except Exception as exc:
-            log_traceback("Ошибка локальной операции", exc)
+            log_traceback("Ошибка локальной операции" + (f" · {self.operation}" if self.operation else ""), exc)
             self.error.emit(str(exc) if isinstance(exc, ValueError) else "Операция не выполнена. Откройте журнал работы.")
 
 
@@ -199,12 +200,12 @@ class Window(QMainWindow):
         if registry.status() != QSettings.Status.NoError:
             QMessageBox.warning(self, SERVICE, "Не удалось изменить автозапуск Windows.")
 
-    def submit(self, task, done=lambda _: None, *, quiet=False, on_error=None):
+    def submit(self, task, done=lambda _: None, *, quiet=False, on_error=None, operation=""):
         if self.job is not None:
             if not quiet:
                 QMessageBox.information(self, SERVICE, "Дождитесь завершения текущей операции.")
             return
-        job = self.job = Job(task)
+        job = self.job = Job(task, operation)
         self.job_callback = done
         self.job_error_callback = on_error
         job.result.connect(self.deliver_job, Qt.ConnectionType.QueuedConnection)

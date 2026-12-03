@@ -199,10 +199,14 @@ class Store(Registration, WorkspaceData, MultiGuild):
             if not row or row["state"] == "cancelled" or row["starts"] > time.time():
                 raise ValueError("Посещаемость доступна после начала сбора.")
             db.execute("INSERT OR IGNORE INTO roster VALUES(?,?)", (event, member))
-            if present:
+            if present is True:
                 db.execute("INSERT OR REPLACE INTO attendance VALUES(?,?,?)", (event, member, by))
             else:
                 db.execute("DELETE FROM attendance WHERE event=? AND member=?", (event, member))
+            if present is False:
+                db.execute("INSERT OR REPLACE INTO attendance_absences VALUES(?,?,?)", (event, member, by))
+            else:
+                db.execute("DELETE FROM attendance_absences WHERE event=? AND member=?", (event, member))
 
     def report(self, guild=None, days=None, member=None, event=None, *, since=None, until=None):
         if days:

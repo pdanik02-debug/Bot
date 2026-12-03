@@ -98,7 +98,7 @@ class Telegram:
                 f"Основной состав · {sum(not row['reserved'] for row in rows)}/{config['capacity']}\n"
                 f"Ваш статус · {status}")
         buttons = []
-        if event["state"] == "active":
+        if event["state"] == "active" and not config["closed"]:
             buttons.append([InlineKeyboardButton(text=label, callback_data=f"gp:{event['id']}:{key}")
                             for label, key in (("Присоединиться", "join"), ("Покинуть", "leave"))])
         if event["message"]:

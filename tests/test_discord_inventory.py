@@ -142,13 +142,17 @@ class InventoryTests(unittest.TestCase):
         self.assertGreaterEqual(window.channels["public"].findData(210), 0)
         self.assertEqual(window.channels["public"].findData(110), -1)
         self.worker.bot.guilds[1].name = "Второй переименован"
-        button = next(item for item in window.findChildren(QPushButton) if item.text() == "Обновить")
-        button.click()
+        self.assertTrue(window.channel_retry.isHidden())
+        window.load_inventory()
         wait_for(lambda: window.server.currentText() == "Второй переименован" and window.job is None)
         self.worker.bot.ready = False
-        button.click()
+        window.load_inventory()
         wait_for(lambda: "подключается" in window.channel_note.text() and window.job is None)
         self.assertEqual(window.server.currentText(), "Второй переименован")
+        self.assertFalse(window.channel_retry.isHidden())
+        self.worker.bot.ready = True
+        window.channel_retry.click()
+        wait_for(lambda: window.channel_retry.isHidden() and window.job is None)
         self.assertEqual(self.store.settings(100)["channels"], self.settings["channels"])
         self.assertEqual(QThread.currentThread(), app.thread())
         window.inventory_retry.stop()

@@ -12,9 +12,9 @@ from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
 from PySide6.QtCore import QDate, QDateTime, QSettings, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
+    QApplication, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
     QLayout, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
     QScrollArea, QSpinBox, QStackedWidget, QStyle, QSystemTrayIcon, QTabWidget, QTextEdit,
@@ -287,7 +287,7 @@ class GarpiWindow(BaseWindow):
     def go(self, name):
         self.nav.setCurrentRow(PAGES.index(name))
 
-    def network(self, make, done=lambda _: None, error=None):
+    def network(self, make, done=lambda _: None, error=None, *, operation=""):
         worker = self.worker
         if not worker or not worker.loop or not worker.bot:
             QMessageBox.information(self, SERVICE, "Сначала подключите Discord-бота.")
@@ -299,7 +299,7 @@ class GarpiWindow(BaseWindow):
             except TimeoutError:
                 future.cancel()
                 raise ValueError("Discord не ответил вовремя. Повторите операцию.") from None
-        self.submit(run, done, on_error=error)
+        self.submit(run, done, on_error=error, operation=operation)
 
     def set_state(self, state):
         super().set_state(state)
@@ -495,6 +495,7 @@ class GarpiWindow(BaseWindow):
         if page != "Коллеры":
             bar.addWidget(self.button("Фильтры", lambda: self.list_filter_dialog(page), True))
         if page == "Сборы":
+            bar.addWidget(self.button("Опубликовать панель", self.publish_panel))
             bar.addWidget(self.button("+ Создать сбор", lambda: self.event_form(), True))
         elif page == "Состав семьи":
             bar.addWidget(self.button("Синхронизировать", self.load_inventory))
@@ -1099,13 +1100,13 @@ class GarpiWindow(BaseWindow):
         config = self.store.registration(event)
         if not trash:
             form.addRow(self.button("Копировать в новый сбор", lambda: self.event_form(dict(row) | config)))
+        def action(key, text):
+            if self.confirm_dialog(text, f"{text} для сбора №{event:03d}?"):
+                async def apply(worker):
+                    await worker.desktop_action(event, key)
+                self.network(apply, lambda _: (dialog.accept(), self.refresh()))
         if row["state"] == "active":
             form.addRow(self.button("Редактировать", lambda: self.event_form(dict(row) | config, event=event), True))
-            def action(key, text):
-                if self.confirm_dialog(text, f"{text} для сбора №{event:03d}?"):
-                    async def apply(worker):
-                        await worker.desktop_action(event, key)
-                    self.network(apply, lambda _: (dialog.accept(), self.refresh()))
             for key, title in (("quiet", "Закрыть бесшумно"), ("tag", "Закрыть с тегом"), ("open", "Открыть регистрацию"),
                                ("completed", "Завершить"), ("cancelled", "Отменить сбор")):
                 form.addRow(self.button(title, lambda key=key,title=title: action(key, title)))
@@ -1118,13 +1119,14 @@ class GarpiWindow(BaseWindow):
         for player in self.store.event_detail(event):
             form.addRow(label(f"{player['name']} · {'Резерв' if player['reserved'] else 'Основной состав'}", "title"))
             form.addRow(label(f"Отметка: {'да' if player['self'] else 'нет'} · Войс: {'да' if player['voice'] else 'нет'} · "
-                              f"Игра: {'да' if player['present'] else 'нет'}", "muted"))
+                              f"Игра: {'да' if player['present'] else 'нет' if player['absent'] else 'не подтверждено'}", "muted"))
             if row["state"] == "active":
                 form.addRow(self.button(f"Удалить из записи · {player['name']}",
                     lambda member=player["member"]: action(f"kick:{member}", "Удалить игрока")))
             if not trash and row["state"] != "cancelled" and row["starts"] <= datetime.now().timestamp():
-                form.addRow(self.button("Изменить явку", lambda member=player["member"], present=not player["present"]:
-                                       action(f"attendance:{member}:{int(present)}", "Изменить фактическую явку")))
+                for value, title in (("1","Подтвердить явку"),("0","Подтвердить отсутствие"),("?","Сбросить отметку")):
+                    form.addRow(self.button(title, lambda member=player["member"], value=value, title=title:
+                                           action(f"attendance:{member}:{value}", title)))
         dialog.exec()
 
     def event_fields(self, form, data):
@@ -1357,36 +1359,61 @@ class GarpiWindow(BaseWindow):
 
     def setup_channels(self):
         body = self.bodies["Каналы и права"]
-        form = QFormLayout()
-        body.addLayout(form)
         self.server_title = label("—", "muted")
-        form.addRow("Сервер семьи", self.server_title)
+        body.addWidget(self.server_title)
+        columns = horizontal(body)
+        channel_card, channel_box = frame()
+        role_card, role_box = frame()
+        columns.addWidget(channel_card, 1)
+        columns.addWidget(role_card, 1)
+        channel_box.addWidget(label("Основные каналы", "title"))
+        role_box.addWidget(label("Роли и доступ", "title"))
         self.channels = {}
-        for key, title in CHANNEL_KEYS.items():
-            self.channels[key] = self.combo([])
-            self.channels[key].setEditable(True)
-            self.channels[key].setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-            row = QWidget()
-            tools = QHBoxLayout(row)
-            tools.setContentsMargins(0,0,0,0)
-            tools.addWidget(self.channels[key], 1)
-            tools.addWidget(self.button("Снять привязку", lambda key=key: self.channels[key].setCurrentIndex(0)))
-            form.addRow(title, row)
+        extra = QWidget()
+        extra_box = QVBoxLayout(extra)
+        extra_box.setContentsMargins(0,0,0,0)
+        for key in ("public", "control", "voice", "history", "stats", "audit"):
+            title = {"public": "Публикация сборов", "control": "Управление сборами"}.get(key, CHANNEL_KEYS[key])
+            box = channel_box if key in ("public", "control", "voice") else extra_box
+            box.addWidget(label(title))
+            picker = self.channels[key] = self.combo([])
+            picker.setEditable(True)
+            picker.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+            box.addWidget(picker)
+        more = self.button("▸ Дополнительные каналы", lambda: toggle())
+        def toggle():
+            extra.setVisible(extra.isHidden())
+            more.setText(("▸" if extra.isHidden() else "▾") + " Дополнительные каналы")
+        channel_box.addWidget(more)
+        channel_box.addWidget(extra)
+        extra.hide()
+        channel_box.addStretch()
+        self.role_forms = QFormLayout()
+        role_box.addLayout(self.role_forms)
+        role_box.addStretch()
+        self.role_pickers = {}
         row = horizontal(body)
-        for title, callback in (("Обновить", self.load_inventory), ("Проверить разрешения", self.check_permissions),
-                                ("Сохранить настройки", self.save_channels), ("Опубликовать панель", self.publish_panel)):
-            row.addWidget(self.button(title, callback, title.startswith("Сохранить")))
-        links = horizontal(body)
-        links.addWidget(self.button("Пригласить бота", self.invite_bot))
-        links.addWidget(self.button("Отключить / восстановить сервер", self.toggle_current_guild))
+        row.addWidget(self.button("Проверить права", self.check_permissions), 1)
+        row.addWidget(self.button("Сохранить", self.save_channels, True), 1)
         self.channel_note = label("Подключите Discord для загрузки серверов, каналов и ролей.", "muted")
         body.addWidget(self.channel_note)
-        card, box = frame()
-        box.addWidget(label("Роли с правом управления", "title"))
-        self.role_forms = QFormLayout()
-        box.addLayout(self.role_forms)
-        self.role_pickers = {}
-        body.addWidget(card)
+        recovery = horizontal(body)
+        self.channel_retry = self.button("Повторить загрузку", self.load_inventory)
+        self.channel_copy = self.button("Копировать подробности", self.copy_channel_details)
+        for item in (self.channel_retry, self.channel_copy):
+            recovery.addWidget(item)
+            item.hide()
+        recovery.addStretch()
+
+    def copy_channel_details(self):
+        technical = self.read_log()
+        trace = technical[technical.rfind("Ошибка локальной операции"):] if "Ошибка локальной операции" in technical else ""
+        QApplication.clipboard().setText(self.channel_note.text() + ("\n\n"+trace if trace else ""))
+
+    def channel_feedback(self, message, *, failed=False, retry=False):
+        self.channel_note.setText(message)
+        self.channel_retry.setVisible(failed and retry)
+        self.channel_copy.setVisible(failed)
 
     def invite_bot(self):
         self.network(lambda worker: worker.invitation(), lambda url: QDesktopServices.openUrl(QUrl(url)))
@@ -1399,8 +1426,7 @@ class GarpiWindow(BaseWindow):
         enabled = not self.store.guild_enabled(guild)
         verb = "Восстановить" if enabled else "Отключить"
         if self.confirm_dialog(f"{verb} сервер", f"{verb} обслуживание сервера? Данные и каналы сохранятся."):
-            self.network(lambda worker: worker.toggle_guild(guild, enabled),
-                         lambda _: self.receive_inventory(list(self.inventory.values())))
+            self.network(lambda worker: worker.toggle_guild(guild, enabled), lambda _: self.load_inventory())
 
     def load_inventory(self, quiet=False):
         worker = self.worker
@@ -1426,9 +1452,9 @@ class GarpiWindow(BaseWindow):
 
         def failed(message):
             if current():
-                self.channel_note.setText(message)
+                self.channel_feedback(message, failed=True, retry=True)
 
-        self.network(lambda active_worker: active_worker.inventory(), loaded, failed)
+        self.network(lambda active_worker: active_worker.inventory(), loaded, failed, operation="Загрузка каналов и ролей")
 
     def receive_inventory(self, items):
         previous = self.current_guild()
@@ -1456,8 +1482,9 @@ class GarpiWindow(BaseWindow):
         self.server.blockSignals(False)
         self.apply_server()
         warnings = [row["warning"] for row in items if row.get("warning")]
-        self.channel_note.setText("\n".join(warnings) or ("Каналы, роли и состав загружены." if items else
-                                  "Подключите Discord. После подключения здесь появятся серверы с ботом."))
+        self.channel_feedback("\n".join(warnings) or ("Каналы, роли и состав загружены." if items else
+                              "Подключите Discord. После подключения здесь появятся серверы с ботом."),
+                              failed=bool(warnings), retry=bool(warnings))
 
     def select_server(self, *_):
         self.apply_server()
@@ -1483,7 +1510,7 @@ class GarpiWindow(BaseWindow):
         settings = self.store.settings(self.current_guild())
         for key, picker in self.channels.items():
             picker.clear()
-            picker.addItem("Не выбран", 0)
+            picker.addItem("Не выбран" if key in ("public", "control") else "Не используется", 0)
             if key == "voice":
                 options = inventory.get("voice", [])
             else:
@@ -1512,8 +1539,19 @@ class GarpiWindow(BaseWindow):
                     option.setHidden(term.casefold() not in option.text().casefold())
             search.textChanged.connect(match)
             if item.count():
+                summary = self.button("Выбрать роли ▾", lambda: None)
+                def update_summary(picker=item, button=summary):
+                    count = len(self.checked_roles(picker))
+                    button.setText(f"Выбрано: {count} ▾" if count else "Выбрать роли ▾")
+                update_summary()
+                item.itemChanged.connect(lambda _entry, update=update_summary: update())
+                summary.clicked.connect(lambda _checked=False, picker=item, search=search:
+                                        (picker.setVisible(picker.isHidden()), search.setVisible(search.isHidden())))
+                listing.addWidget(summary)
                 listing.addWidget(search)
                 listing.addWidget(item)
+                search.hide()
+                item.hide()
             else:
                 item.hide()
                 item.setParent(wrapper)
@@ -1537,8 +1575,14 @@ class GarpiWindow(BaseWindow):
         if not guild:
             self.warn("Выберите сервер Discord.")
             return
-        self.network(lambda worker: worker.check_routes(guild, requested),
-                     lambda result: self.channel_note.setText("\n".join(result) or "Разрешения и закрытые каналы проверены."))
+        if not any(requested.values()):
+            self.channel_feedback("Выберите хотя бы один канал для проверки.", failed=True)
+            return
+        roles = {key: self.checked_roles(item) for key,item in self.role_pickers.items()}
+        self.network(lambda worker: worker.check_routes(guild, requested, roles),
+                     lambda result: self.channel_feedback("\n".join(result) or "Права настроенных каналов проверены.",
+                                                          failed=bool(result)),
+                     lambda error: self.channel_feedback(error, failed=True), operation="Проверка прав")
 
     def save_channels(self):
         guild = self.current_guild()
@@ -1551,13 +1595,16 @@ class GarpiWindow(BaseWindow):
         if not guild or not self.inventory.get(guild, {}).get("available", guild in self.inventory):
             self.warn("Загрузите данные выбранного сервера Discord.")
             return
+        if not values["public"] or not values["control"]:
+            self.channel_feedback("Выберите канал публикации и закрытый канал коллеров.", failed=True)
+            return
         unique = [value for value in values.values() if value]
         if len(set(unique)) != len(unique):
             self.warn("Для разделов требуются разные каналы.")
             return
 
         async def save(worker):
-            issues = await worker.check_routes(guild, values)
+            issues = await worker.check_routes(guild, values, roles)
             if issues:
                 raise ValueError("\n".join(issues))
             operator, _ = await worker.operator(worker.resolve_guild(guild), administrator=True)
@@ -1569,26 +1616,35 @@ class GarpiWindow(BaseWindow):
                                   f"Настроены каналы и права · {prior['channels']} → {values}; "
                                   f"{prior['access']} → {configured}")
             await worker.sync_directory(worker.bot.get_guild(guild))
-        self.network(save, lambda _: self.channel_note.setText("Настройки сохранены."))
+        self.network(save, lambda _: self.channel_feedback("Настройки сохранены."),
+                     lambda error: self.channel_feedback(error, failed=True), operation="Сохранение привязок")
 
     def publish_panel(self):
         guild = self.current_guild()
         if guild and self.confirm_dialog("Панель управления", "Опубликовать или обновить закрытую панель?"):
             self.network(lambda worker: worker.publish_control(guild),
-                         lambda _: self.channel_note.setText("Панель управления опубликована."))
+                         lambda _: QMessageBox.information(self, SERVICE, "Панель управления опубликована."))
 
     def setup_design(self):
         from .render import KINDS
         body = self.bodies["Оформление"]
         toolbar = horizontal(body)
         self.design_kind = self.combo([(name, key) for key, name in KINDS.items()])
-        toolbar.addWidget(self.design_kind, 1)
+        kind_box = QVBoxLayout()
+        kind_box.addWidget(label("Тип сообщения"))
+        kind_box.addWidget(self.design_kind)
+        toolbar.addLayout(kind_box, 1)
         self.design_presets = self.combo([])
-        toolbar.addWidget(self.design_presets, 1)
+        preset_box = QVBoxLayout()
+        preset_box.addWidget(label("Шаблон оформления"))
+        preset_box.addWidget(self.design_presets)
+        toolbar.addLayout(preset_box, 1)
         for caption, callback in (
                 ("Загрузить", self.load_variant), ("Копировать", self.save_variant), ("Удалить", self.delete_variant),
                 ("Сохранить", self.style_save), ("Отправить тест", self.style_test)):
             toolbar.addWidget(self.button(caption, callback, caption == "Сохранить"))
+        self.design_notice = label("", "muted")
+        body.addWidget(self.design_notice)
         columns = horizontal(body)
         editor, box = frame()
         columns.addWidget(editor, 1)
@@ -1597,15 +1653,49 @@ class GarpiWindow(BaseWindow):
         box.addLayout(form)
         self.style_fields = {}
         self.style_assets = {}
+        self.style_images = {}
+        self.style_drafts = {}
+        self.style_key = None
+        self.style_loaded = None
+        self.style_parts = []
         self.style_buttons = []
-        self.style_labels = {}
+        self.style_icons = {}
+        self.style_fields["color"] = QLineEdit("#ff5365")
+        palette = horizontal(box)
+        palette.addWidget(label("Цвет полосы"))
+        for tone in ("#ff9900", "#ff5365", "#5865f2", "#248046", "#eeeeee"):
+            swatch = self.button(" ", lambda value=tone: self.style_fields["color"].setText(value))
+            swatch.setAccessibleName(f"Цвет {tone}")
+            swatch.setFixedSize(31, 31)
+            swatch.setStyleSheet(f"background:{tone};border-radius:7px")
+            palette.addWidget(swatch)
+        palette.addWidget(self.button("Другой цвет", self.choose_style_color))
+        self.style_fields["color"].textChanged.connect(self.style_preview)
+        self.style_fields["color"].hide()
+        self.style_parts_box = QVBoxLayout()
+        box.addLayout(self.style_parts_box)
+        self.style_buttons_box = QVBoxLayout()
+        box.addLayout(self.style_buttons_box)
+        advanced = QWidget()
+        advanced_box = QVBoxLayout(advanced)
+        advanced_box.setContentsMargins(0,0,0,0)
+        form = QFormLayout()
+        advanced_box.addLayout(form)
+        self.style_sources = {}
         for key, title in (("family", "Название семьи"), ("heading", "Заголовок"),
-                           ("description", "Описание"), ("color", "Цвет полосы"),
-                           ("footer", "Подпись"), ("logo", "Логотип HTTPS"), ("banner", "Баннер HTTPS")):
+                           ("description", "Описание"), ("footer", "Подпись"), ("status", "Статус"),
+                           ("logo", "Логотип HTTPS"), ("banner", "Баннер HTTPS")):
             field = QLineEdit()
             field.setMaxLength(1500 if key == "description" else 500)
             self.style_fields[key] = field
             field.textChanged.connect(self.style_preview)
+            if key in ("heading", "description"):
+                source = self.combo([("Из сбора / сообщения", "dynamic"), ("Свой текст", "literal"),
+                                     ("Шаблон с переменными", "template")])
+                self.style_sources[key] = source
+                source.currentIndexChanged.connect(lambda _index, item=field, mode=source:
+                                                   (item.setVisible(mode.currentData() != "dynamic"), self.style_preview()))
+                form.addRow(f"{title} · источник", source)
             form.addRow(title, field)
         self.style_date = self.combo([("Дата и время", "F"), ("Короткая дата", "f"), ("Относительное время", "R"),
                                       ("Только время", "t")])
@@ -1614,47 +1704,72 @@ class GarpiWindow(BaseWindow):
         form.addRow("Формат даты", self.style_date)
         form.addRow("Формат списка", self.style_format)
         form.addRow(self.style_count)
-        self.style_parts = QListWidget()
-        self.style_parts.setMinimumHeight(122)
-        self.style_parts.setMaximumHeight(190)
-        form.addRow("Поля сообщения", self.style_parts)
-        row = horizontal(box)
-        for title, action in (("↑", lambda: self.move_style_field(-1)), ("↓", lambda: self.move_style_field(1)),
-                              ("Переименовать поле", self.rename_style_field), ("Кнопки", self.edit_style_buttons)):
-            row.addWidget(self.button(title, action))
-        for title, action in (
-                ("Загрузить логотип", lambda: self.style_upload("logo")),
-                ("Загрузить баннер", lambda: self.style_upload("banner")), ("Сброс", self.style_reset)):
-            box.addWidget(self.button(title, action, title == "Сохранить"))
+        for key, title in (("organizer", "Организатор"), ("present", "Присутствовал"),
+                           ("absent", "Отсутствовал"), ("unknown", "Не отмечен")):
+            item = QLineEdit()
+            item.setMaxLength(16)
+            self.style_icons[key] = item
+            item.textChanged.connect(self.style_preview)
+            form.addRow("Значок · " + title, item)
+        box.addWidget(self.button("Расширенные настройки", lambda: advanced.setVisible(advanced.isHidden())))
+        box.addWidget(advanced)
+        advanced.hide()
+        for key, title in (("logo", "Логотип"), ("banner", "Баннер")):
+            row = horizontal(box)
+            row.addWidget(self.button(title + " с компьютера", lambda key=key: self.style_upload(key)))
+            row.addWidget(self.button("Убрать", lambda key=key: self.remove_style_image(key)))
+        box.addWidget(self.button("Сброс", self.style_reset))
         preview, right = frame()
         columns.addWidget(preview, 1)
-        right.addWidget(label("Предпросмотр в реальном времени", "title"))
+        right.addWidget(label("Предпросмотр", "title"))
+        right.addWidget(label("Пример сообщения", "muted"))
+        self.preview_status = label("", "title")
+        right.addWidget(self.preview_status)
+        self.preview_logo = label("")
+        right.addWidget(self.preview_logo)
         self.design_preview = label("")
         right.addWidget(self.design_preview)
+        self.preview_banner = label("")
+        right.addWidget(self.preview_banner)
         self.design_buttons = horizontal(right)
         right.addStretch()
         for widget in (self.style_date, self.style_format):
             widget.currentIndexChanged.connect(self.style_preview)
         self.style_count.toggled.connect(self.style_preview)
-        self.style_parts.itemChanged.connect(self.style_preview)
         self.design_kind.currentIndexChanged.connect(self.style_load)
         self.style_load()
 
     def fill_design_servers(self):
         self.style_load()
 
+    def choose_style_color(self):
+        color = QColorDialog.getColor(QColor(self.style_fields["color"].text()), self, "Цвет полосы")
+        if color.isValid():
+            self.style_fields["color"].setText(color.name())
+
     def current_style(self):
         style = {key: field.text().strip() for key, field in self.style_fields.items()}
-        style.update(fields=self.checked_roles(self.style_parts), labels=dict(self.style_labels),
+        sources = {key: mode.currentData() for key,mode in self.style_sources.items()}
+        for key, default in (("heading","{title}"), ("description","{description}")):
+            if sources[key] == "dynamic":
+                style[key] = default
+        style.update(fields=[key for key,visible,_ in self.style_parts if visible.isChecked()],
+                     field_order=[key for key,_,_ in self.style_parts],
+                     labels={key: field.text().strip() for key,_,field in self.style_parts
+                             if field.text().strip() and field.text() != field.placeholderText()},
                      date=self.style_date.currentData(), format=self.style_format.currentData(),
-                     count=self.style_count.isChecked(), buttons=self.style_buttons)
+                     count=self.style_count.isChecked(), sources=sources,
+                     icons={key: item.text().strip() for key,item in self.style_icons.items()},
+                     buttons=[{"label": name.text().strip(), "style": shade.currentData(), "emoji": emoji.text().strip()}
+                              for name,shade,emoji in self.style_buttons],
+                     local_images=dict(self.style_images))
         style["assets"] = {key: asset for key, asset in self.style_assets.items() if style.get(key) == asset["url"]}
         return style
 
     def style_preview(self, *_):
         if not hasattr(self, "design_preview"):
             return
-        from .render import ACTION_NAMES, defaults, preview_embed
+        from .render import button_specs, defaults, preview_embed, status_text
         kind = self.design_kind.currentData()
         style = defaults(kind) | self.current_style()
         embed = preview_embed(kind, style)
@@ -1662,117 +1777,131 @@ class GarpiWindow(BaseWindow):
         lines.extend(f"{field.name}: {field.value}" for field in embed.fields)
         lines.append(embed.footer.text or "")
         text = "\n".join(line for line in lines if line)
-        text = text.replace("<@1>", "@Организатор").replace("<@2>", "@Участник")
-        text = re.sub(r"<t:\d+:[A-Za-z]>", "2 декабря, 20:30", text)
+        for number, name in enumerate(("Организатор", "Участник", "Резервист"), 1):
+            text = text.replace(f"<@{number}>", f"@{name}")
+        text = re.sub(r"<t:\d+:[A-Za-z]>", "3 декабря, 20:30", text)
+        self.preview_status.setText(status_text(style, kind) or "")
+        self.preview_status.setVisible(bool(self.preview_status.text()))
         self.design_preview.setText(text.replace("**", ""))
         color = f"#{int(embed.colour):06x}"
         self.design_preview.setStyleSheet(f"background:#303036;border-left:4px solid {color};padding:16px")
+        for key, widget in (("logo", self.preview_logo), ("banner", self.preview_banner)):
+            filename = self.style_images.get(key)
+            pixmap = QPixmap(str(self.directory/"design-images"/filename)) if filename else QPixmap()
+            if not pixmap.isNull():
+                widget.setPixmap(pixmap.scaled(260, 105 if key == "banner" else 50, Qt.AspectRatioMode.KeepAspectRatio))
+            widget.setVisible(not pixmap.isNull())
         clear(self.design_buttons)
-        titles = ("Присоединиться", "Покинуть", "Отметиться") if kind == "public" else ACTION_NAMES if kind == "control" else ()
         colors = {1: "#5865f2", 2: "#4e5058", 3: "#248046", 4: "#da373c"}
-        for index, title in enumerate(titles):
-            options = style["buttons"][index] if index < len(style["buttons"]) else {}
-            fallback = (1,4,3)[index] if kind == "public" else (3,4,1,2,2,2,2,2)[index]
-            if kind == "public":
-                options = {}
-            widget = label((options.get("emoji") or "") + " " + (options.get("label") or title))
-            widget.setStyleSheet(f"padding:5px;background:{colors.get(options.get('style'),colors[fallback])};border-radius:6px")
+        for _, title, shade, emoji in button_specs(kind, style):
+            widget = label(((emoji or "") + " " + title).strip())
+            widget.setStyleSheet(f"padding:5px;background:{colors.get(shade, colors[2])};border-radius:6px")
             self.design_buttons.addWidget(widget)
 
     def style_load(self, *_):
         from .render import guild_style
+        key = self.current_guild(), self.design_kind.currentData()
+        if self.style_key == key:
+            return
+        if self.style_key is not None:
+            edited = self.current_style()
+            if edited != self.style_loaded:
+                self.style_drafts[self.style_key] = edited
+                self.design_notice.setText("Несохранённые изменения оставлены в черновике.")
+        self.style_key = key
+        settings = self.store.settings(key[0])
+        self.apply_style(guild_style(settings, key[1]))
+        self.style_loaded = self.current_style()
+        if key in self.style_drafts:
+            self.apply_style(self.style_drafts[key])
+        self.populate_variants()
+
+    def populate_variants(self):
         settings = self.store.settings(self.current_guild())
-        kind = self.design_kind.currentData()
-        self.apply_style(guild_style(settings, kind))
         self.design_presets.clear()
-        for name in settings.get("design_variants", {}).get(kind, {}):
-            self.design_presets.addItem(name)
+        self.design_presets.addItem("Стандартное оформление", None)
+        for name in settings.get("design_variants", {}).get(self.design_kind.currentData(), {}):
+            self.design_presets.addItem(name, name)
 
     def apply_style(self, data):
-        from PySide6.QtWidgets import QListWidgetItem
-        from .render import CONTROL_ORDER, FIELD_NAMES, PUBLIC_ORDER
+        from .render import ACTION_NAMES, CONTROL_ORDER, FIELD_NAMES, PUBLIC_ACTIONS, PUBLIC_ORDER
         kind = self.design_kind.currentData()
         self.style_assets = dict(data.get("assets", {}))
-        self.style_labels = dict(data["labels"])
-        self.style_buttons = list(data["buttons"])
+        self.style_images = dict(data.get("local_images", {}))
+        self.style_parts = []
+        self.style_buttons = []
         for key, field in self.style_fields.items():
             field.blockSignals(True)
-            field.setText(data[key])
+            field.setText(data.get(key, ""))
             field.blockSignals(False)
-        for widget, key in ((self.style_date, "date"), (self.style_format, "format")):
-            widget.blockSignals(True)
-            widget.setCurrentIndex(max(0, widget.findData(data[key])))
-            widget.blockSignals(False)
+        for key, widget in self.style_sources.items():
+            value = data.get("sources", {}).get(key)
+            if not value:
+                value = "dynamic" if data[key] == ("{title}" if key == "heading" else "{description}") else "template"
+            widget.setCurrentIndex(max(0,widget.findData(value)))
+            self.style_fields[key].setVisible(value != "dynamic")
+        for widget,key in ((self.style_date,"date"),(self.style_format,"format")):
+            widget.setCurrentIndex(max(0,widget.findData(data[key])))
         self.style_count.setChecked(data["count"])
-        available = CONTROL_ORDER if kind == "control" else (*PUBLIC_ORDER, "place", "voice", "free", "state") if kind in (
-            "public", "completed", "cancelled") else ()
-        order = list(dict.fromkeys((*data["fields"], *available)))
-        self.style_parts.blockSignals(True)
-        self.style_parts.clear()
-        for key in order:
-            if key not in FIELD_NAMES:
+        for key, field in self.style_icons.items():
+            field.setText(data["icons"].get(key, ""))
+        available = CONTROL_ORDER if kind == "control" else (*PUBLIC_ORDER,"place","voice","free","state") if kind != "reminder" else ()
+        clear(self.style_parts_box)
+        for key in dict.fromkeys((*data.get("field_order", []),*data["fields"],*available)):
+            if key not in available:
                 continue
-            item = QListWidgetItem(self.style_labels.get(key) or FIELD_NAMES[key])
-            item.setData(Qt.ItemDataRole.UserRole, key)
-            item.setCheckState(Qt.CheckState.Checked if key in data["fields"] else Qt.CheckState.Unchecked)
-            self.style_parts.addItem(item)
-        self.style_parts.blockSignals(False)
-        self.style_preview()
-
-    def move_style_field(self, offset):
-        row = self.style_parts.currentRow()
-        if row < 0 or not 0 <= row+offset < self.style_parts.count():
-            return
-        item = self.style_parts.takeItem(row)
-        self.style_parts.insertItem(row+offset, item)
-        self.style_parts.setCurrentRow(row+offset)
-        self.style_preview()
-
-    def rename_style_field(self):
-        item = self.style_parts.currentItem()
-        if not item:
-            self.warn("Выберите поле.")
-            return
-        name, ok = QInputDialog.getText(self, "Название поля", "Подпись", text=item.text())
-        if ok and name.strip():
-            item.setText(name.strip()[:50])
-            self.style_labels[item.data(Qt.ItemDataRole.UserRole)] = item.text()
-            self.style_preview()
-
-    def edit_style_buttons(self):
-        from .render import ACTION_NAMES
-        if self.design_kind.currentData() != "control":
-            self.warn("Публичные кнопки закреплены ТЗ. Закрытая панель допускает редактирование кнопок.")
-            return
-        dialog, form = self.form_dialog("Кнопки закрытой панели")
-        fields = []
-        for index, title in enumerate(ACTION_NAMES):
-            entry = self.style_buttons[index] if index < len(self.style_buttons) else {}
-            name = QLineEdit(entry.get("label", title))
+            row = QWidget()
+            line = QHBoxLayout(row)
+            line.setContentsMargins(0,0,0,0)
+            show = QCheckBox()
+            show.setAccessibleName(FIELD_NAMES[key])
+            show.setChecked(key in data["fields"])
+            field = QLineEdit(data["labels"].get(key) or FIELD_NAMES[key])
+            field.setMaxLength(50)
+            field.setPlaceholderText(FIELD_NAMES[key])
+            show.toggled.connect(self.style_preview)
+            field.textChanged.connect(self.style_preview)
+            line.addWidget(show)
+            line.addWidget(field, 1)
+            for symbol, offset in (("↑",-1),("↓",1)):
+                button = self.button(symbol, lambda key=key, offset=offset: self.move_style_field(key,offset))
+                button.setAccessibleName(f"{symbol} {FIELD_NAMES[key]}")
+                line.addWidget(button)
+            self.style_parts_box.addWidget(row)
+            self.style_parts.append((key,show,field))
+        clear(self.style_buttons_box)
+        titles = ACTION_NAMES if kind == "control" else tuple(x[1] for x in PUBLIC_ACTIONS) if kind in ("public","closed") else ()
+        if titles:
+            self.style_buttons_box.addWidget(label("Названия кнопок", "title"))
+        for i,title in enumerate(titles):
+            option = data["buttons"][i] if i < len(data["buttons"]) else {}
+            row = horizontal(self.style_buttons_box)
+            name = QLineEdit(option.get("label") or "")
+            name.setPlaceholderText(title)
             name.setMaxLength(80)
-            emoji = QLineEdit(entry.get("emoji", ""))
+            shade = self.combo([("Цвет по умолчанию",None),("Синий",1),("Серый",2),("Зелёный",3),("Красный",4)])
+            shade.setCurrentIndex(max(0,shade.findData(option.get("style"))))
+            emoji = QLineEdit(option.get("emoji") or "")
+            emoji.setPlaceholderText("Эмодзи")
             emoji.setMaxLength(32)
-            color = self.combo([("По умолчанию", None), ("Синий", 1), ("Серый", 2), ("Зелёный", 3), ("Красный", 4)])
-            color.setCurrentIndex(max(0,color.findData(entry.get("style"))))
-            form.addRow(title, name)
-            form.addRow("Эмодзи", emoji)
-            form.addRow("Цвет", color)
-            fields.append((name, emoji, color))
-        if self.accept(dialog, form):
-            options = [{"label": name.text().strip(), "emoji": emoji.text().strip(), "style": color.currentData()}
-                       for name,emoji,color in fields]
-            try:
-                import discord
-                for option in options:
-                    if option["emoji"]:
-                        item = discord.PartialEmoji.from_str(option["emoji"])
-                        if item.id is None and not any(ord(char) >= 0x2300 for char in item.name):
-                            raise ValueError()
-            except ValueError:
-                self.warn("Укажите Unicode-эмодзи или Discord-эмодзи в формате <:имя:ID>.")
-                return
-            self.style_buttons = options
-            self.style_preview()
+            row.addWidget(name, 1)
+            row.addWidget(shade)
+            row.addWidget(emoji)
+            name.textChanged.connect(self.style_preview)
+            shade.currentIndexChanged.connect(self.style_preview)
+            emoji.textChanged.connect(self.style_preview)
+            self.style_buttons.append((name,shade,emoji))
+        self.style_preview()
+
+    def move_style_field(self, key, offset):
+        index = next(i for i,item in enumerate(self.style_parts) if item[0] == key)
+        target = index+offset
+        if not 0 <= target < len(self.style_parts):
+            return
+        self.style_parts[index], self.style_parts[target] = self.style_parts[target], self.style_parts[index]
+        row = self.style_parts_box.takeAt(index).widget()
+        self.style_parts_box.insertWidget(target,row)
+        self.style_preview()
 
     def validate_style(self):
         style = self.current_style()
@@ -1781,6 +1910,12 @@ class GarpiWindow(BaseWindow):
         for key in ("logo", "banner"):
             if style[key] and not style[key].startswith("https://"):
                 raise ValueError("Ссылка на изображение должна начинаться с HTTPS.")
+        import discord
+        for option in style["buttons"]:
+            if option["emoji"]:
+                emoji = discord.PartialEmoji.from_str(option["emoji"])
+                if emoji.id is None and not any(ord(char) >= 0x2300 for char in emoji.name):
+                    raise ValueError("Укажите Unicode-эмодзи или Discord-эмодзи в формате <:имя:ID>.")
         return style
 
     def style_reset(self):
@@ -1791,10 +1926,11 @@ class GarpiWindow(BaseWindow):
     def load_variant(self):
         from .render import defaults
         kind = self.design_kind.currentData()
-        data = self.store.settings(self.current_guild()).get("design_variants", {}).get(kind, {}).get(
-            self.design_presets.currentText())
-        if data:
-            self.apply_style(defaults(kind) | data)
+        name = self.design_presets.currentData()
+        data = self.store.settings(self.current_guild()).get("design_variants", {}).get(kind, {}).get(name, {})
+        if self.current_style() != self.style_loaded and not self.confirm_dialog("Оформление", "Заменить несохранённые изменения?"):
+            return
+        self.apply_style(defaults(kind) | data)
 
     def save_variant(self):
         name, ok = QInputDialog.getText(self, "Копировать оформление", "Название варианта")
@@ -1802,7 +1938,7 @@ class GarpiWindow(BaseWindow):
             self.change_variant(name.strip()[:80], delete=False)
 
     def delete_variant(self):
-        name = self.design_presets.currentText()
+        name = self.design_presets.currentData()
         if name and self.confirm_dialog("Удалить вариант", f"Удалить «{name}»?"):
             self.change_variant(name, delete=True)
 
@@ -1822,8 +1958,7 @@ class GarpiWindow(BaseWindow):
         except ValueError as exc:
             self.warn(exc)
             return
-        self.design_presets.clear()
-        self.design_presets.addItems(collection)
+        self.populate_variants()
         self.design_presets.setCurrentText(name)
 
     def style_save(self):
@@ -1838,6 +1973,9 @@ class GarpiWindow(BaseWindow):
             return
         designs = self.store.settings(guild).get("designs", {})
         self.store.update_settings(guild, designs=designs | {kind: style})
+        self.style_loaded = self.current_style()
+        self.style_drafts.pop((guild,kind), None)
+        self.design_notice.setText("Оформление сохранено.")
         worker = self.worker
         if worker and worker.loop and worker.bot:
             async def refresh_cards():
@@ -1846,27 +1984,34 @@ class GarpiWindow(BaseWindow):
             asyncio.run_coroutine_threadsafe(refresh_cards(), worker.loop)
         QMessageBox.information(self, SERVICE, "Оформление сохранено.")
 
+    def remove_style_image(self, key):
+        self.style_images.pop(key, None)
+        self.style_assets.pop(key, None)
+        self.style_fields[key].clear()
+        self.style_preview()
+
     def style_upload(self, key):
+        import hashlib
         from PySide6.QtGui import QImageReader
-        guild = self.current_guild()
-        if not guild:
-            self.warn("Выберите сервер.")
-            return
         path, _ = QFileDialog.getOpenFileName(self, "Изображение", "", "Изображения (*.png *.jpg *.jpeg *.webp)")
         if not path:
             return
+        source = Path(path)
         reader = QImageReader(path)
         size = reader.size()
-        if not reader.canRead() or max(size.width(), size.height()) > 8000 or Path(path).stat().st_size > 8*1024*1024:
-            self.warn("Выберите корректное изображение размером до 8 МБ и 8000 пикселей.")
+        extension = bytes(reader.format()).decode("ascii", errors="ignore").lower()
+        if (source.stat().st_size > 8*1024*1024 or not reader.canRead() or extension not in
+                ("png","jpeg","jpg","webp") or not size.isValid() or max(size.width(),size.height()) > 8000):
+            self.warn("Выберите PNG, JPEG или WEBP до 8 МБ и 8000 пикселей.")
             return
-        if self.confirm_dialog("Загрузить изображение", "Отправить изображение в настроенный закрытый Discord-канал?"):
-            kind = self.design_kind.currentData()
-            def uploaded(asset):
-                if guild == self.current_guild() and kind == self.design_kind.currentData():
-                    self.style_assets[key] = asset
-                    self.style_fields[key].setText(asset["url"])
-            self.network(lambda worker: worker.upload_logo(guild, path), uploaded)
+        payload = source.read_bytes()
+        filename = hashlib.sha256(payload).hexdigest() + "." + extension
+        directory = self.directory / "design-images"
+        directory.mkdir(exist_ok=True)
+        (directory/filename).write_bytes(payload)
+        self.remove_style_image(key)
+        self.style_images[key] = filename
+        self.style_preview()
 
     def style_test(self):
         guild, kind = self.current_guild(), self.design_kind.currentData()
@@ -1889,6 +2034,9 @@ class GarpiWindow(BaseWindow):
     def setup_connections(self):
         body = self.bodies["Подключения"]
         tabs = QTabWidget()
+        links = horizontal(body)
+        links.addWidget(self.button("Пригласить бота", self.invite_bot))
+        links.addWidget(self.button("Отключить / восстановить сервер", self.toggle_current_guild))
         self.connection_status = {}
         self.connection_summaries = {}
         for platform, text in (("Discord", "Проверить соединение и права"),

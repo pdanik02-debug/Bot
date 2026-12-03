@@ -4,7 +4,7 @@ import re
 import discord
 
 KINDS = {
-    "public": "Публичный сбор", "control": "Закрытая панель", "notice": "Уведомление",
+    "public": "Публичный сбор", "control": "Закрытая панель", "closed": "Закрытая регистрация",
     "reminder": "Напоминание", "completed": "Завершённый сбор", "cancelled": "Отменённый сбор",
 }
 FIELD_NAMES = {
@@ -20,6 +20,7 @@ ACTION_NAMES = ("Создать сбор", "Экстренный сбор", "А�
 DEFAULT_STYLE = {
     "family": "CRAMER", "heading": "{title}", "description": "{description}", "footer": "",
     "color": "#ff5365", "fields": list(PUBLIC_ORDER), "labels": {}, "date": "F",
+    "status": "", "icons": {"organizer": "👑", "present": "✅", "absent": "❌", "unknown": "⚪"},
     "format": "numbered", "count": True, "logo": "", "banner": "", "buttons": [],
 }
 
@@ -32,7 +33,10 @@ def defaults(kind):
     elif kind in ("notice", "reminder"):
         style.update(heading="{title}", fields=[])
     elif kind in ("completed", "cancelled"):
-        style.update(fields=[*PUBLIC_ORDER, "state"])
+        style.update(fields=[key for key in PUBLIC_ORDER if key != "reserve"],
+                     status="🛑 ЗАВЕРШЁН 🛑" if kind == "completed" else "❌ ОТМЕНЁН")
+    elif kind == "closed":
+        style.update(status="🔒 Регистрация закрыта")
     return style
 
 
@@ -41,13 +45,19 @@ def guild_style(settings, kind):
     common = {key: legacy[key] for key in ("family", "logo", "banner", "assets") if key in legacy}
     if common.get("family") == "GARPI":
         common["family"] = "CRAMER"
-    return defaults(kind) | {"logo": settings.get("logo", "")} | common | settings.get("designs", {}).get(kind, {})
+    designs = settings.get("designs", {})
+    saved = designs.get(kind, designs.get("public", {}) if kind == "closed" else {})
+    return defaults(kind) | {"logo": settings.get("logo", "")} | common | saved
 
 
 def sample(kind="public"):
     event, config, people = example()
     if kind in ("completed", "cancelled"):
         event["state"] = kind
+    if kind == "closed":
+        config["closed"] = True
+    people = [{"member": member, "reserved": False, "present": member == 1, "absent": member == 2}
+              for member in range(1, 4)]
     return event, config, people
 
 
@@ -70,8 +80,11 @@ def base_embed(style, title, description, **data):
             raise ValueError()
     except (TypeError, ValueError):
         colour = 0xff5365
-    out = discord.Embed(title=substitute(style["heading"], **mapping)[:256] or title[:256] or "Cramer",
-                        description=substitute(style["description"], **mapping)[:1700] or None, color=colour)
+    sources = style.get("sources", {})
+    heading = style["heading"] if sources.get("heading") == "literal" else substitute(style["heading"], **mapping)
+    body = style["description"] if sources.get("description") == "literal" else substitute(style["description"], **mapping)
+    out = discord.Embed(title=heading[:256] or title[:256] or "Cramer",
+                        description=body[:1700] or None, color=colour)
     if style["logo"]:
         out.set_thumbnail(url=style["logo"])
     if style["banner"]:
@@ -86,8 +99,29 @@ def list_lines(ids, formatting="numbered", start=1):
             for i, member in enumerate(ids, start)]
 
 
+def event_kind(event, config):
+    return event["state"] if event["state"] in ("completed", "cancelled") else "closed" if config["closed"] else "public"
+
+
+PUBLIC_ACTIONS = (("join", "Присоединиться", 1), ("leave", "Покинуть", 4), ("check", "Отметиться", 3))
+
+
+def button_specs(kind, style):
+    actions = (tuple((str(i), label, (3,4,1,2,2,2,2,2)[i]) for i,label in enumerate(ACTION_NAMES))
+               if kind == "control" else PUBLIC_ACTIONS if kind in ("public", "closed") else ())
+    for index, (key, label, color) in enumerate(actions):
+        if kind == "closed" and key != "check":
+            continue
+        saved = style["buttons"][index] if index < len(style["buttons"]) else {}
+        yield key, saved.get("label") or label, saved.get("style") or color, saved.get("emoji") or None
+
+
+def status_text(style, kind):
+    return style.get("status") or defaults(kind)["status"] or None
+
+
 def event_embed(event, config, players, style=None):
-    kind = event["state"] if event["state"] in ("completed", "cancelled") else "public"
+    kind = event_kind(event, config)
     style = defaults(kind) | (style or {})
     if config.get("embed_color"):
         style["color"] = config["embed_color"]
@@ -99,6 +133,7 @@ def event_embed(event, config, players, style=None):
         style["fields"] = [item for item in style["fields"] if item != "reserve"]
     out = base_embed(style, event["title"], event["description"], number=event["id"])
     main = [row["member"] for row in players if not row["reserved"]]
+    badges = attendance_badges(event, players, style) if kind == "completed" else {}
     reserve = [row["member"] for row in players if row["reserved"]]
     lines = []
     values = {
@@ -119,7 +154,8 @@ def event_embed(event, config, players, style=None):
             if style["count"]:
                 label += f" ({len(ids)}/{config['capacity']})" if key == "players" else f" ({len(ids)})"
             lines.extend(("", f"**{label}**"))
-            lines.extend(list_lines(ids[:27], style["format"]))
+            lines.extend(f"{line} {badges.get(member, '')[:16]}".rstrip()
+                         for line, member in zip(list_lines(ids[:27], style["format"]), ids[:27]))
             if len(ids) > 27:
                 lines.append("Продолжение списка ниже.")
         elif values.get(key):
@@ -150,11 +186,23 @@ def preview_embed(kind, style):
     return event_embed(*sample(kind), style)
 
 
-def overflow_texts(event, players, reserve_visible=True, formatting="numbered"):
+def attendance_badges(event, players, style):
+    icons = DEFAULT_STYLE["icons"] | style["icons"]
+    return {row["member"]: " ".join(filter(None, (
+        icons["organizer"] if row["member"] == event["organizer"] else "",
+        icons["present" if row.get("present") else "absent" if row.get("absent") else "unknown"],
+    ))) for row in players}
+
+
+def overflow_texts(number, players, reserve_visible=True, formatting="numbered", *, event=None, style=None):
+    badges = attendance_badges(event, players, style) if style else {}
     for reserved, title in ((False, "Основной состав"), (True, "Резерв")):
         if reserved and not reserve_visible:
             continue
         members = [row["member"] for row in players if bool(row["reserved"]) == reserved]
-        for start in range(27, len(members), 55):
-            yield (f"**Сбор №{event:03d} · {title}**\n" +
-                   "\n".join(list_lines(members[start:start+55], formatting, start+1)))
+        step = 32 if badges else 55
+        for start in range(27, len(members), step):
+            group = members[start:start+step]
+            lines = list_lines(group, formatting, start+1)
+            yield (f"**Сбор №{number:03d} · {title}**\n" +
+                   "\n".join(f"{line} {badges.get(member, '')[:16]}".rstrip() for line, member in zip(lines, group)))

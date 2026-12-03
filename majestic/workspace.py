@@ -50,7 +50,7 @@ class WorkspaceData:
     def migrate_workspace(self):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("PRAGMA user_version").fetchone()[0] == 5:
+            if db.execute("PRAGMA user_version").fetchone()[0] == 6:
                 return
             path = Path(self.path)
             if db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
@@ -79,7 +79,10 @@ class WorkspaceData:
                         variant["footer"] = ""
                     data["design_variants"] = {"public": {"Импорт из 2.1": variant}}
                     db.execute("UPDATE settings SET data=? WHERE guild=?", (json.dumps(data), row["guild"]))
-            db.execute("PRAGMA user_version=5")
+            db.execute("""CREATE TABLE IF NOT EXISTS attendance_absences(
+                event INTEGER REFERENCES events, member INTEGER, confirmed_by INTEGER,
+                PRIMARY KEY(event,member))""")
+            db.execute("PRAGMA user_version=6")
 
     def restore(self, source):
         import sqlite3
@@ -179,7 +182,8 @@ class WorkspaceData:
                 SELECT s.member,s.reserved,COALESCE(m.name,CAST(s.member AS TEXT)) name,
                     EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member AND method='self') self,
                     EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member AND method='voice') voice,
-                    EXISTS(SELECT 1 FROM attendance WHERE event=s.event AND member=s.member) present
+                    EXISTS(SELECT 1 FROM attendance WHERE event=s.event AND member=s.member) present,
+                    EXISTS(SELECT 1 FROM attendance_absences WHERE event=s.event AND member=s.member) absent
                 FROM signups s JOIN events e ON e.id=s.event
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=s.member
                 WHERE s.event=? ORDER BY s.reserved,s.id

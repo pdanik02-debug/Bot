@@ -548,6 +548,8 @@ async def update_panel(bot, guild, *, install=False):
     style = guild_style(settings, "control")
     if style.get("assets"):
         await bot.resolve_assets(style)
+    if style.get("local_images"):
+        await bot.resolve_local_images(guild.id, style)
     embed = control_embed(style, {"active": len(rows), "people": len(players),
                           "attendance": percentage(attendance_rate(report)),
                           "next": event_label(upcoming) if upcoming else None})
