@@ -71,3 +71,29 @@ class ChoiceBox(QComboBox):
             popup.resize(width, height)
             popup.move(max(screen.left(), min(popup.x(), screen.right()-width+1)),
                        max(screen.top(), min(popup.y(), screen.bottom()-height+1)))
+
+
+def fitted_dialog(parent, title, preferences, key, size=None):
+    from PySide6.QtCore import QSize
+    from PySide6.QtWidgets import QDialog
+
+    class FittedDialog(QDialog):
+        def showEvent(self, event):
+            screen = parent.screen().availableGeometry()
+            maximum = QSize(max(1,screen.width()-32), max(1,screen.height()-64))
+            desired = preferences.value("dialogs/" + key, type=QSize)
+            if not desired.isValid():
+                if size:
+                    desired = QSize(*size)
+                else:
+                    form = getattr(self, "content_form", None)
+                    height = form.sizeHint().height() + 110 if form else self.sizeHint().height()
+                    desired = QSize(680, max(280, height))
+            self.resize(desired.boundedTo(maximum))
+            self.move(screen.center()-self.rect().center())
+            super().showEvent(event)
+
+    dialog = FittedDialog(parent)
+    dialog.setWindowTitle(title)
+    dialog.finished.connect(lambda _: preferences.setValue("dialogs/" + key, dialog.size()))
+    return dialog

@@ -16,7 +16,7 @@ from .desktop_actions import DesktopActions
 from .store import Store
 
 SERVICE = "Cramer Helper"
-VERSION = "2.2.4"
+VERSION = "2.2.5"
 LEGACY_SERVICE = "Majestic Family Control"
 LOG = logging.getLogger(__name__)
 def log_traceback(message, error):
@@ -231,6 +231,10 @@ class Window(QMainWindow):
 
     def job_finished(self):
         self.job = None
+        continuation = getattr(self, "job_continuation", None)
+        self.job_continuation = None
+        if continuation and not self.exit_requested:
+            continuation()
         if self.exit_requested:
             self.quit()
 

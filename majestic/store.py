@@ -88,6 +88,10 @@ class Store(Registration, WorkspaceData, MultiGuild):
             row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
             settings = DEFAULTS | (json.loads(row[0]) if row else {}) | {"theme": "Красный"}
             channels = dict(settings["channels"])
+            for key in ("public", "control", "voice", "history", "stats", "audit"):
+                if key in channels:
+                    value = channels[key]
+                    channels[key] = int(value) if isinstance(value, int) or isinstance(value, str) and value.isdecimal() else 0
             for key, names in (("public", ("public_channel_id", "announcement_channel_id")),
                                ("control", ("control_channel_id", "management_channel_id"))):
                 if key not in channels:

@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
-from PySide6.QtCore import QDate, QDateTime, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QDate, QDateTime, QSettings, QSignalBlocker, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from .app import SERVICE, VERSION, Window as BaseWindow
-from .widgets import ChoiceBox, LIST_STYLE, install_wheel_guard
+from .widgets import ChoiceBox, LIST_STYLE, fitted_dialog, install_wheel_guard
 from .bot import STATES
 from .workspace import attendance_rate, date_bounds, percentage
 
@@ -59,6 +59,9 @@ QLineEdit, QComboBox, QDateEdit, QDateTimeEdit, QSpinBox, QTextEdit {
  background: #28282e; border: 1px solid #36363e; border-radius: 7px; padding: 6px 9px;
 }
 QScrollArea { border: 0; }
+QScrollBar:vertical { width: 11px; background: #202024; margin: 0; }
+QScrollBar::handle:vertical { background: #616167; border-radius: 5px; min-height: 25px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QProgressBar { border: 0; background: #44444c; border-radius: 4px; }
 QProgressBar::chunk { background: #ff5365; border-radius: 4px; }
 QTabWidget::pane { border: 0; }
@@ -833,15 +836,21 @@ class GarpiWindow(BaseWindow):
             widget.addItem(title, value)
         return widget
 
-    def form_dialog(self, title):
-        dialog = QDialog(self)
-        dialog.setWindowTitle(title)
-        dialog.resize(560, 380)
+    def form_dialog(self, title, *, key=None, size=None):
+        dialog = fitted_dialog(self, title, self.preferences, key or title, size)
         outer = QVBoxLayout(dialog)
-        body = wrap(outer)
-        form = QFormLayout()
+        area = QScrollArea()
+        area.setObjectName("dialog-scroll")
+        area.setWidgetResizable(True)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        content = QWidget()
+        form = QFormLayout(content)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        body.addLayout(form)
+        form.setContentsMargins(12, 12, 12, 12)
+        dialog.content_form = form
+        area.setWidget(content)
+        outer.addWidget(area, 1)
         return dialog, form
 
     @staticmethod
@@ -851,7 +860,7 @@ class GarpiWindow(BaseWindow):
         bar.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
         bar.accepted.connect(dialog.accept)
         bar.rejected.connect(dialog.reject)
-        form.addRow(bar)
+        dialog.layout().addWidget(bar)
 
     def accept(self, dialog, form, *, ok="Сохранить"):
         self.buttons(dialog, form, ok=ok)
@@ -1266,7 +1275,7 @@ class GarpiWindow(BaseWindow):
         data = dict(data or {})
         if data.get("closes") and data.get("starts"):
             data["close_before"] = max(0, (data["starts"]-data["closes"]) // 60)
-        dialog, form = self.form_dialog("Редактирование сбора" if event else "Создание сбора")
+        dialog, form = self.form_dialog("Редактирование сбора" if event else "Создание сбора", key="event-editor", size=(1000,850))
         widgets = self.event_fields(form, data)
         start = QDateTimeEdit()
         start.setCalendarPopup(True)
@@ -1295,10 +1304,11 @@ class GarpiWindow(BaseWindow):
                 f"Приоритетных: {fields['priority_slots']}\n"
                 "При уменьшении лимита лишние игроки будут переведены в резерв.")
         if self.confirm_dialog("Предпросмотр", text):
-            if not event and not self.ready_to_publish(guild, "public"):
-                return
-            self.network(lambda worker: worker.desktop_event(guild, fields, event), lambda _: self.refresh(),
-                         lambda error: self.route_error("public", error), operation="Публикация сбора")
+            def publish():
+                self.network(lambda worker: worker.desktop_event(guild, fields, event), lambda _: self.refresh(),
+                             lambda error: self.route_error("public", error), operation="Публикация сбора")
+            if event or self.ready_to_publish(guild, "public", publish):
+                publish()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1528,6 +1538,7 @@ class GarpiWindow(BaseWindow):
         inventory = self.inventory.get(guild, {})
         settings = self.store.settings(guild)
         for key, picker in self.channels.items():
+            blocker = QSignalBlocker(picker)
             picker.clear()
             picker.addItem("Не выбран" if key in ("public", "control") else "Не используется", 0)
             if key == "voice":
@@ -1540,6 +1551,7 @@ class GarpiWindow(BaseWindow):
             for channel, name in options:
                 picker.addItem(name, channel)
             picker.setCurrentIndex(max(0, picker.findData(configured)))
+            del blocker
         while self.role_forms.rowCount():
             self.role_forms.removeRow(0)
         for key, title in ROLE_KEYS.items():
@@ -1644,8 +1656,15 @@ class GarpiWindow(BaseWindow):
                                                           failed=bool(result)),
                      lambda error: self.channel_feedback(error, failed=True), operation="Проверка прав")
 
-    def save_channels(self):
+    def save_channels(self, *, continuation=None):
         guild = self.current_guild()
+        if self.job is not None:
+            self.channel_feedback("Сохранение начнётся после текущей операции.")
+            def retry():
+                if self.current_guild() == guild:
+                    self.save_channels(continuation=continuation)
+            self.job_continuation = retry
+            return
         try:
             values = self.channel_values()
         except ValueError as exc:
@@ -1668,11 +1687,18 @@ class GarpiWindow(BaseWindow):
                                 "Подключения", lambda: self.go("Подключения"))
             return
         self.channel_feedback("Синхронизация…")
-        def finished(counts):
+        def finished(result):
             self.refresh()
-            if guild == self.current_guild():
-                self.channel_feedback(f"Синхронизация завершена. Загружено участников: {counts[0]}. "
-                                      f"Загружено коллеров: {counts[1]}.")
+            if guild != self.current_guild():
+                return
+            counts = result["counts"]
+            message = "Настройки сохранены."
+            if counts is not None:
+                message += f" Синхронизация завершена. Загружено участников: {counts[0]}. Загружено коллеров: {counts[1]}."
+            warnings = result["warnings"]
+            self.channel_feedback("\n".join([message, *warnings]), failed=bool(warnings), retry=bool(warnings))
+            if continuation:
+                self.job_continuation = continuation
         def failed(error):
             if guild == self.current_guild():
                 self.channel_feedback(error, failed=True, retry=True)
@@ -1696,7 +1722,7 @@ class GarpiWindow(BaseWindow):
         tone = "Выбрать канал" if key == "public" else "Перейти к настройкам"
         self.guided_warning(error, tone, lambda: self.open_route_settings(key))
 
-    def ready_to_publish(self, guild, key):
+    def ready_to_publish(self, guild, key, continuation=None):
         if guild != self.current_guild() or not guild:
             self.guided_warning("Выберите сервер, для которого сохранены настройки.", "Выбрать сервер",
                                 lambda: self.server.setFocus())
@@ -1704,11 +1730,24 @@ class GarpiWindow(BaseWindow):
         if not self.worker or self.status != "Подключён":
             self.guided_warning("Discord-бот не подключён.", "Подключения", lambda: self.go("Подключения"))
             return False
-        saved = self.store.settings(guild)["channels"].get(key, 0)
-        pending = self.channels[key].currentData() or 0
-        if pending != saved:
-            self.route_error(key, "Настройки канала изменены и ещё не сохранены.")
+        saved_routes = self.store.settings(guild)["channels"]
+        try:
+            pending = self.channel_values()
+        except ValueError as error:
+            self.route_error(key, str(error))
             return False
+        if any(value != saved_routes.get(name, 0) for name,value in pending.items()) and pending[key]:
+            if continuation:
+                dialog = QMessageBox(QMessageBox.Icon.Warning, SERVICE,
+                                     "Настройки каналов изменены. Сохраните изменения перед продолжением", parent=self)
+                save = dialog.addButton("Сохранить и продолжить", QMessageBox.ButtonRole.AcceptRole)
+                cancel = dialog.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+                dialog.setEscapeButton(cancel)
+                dialog.exec()
+                if dialog.clickedButton() is save:
+                    self.save_channels(continuation=continuation)
+            return False
+        saved = pending[key]
         if not saved:
             target = "канал управления сборами" if key == "control" else "канал публикации сборов"
             self.route_error(key, f"Не выбран {target}.")
@@ -1717,11 +1756,13 @@ class GarpiWindow(BaseWindow):
 
     def publish_panel(self):
         guild = self.current_guild()
-        if self.ready_to_publish(guild, "control") and self.confirm_dialog(
-                "Панель управления", "Опубликовать или обновить закрытую панель?"):
-            self.network(lambda worker: worker.publish_control(guild),
-                         lambda _: QMessageBox.information(self, SERVICE, "Панель управления опубликована."),
-                         lambda error: self.route_error("control", error), operation="Публикация панели")
+        def publish():
+            if self.confirm_dialog("Панель управления", "Опубликовать или обновить закрытую панель?"):
+                self.network(lambda worker: worker.publish_control(guild),
+                             lambda _: QMessageBox.information(self, SERVICE, "Панель управления опубликована."),
+                             lambda error: self.route_error("control", error), operation="Публикация панели")
+        if self.ready_to_publish(guild, "control", publish):
+            publish()
 
     def setup_design(self):
         from .render import KINDS
@@ -2151,9 +2192,7 @@ class GarpiWindow(BaseWindow):
             card.setMinimumHeight(116)
             body.addWidget(card)
         self.connection_tabs = tabs
-        self.connection_popup = QDialog(self)
-        self.connection_popup.setWindowTitle("Подключения")
-        self.connection_popup.resize(680, 320)
+        self.connection_popup = fitted_dialog(self, "Подключения", self.preferences, "connections", (680,380))
         QVBoxLayout(self.connection_popup).addWidget(tabs)
         for platform, guide in (
             ("Discord", "Developer Portal → Bot → Server Members Intent. Добавьте бота с областями bot и applications.commands."),

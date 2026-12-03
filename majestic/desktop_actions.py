@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import discord
 
 from .bot import QUIET, missing_permissions, publish
-from .channels import configured_text_channel
+from .channels import ChannelProblem, configured_text_channel
 from .control import tag_lineup, update_panel
 from .render import preview_embed, status_text
 
@@ -122,25 +122,42 @@ class DesktopActions:
         if missing:
             raise ValueError("Выбранные роли больше недоступны в Discord: " + ", ".join(missing) +
                              ". Снимите недействительные привязки.")
-        issues = await self.check_routes(guild_id, routes, roles)
-        if issues:
-            raise ValueError("\n".join(issues))
+        if not routes.get("public") or not routes.get("control"):
+            raise ValueError("Выберите канал публикации и закрытый канал коллеров.")
+        for key, identifier in routes.items():
+            if not identifier:
+                continue
+            channel = guild.get_channel(identifier)
+            types = (discord.VoiceChannel, discord.StageChannel) if key == "voice" else (discord.TextChannel,)
+            if not isinstance(channel, types):
+                raise ValueError(f"Канал {identifier} отсутствует на выбранном сервере или имеет неподходящий тип.")
         prior = await self.bot.call("settings", guild_id)
         access = {key: values for key,values in roles.items() if key != "family"}
-        await self.bot.call("update_settings", guild_id, channels=routes, access=access,
-                            family_roles=roles["family"], organizer_role=0)
-        await self.bot.call("audit", guild_id, None, operator.id,
-                            f"Настроены каналы и права · {prior['channels']} → {routes}; {prior['access']} → {access}")
+        import sqlite3
+        try:
+            await self.bot.call("update_settings", guild_id, channels=routes, access=access,
+                                family_roles=roles["family"], organizer_role=0)
+            saved = await self.bot.call("settings", guild_id)
+        except sqlite3.Error as error:
+            raise ValueError(f"SQLite не удалось сохранить настройки: {error}") from None
+        if saved["channels"] != routes or saved["access"] != access or saved["family_roles"] != roles["family"]:
+            raise ValueError("Записанные привязки не совпали с выбранными. Повторите сохранение.")
+        warnings = []
+        try:
+            await self.bot.call("audit", guild_id, None, operator.id,
+                                f"Настроены каналы и права · {prior['channels']} → {routes}; {prior['access']} → {access}")
+        except sqlite3.Error:
+            warnings.append("Запись в журнал действий недоступна.")
         try:
             import asyncio
-            return await asyncio.wait_for(self.sync_directory(guild), timeout=20)
-        except TimeoutError:
-            raise ValueError("Настройки сохранены. Discord не прислал список участников вовремя. Повторите синхронизацию.") from None
-        except discord.Forbidden:
-            raise ValueError("Настройки сохранены. Discord запретил загрузку участников. Проверьте доступ бота.") from None
-        except (discord.DiscordException, OSError, ValueError) as error:
-            reason = str(error) if isinstance(error, (OSError, ValueError)) else type(error).__name__
-            raise ValueError(f"Настройки сохранены. Не удалось синхронизировать состав: {reason}") from None
+            counts = await asyncio.wait_for(self.sync_directory(guild), timeout=20)
+        except (discord.DiscordException, OSError, ValueError, sqlite3.Error) as error:
+            counts = None
+            reason = ("Discord не прислал список участников вовремя." if isinstance(error, TimeoutError)
+                      else str(error) if isinstance(error, (OSError, ValueError, sqlite3.Error))
+                      else type(error).__name__)
+            warnings.append(f"Состав не обновлён: {reason}")
+        return {"channels": saved["channels"], "counts": counts, "warnings": warnings}
 
     async def check_routes(self, guild_id, routes, choices=None):
         guild = self.resolve_guild(guild_id)
@@ -166,12 +183,11 @@ class DesktopActions:
                 elif not channel.permissions_for(guild.me).view_channel:
                     warnings.append(f"{prefix}: боту нужно право «Просмотр канала».")
                 continue
-            if not isinstance(channel, discord.TextChannel):
-                warnings.append(f"{prefix}: текстовый канал не найден.")
+            try:
+                channel = await configured_text_channel(self.bot, guild, value, key)
+            except ChannelProblem as error:
+                warnings.append(f"{prefix}: {error}")
                 continue
-            missing = missing_permissions(channel)
-            if missing:
-                warnings.append(f"{prefix}: боту не хватает прав — {', '.join(missing)}.")
             if key == "control":
                 for role_id in sorted(leaders):
                     role = guild.get_role(role_id)
@@ -189,6 +205,10 @@ class DesktopActions:
     async def publish_control(self, guild_id):
         guild = self.resolve_guild(guild_id)
         await self.operator(guild, administrator=True)
+        settings = await self.bot.call("settings", guild_id)
+        issues = await self.check_routes(guild_id, {"control": settings["channels"].get("control")})
+        if issues:
+            raise ChannelProblem("\n".join(issues))
         async with self.bot.event_lock(("panel", guild_id)):
             await update_panel(self.bot, guild, install=True)
 
