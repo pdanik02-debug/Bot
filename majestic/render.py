@@ -139,7 +139,7 @@ def event_embed(event, config, players, style=None):
     values = {
         "organizer": f"<@{event['organizer']}>",
         "date": f"<t:{event['starts']}:{style['date']}>",
-        "roles": " ".join(f"<@&{role}>" for role in config["roles"][:20]) or "Без ограничений",
+        "roles": " ".join(f"<@&{role}>" for role in config["roles"][:20]),
         "place": event["place"], "voice": f"<#{config['voice']}>" if config["voice"] else "",
         "free": str(max(0, config["capacity"] - len(main))),
         "state": {"completed": "Завершён", "cancelled": "Отменён"}.get(event["state"],
@@ -153,7 +153,7 @@ def event_embed(event, config, players, style=None):
                 continue
             if style["count"]:
                 label += f" ({len(ids)}/{config['capacity']})" if key == "players" else f" ({len(ids)})"
-            lines.extend(("", f"**{label}**"))
+            lines.append(f"**{label}**")
             lines.extend(f"{line} {badges.get(member, '')[:16]}".rstrip()
                          for line, member in zip(list_lines(ids[:27], style["format"]), ids[:27]))
             if len(ids) > 27:
@@ -179,7 +179,7 @@ def notice_embed(style, event, text):
 
 def preview_embed(kind, style):
     if kind == "control":
-        return control_embed(style, {"active": 2, "people": 10, "attendance": "Нет статистики посещаемости",
+        return control_embed(style, {"active": 2, "people": 10, "attendance": "Нет статистики",
                                      "next": "Капт"})
     if kind in ("notice", "reminder"):
         return notice_embed(style, {"title": "Капт", "id": 1}, "Начало сбора · <t:1796232600:F>")

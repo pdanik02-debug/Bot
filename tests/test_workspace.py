@@ -45,8 +45,8 @@ class WorkspaceTests(unittest.TestCase):
         with self.store.db() as db:
             db.executemany("INSERT INTO attendance VALUES(?,?,?)", [(event, 10, 3), (event, 11, 3)])
         result, = self.store.analytics(1)
-        self.assertEqual((result["eligible"], result["present"]), (1, 1))
-        self.assertEqual(attendance_rate([result]), 1)
+        self.assertEqual((result["eligible"], result["present"]), (3, 1))
+        self.assertEqual(attendance_rate([result]), 1/3)
         self.store.hide_event(event, 3)
         self.assertFalse(self.store.analytics(1))
         self.assertIsNotNone(self.store.event(event, include_hidden=True))

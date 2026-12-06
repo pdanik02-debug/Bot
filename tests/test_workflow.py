@@ -52,10 +52,12 @@ class Workflow(unittest.TestCase):
             self.store.confirm(self.event, 100, 30)
         self.assertTrue(self.store.transition(self.event, "completed"))
         row = self.store.report(member=100)[0]
-        self.assertEqual((row["status"], row["present"]), ("no", 1))
+        self.assertEqual((row["status"], row["present"]), ("no", 0))
 
     def test_reminders_reschedule_and_no_duplicate_after_restart(self):
         self.store.message(self.event, 999)
+        self.assertEqual(list(self.store.pending(self.now)), [])
+        self.store.update_settings(10, reminders_enabled=True)
         self.assertEqual(next(self.store.pending(self.now))[1], 60)
         self.assertTrue(self.store.claim(self.event, 0, 60, self.now))
         self.assertFalse(Store(self.path).claim(self.event, 0, 60, self.now))

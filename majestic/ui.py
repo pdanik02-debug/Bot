@@ -903,7 +903,7 @@ class GarpiWindow(BaseWindow):
         content.addWidget(card)
         metrics = horizontal(content)
         eligible, present = player["eligible"], player["present"]
-        for title, value in (("Доступно сборов", eligible), ("Посетил", present), ("Пропустил", eligible-present)):
+        for title, value in (("Доступно сборов", eligible), ("Посетил", present)):
             self.metric_card(metrics, title, value)
         card, box = frame()
         box.addWidget(label(f"Посещаемость · {percentage(present/eligible if eligible else None)}", "title"))
@@ -1037,7 +1037,7 @@ class GarpiWindow(BaseWindow):
         people = [row for row in self.store.report(guild, member=member, since=begin, until=end)
                   if row["member"] is not None and row["id"] in {event["id"] for event in rows}]
         if member:
-            eligible = {row["id"]: row["present"] for row in people}
+            eligible = {row["id"]: row["present"] for row in people if row["eligible"]}
             rows = [dict(row) | {"eligible": 1, "present": eligible[row["id"]]}
                     for row in rows if row["id"] in eligible]
         return rows, people, first, last
@@ -1063,7 +1063,7 @@ class GarpiWindow(BaseWindow):
             self.stats_error.setText(str(exc))
             self.stats_chart.set_data([])
             return
-        self.stats_error.setText("Подтверждённая явка / зафиксированный основной состав. Для участника — доступные завершённые сборы.")
+        self.stats_error.setText("Засчитанные посещения / доступные завершённые сборы. Учитывается основной состав на момент завершения.")
         self.metric_card(self.stats_metrics, "Проведено", len(rows))
         self.metric_card(self.stats_metrics, "Посещаемость", percentage(attendance_rate(rows)))
         self.metric_card(self.stats_metrics, "Участники", len({row["member"] for row in people}))
@@ -1114,7 +1114,7 @@ class GarpiWindow(BaseWindow):
         form.addRow("Описание", label(row["description"] or "—"))
         form.addRow("Участники", label(f"{row['registered']}/{row['capacity']} · Резерв: {row['reserve']}"))
         if row["state"] == "completed":
-            form.addRow("Фактическая явка", label(percentage(attendance_rate([row]))))
+            form.addRow("Участие в сборе", label(percentage(attendance_rate([row]))))
         if row["message"]:
             url = QUrl(f"https://discord.com/channels/{row['guild']}/{row['channel']}/{row['message']}")
             form.addRow(self.button("Открыть в Discord", lambda: QDesktopServices.openUrl(url)))
@@ -1140,7 +1140,7 @@ class GarpiWindow(BaseWindow):
         for player in self.store.event_detail(event):
             form.addRow(label(f"{player['name']} · {'Резерв' if player['reserved'] else 'Основной состав'}", "title"))
             form.addRow(label(f"Отметка: {'да' if player['self'] else 'нет'} · Войс: {'да' if player['voice'] else 'нет'} · "
-                              f"Игра: {'да' if player['present'] else 'нет' if player['absent'] else 'не подтверждено'}", "muted"))
+                              f"Участие: {'да' if player['present'] else 'нет' if player['absent'] else 'не подтверждено'}", "muted"))
             if row["state"] == "active":
                 form.addRow(self.button(f"Удалить из записи · {player['name']}",
                     lambda member=player["member"]: action(f"kick:{member}", "Удалить игрока")))
@@ -1403,6 +1403,7 @@ class GarpiWindow(BaseWindow):
             box.addWidget(label(title))
             picker = self.channels[key] = self.combo([])
             picker.setEditable(True)
+            picker.completer().setFilterMode(Qt.MatchFlag.MatchContains)
             picker.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
             box.addWidget(picker)
         more = self.button("▸ Дополнительные каналы", lambda: toggle())
@@ -1542,15 +1543,19 @@ class GarpiWindow(BaseWindow):
             blocker = QSignalBlocker(picker)
             picker.clear()
             picker.addItem("Не выбран" if key in ("public", "control") else "Не используется", 0)
-            if key == "voice":
-                options = inventory.get("voice", [])
-            else:
-                options = [(channel, f"#{name}") for channel, name, _, _ in inventory.get("channels", [])]
+            source = inventory.get("voice" if key == "voice" else "channels", [])
+            groups = inventory.get("channel_groups", {})
+            options = [(entry[0], (f"{groups[entry[0]]} / " if groups.get(entry[0]) else "") +
+                        ("#" if key != "voice" else "") + entry[1]) for entry in source]
             configured = draft_channels.get(key, settings["channels"].get(key, 0))
-            if configured and configured not in dict(options):
-                options = [*options, (configured, "Сохранённый канал")]
             for channel, name in options:
                 picker.addItem(name, channel)
+            unavailable = bool(configured and picker.findData(configured) < 0)
+            if unavailable:
+                picker.addItem(f"Недоступный сохранённый канал · ID {configured}", configured)
+                picker.model().item(picker.count()-1).setEnabled(False)
+            picker.setToolTip("Сохранённая привязка недоступна. Проверьте права бота или выберите другой канал."
+                              if unavailable else "Введите название канала или категории для поиска.")
             picker.setCurrentIndex(max(0, picker.findData(configured)))
             del blocker
         while self.role_forms.rowCount():
@@ -2314,6 +2319,9 @@ class GarpiWindow(BaseWindow):
         test = QCheckBox("Тестовый режим")
         test.setChecked(current["test"])
         form.addRow("Часовой пояс IANA", zone)
+        reminders = QCheckBox("Включить автоматические напоминания")
+        reminders.setChecked(current.get("reminders_enabled", False))
+        form.addRow(reminders)
         form.addRow("Напоминания, минут", intervals)
         form.addRow(test)
         if self.accept(dialog, form):
@@ -2325,7 +2333,7 @@ class GarpiWindow(BaseWindow):
             except (ValueError, KeyError):
                 self.warn("Укажите часовой пояс IANA и до 20 интервалов от 0 до 10080 минут.")
                 return
-            self.store.update_settings(guild, zone=zone.text().strip(), intervals=numbers, test=test.isChecked())
+            self.store.update_settings(guild, zone=zone.text().strip(), intervals=numbers, reminders_enabled=reminders.isChecked(), test=test.isChecked())
             self.settings_status.setText("Часовой пояс и напоминания сохранены.")
             self.change_period()
 

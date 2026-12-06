@@ -43,14 +43,15 @@ def attendance_rate(rows):
 
 
 def percentage(rate):
-    return "Нет статистики посещаемости" if rate is None else f"{rate:.0%}"
+    return "Нет статистики" if rate is None else f"{rate:.0%}"
 
 
 class WorkspaceData:
     def migrate_workspace(self):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("PRAGMA user_version").fetchone()[0] == 7:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 8:
                 return
             path = Path(self.path)
             if db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
@@ -58,9 +59,10 @@ class WorkspaceData:
                 self.backup(path.with_name(f"{path.name}.pre-2.2-{time.time_ns()}.sqlite3"))
             for statement in (*DDL, *GUILD_SCHEMA):
                 db.execute(statement)
-            db.execute("""INSERT OR IGNORE INTO completed_lineup
-                          SELECT s.event,s.member FROM signups s JOIN events e ON e.id=s.event
-                          WHERE s.reserved=0 AND e.state='completed'""")
+            if version < 7:
+                db.execute("""INSERT OR IGNORE INTO completed_lineup
+                              SELECT s.event,s.member FROM signups s JOIN events e ON e.id=s.event
+                              WHERE s.reserved=0 AND e.state='completed'""")
             for row in db.execute("SELECT guild,data FROM settings").fetchall():
                 data = json.loads(row["data"])
                 legacy = data.get("design")
@@ -87,7 +89,15 @@ class WorkspaceData:
             columns = {row[1] for row in db.execute("PRAGMA table_info(directory_members)")}
             if "family" not in columns:
                 db.execute("ALTER TABLE directory_members ADD COLUMN family INTEGER NOT NULL DEFAULT 1")
-            db.execute("PRAGMA user_version=7")
+            db.execute("""CREATE TABLE IF NOT EXISTS finalized_rosters(event INTEGER PRIMARY KEY REFERENCES events)""")
+            db.execute("INSERT OR IGNORE INTO finalized_rosters SELECT DISTINCT event FROM completed_lineup")
+            db.execute("""CREATE VIEW IF NOT EXISTS participation AS
+                SELECT r.event, r.member,
+                       (f.member IS NOT NULL AND a.member IS NULL) AS present
+                FROM roster r JOIN finalized_rosters n ON n.event=r.event
+                LEFT JOIN completed_lineup f ON f.event=r.event AND f.member=r.member
+                LEFT JOIN attendance_absences a ON a.event=r.event AND a.member=r.member""")
+            db.execute("PRAGMA user_version=8")
 
     def restore(self, source):
         import sqlite3
@@ -128,12 +138,11 @@ class WorkspaceData:
                   WHERE NOT EXISTS(SELECT 1 FROM directory_snapshots d WHERE d.guild=m.guild)
                 )
                 SELECT d.*,p.nickname,p.static_id,
-                    (SELECT count(*) FROM roster r JOIN events e ON e.id=r.event
-                     WHERE e.guild=d.guild AND e.state='completed' AND r.member=d.member
+                    (SELECT count(*) FROM participation p JOIN events e ON e.id=p.event
+                     WHERE e.guild=d.guild AND e.state='completed' AND p.member=d.member
                      AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)) AS eligible,
-                    (SELECT count(*) FROM attendance a JOIN roster r
-                     ON r.event=a.event AND r.member=a.member JOIN events e ON e.id=a.event
-                     WHERE e.guild=d.guild AND e.state='completed' AND a.member=d.member
+                    (SELECT count(*) FROM participation p JOIN events e ON e.id=p.event
+                     WHERE e.guild=d.guild AND e.state='completed' AND p.member=d.member AND p.present
                      AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)) AS present
                 FROM players d LEFT JOIN profiles p USING(guild,member)
                 WHERE (? IS NULL OR d.guild=?) AND CASE WHEN ? THEN d.caller=1 ELSE d.family=1 END
@@ -166,9 +175,8 @@ class WorkspaceData:
                     COALESCE(d.name,m.name,'Неизвестный организатор') organizer_name,
                     (SELECT count(*) FROM signups s WHERE s.event=e.id AND s.reserved=0) registered,
                     (SELECT count(*) FROM signups s WHERE s.event=e.id AND s.reserved=1) reserve,
-                    (SELECT count(*) FROM completed_lineup f WHERE f.event=e.id) eligible,
-                    (SELECT count(*) FROM attendance a JOIN completed_lineup f USING(event,member)
-                      WHERE a.event=e.id) present
+                    (SELECT count(*) FROM participation p WHERE p.event=e.id) eligible,
+                    (SELECT count(*) FROM participation p WHERE p.event=e.id AND p.present) present
                 FROM events e JOIN registration_config c ON c.event=e.id
                 LEFT JOIN directory_members d ON d.guild=e.guild AND d.member=e.organizer
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=e.organizer
@@ -192,7 +200,9 @@ class WorkspaceData:
                 SELECT s.member,s.reserved,COALESCE(m.name,CAST(s.member AS TEXT)) name,
                     EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member AND method='self') self,
                     EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member AND method='voice') voice,
-                    EXISTS(SELECT 1 FROM attendance WHERE event=s.event AND member=s.member) present,
+                    CASE WHEN e.state='completed' THEN
+                        EXISTS(SELECT 1 FROM participation WHERE event=s.event AND member=s.member AND present)
+                    ELSE EXISTS(SELECT 1 FROM attendance WHERE event=s.event AND member=s.member) END present,
                     EXISTS(SELECT 1 FROM attendance_absences WHERE event=s.event AND member=s.member) absent
                 FROM signups s JOIN events e ON e.id=s.event
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=s.member

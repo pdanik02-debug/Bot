@@ -530,7 +530,7 @@ def register(bot):
             await bot.call("audit", interaction.guild_id, номер, interaction.user.id, STATES[действие.value])
             await refresh_after_write(bot, interaction, номер)
 
-    @tree.command(name="присутствие", description="Подтвердить фактическое присутствие участника")
+    @tree.command(name="присутствие", description="Скорректировать учёт участия в сборе")
     @app_commands.guild_only()
     async def attendance(interaction: discord.Interaction, номер: int, участник: discord.Member, присутствовал: bool = True):
         event = await bot.checked_event(interaction, номер, manage=True)
@@ -551,7 +551,7 @@ def register(bot):
         card = discord.Embed(title="Статистика завершённых сборов", color=THEMES["Красный"])
         if участник:
             report = await bot.call("report", interaction.guild_id, дней, участник.id)
-            rows = [row for row in report if row["state"] == "completed"]
+            rows = [row for row in report if row["state"] == "completed" and row["eligible"]]
             count = sum(row["present"] for row in rows)
             rate = count / len(rows) if rows else None
         else:
@@ -586,6 +586,7 @@ def register(bot):
             if not slots or min(slots) < 0 or max(slots) > 10080 or len(slots) > 20:
                 raise ValueError("Допустимо до 20 интервалов от 0 до 10080 минут.")
             updates["intervals"] = slots
+            updates["reminders_enabled"] = True
         if тема is not None:
             if тема not in THEMES:
                 raise ValueError("Выберите тему · " + ", ".join(THEMES))
@@ -651,14 +652,17 @@ def missing_permissions(channel):
 
 
 async def publish(bot, number, channel, role, settings, quiet=False):
-    event = await bot.call("event", number)
-    mention = bot.role_mention(channel, role, not quiet and not settings["test"])
-    if mention and not await bot.call("emergency_allowed", event["guild"], int(time.time())):
-        mention = ""
-    payload = await bot.presentation(event)
-    content = " ".join(filter(None, (mention, payload.pop("content"))))
-    message = await channel.send(content or None, **payload,
-                                 allowed_mentions=discord.AllowedMentions(roles=[role] if mention else False))
-    await bot.call("message", number, message.id)
-    if bot.telegram:
-        await bot.telegram.announce(await bot.call("event", number))
+    async with bot.event_lock(("publish", number)):
+        event = await bot.call("event", number)
+        if event["message"]:
+            return
+        mention = bot.role_mention(channel, role, not quiet and not settings["test"])
+        if mention and not await bot.call("emergency_allowed", event["guild"], int(time.time())):
+            mention = ""
+        payload = await bot.presentation(event)
+        content = " ".join(filter(None, (mention, payload.pop("content"))))
+        message = await channel.send(content or None, **payload,
+                                     allowed_mentions=discord.AllowedMentions(roles=[role] if mention else False))
+        await bot.call("message", number, message.id)
+        if bot.telegram:
+            await bot.telegram.announce(await bot.call("event", number))

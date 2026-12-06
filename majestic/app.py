@@ -16,7 +16,7 @@ from .desktop_actions import DesktopActions
 from .store import Store
 
 SERVICE = "Cramer Helper"
-VERSION = "2.2.6"
+VERSION = "2.2.7"
 LEGACY_SERVICE = "Majestic Family Control"
 LOG = logging.getLogger(__name__)
 def log_traceback(message, error):
@@ -118,14 +118,31 @@ class BotThread(QThread, DesktopActions):
             if not available:
                 item["warning"] = f"{guild.name}: данные сервера временно недоступны."
                 return item
-            item.update(
-                channels=[(channel.id, channel.name,
-                           not channel.permissions_for(guild.default_role).view_channel,
-                           missing_permissions(channel)) for channel in guild.text_channels],
-                voice=[(channel.id, channel.name) for channel in (*guild.voice_channels, *guild.stage_channels)],
-                roles=[(role.id, role.name) for role in guild.roles if not role.is_default()],
-                role_colors={role.id: str(role.color) for role in guild.roles if role.color.value},
-            )
+            cached = [*guild.text_channels, *guild.voice_channels, *guild.stage_channels]
+            if any(channel.name == "__hidden__" and channel.permissions_for(guild.me).view_channel for channel in cached):
+                try:
+                    # Prefer the REST representations when a visible Gateway channel is redacted.
+                    cached = await guild.fetch_channels()
+                except (discord.HTTPException, OSError):
+                    LOG.warning("Не удалось обновить названия каналов сервера %s", guild.id)
+            categories = {channel.id: channel.name for channel in (*guild.categories, *cached)
+                          if isinstance(channel, discord.CategoryChannel) and channel.name != "__hidden__"}
+            text, voice, groups = [], [], {}
+            for channel in sorted(cached, key=lambda item: (categories.get(getattr(item, "category_id", None), "").casefold(),
+                                                           item.position, item.id)):
+                if channel.name == "__hidden__" or not channel.permissions_for(guild.me).view_channel:
+                    continue
+                if isinstance(channel, discord.TextChannel):
+                    problems = missing_permissions(channel)
+                    if problems:
+                        continue
+                    text.append((channel.id, channel.name, not channel.permissions_for(guild.default_role).view_channel, problems))
+                elif isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+                    voice.append((channel.id, channel.name))
+                groups[channel.id] = categories.get(getattr(channel, "category_id", None), "")
+            item.update(channels=text, voice=voice, channel_groups=groups,
+                        roles=[(role.id, role.name) for role in guild.roles if not role.is_default()],
+                        role_colors={role.id: str(role.color) for role in guild.roles if role.color.value})
             if await bot.call("guild_enabled", guild.id):
                 try:
                     async with limit:

@@ -707,14 +707,15 @@ def register_control(bot):
             stored = await bot.call("profile", guild, member.id, ник or (stored["nickname"] if stored else ""),
                                     статический_id or (stored["static_id"] if stored else ""))
         history = await bot.call("report", guild, None, member.id)
-        completed = [row for row in history if row["state"] == "completed"]
+        completed = [row for row in history if row["state"] == "completed" and row["eligible"]]
         rate = sum(row["present"] for row in completed)
+        percentage_text = f"{rate / len(completed):.1%}" if completed else "Нет статистики"
         await reply(interaction, f"{member.mention} · {member.top_role.name}\n"
                     f"Игровой ник · {discord.utils.escape_markdown(stored['nickname']) if stored else '—'}\n"
                     f"Статический ID · {stored['static_id'] if stored else '—'}\n"
                     f"Доступных завершённых · {len(completed)}\n"
                     f"Регистраций · {sum(row['registered'] for row in history)}\n"
-                    f"Посещено · {rate}\nПропущено · {len(completed)-rate}\n"
-                    f"Посещаемость · {rate / max(1, len(completed)):.1%}\n"
+                    f"Посещено · {rate}\n"
+                    f"Посещаемость · {percentage_text}\n"
                     f"Последнее мероприятие · {f'<t:{history[0]["starts"]}:d>' if history else '—'}\n"
                     + "\n".join(f"№{r['id']} · <t:{r['starts']}:d>" for r in history[:8]))

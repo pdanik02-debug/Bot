@@ -102,7 +102,7 @@ class CramerTests(unittest.TestCase):
         event, config, _ = example()
         embed = event_embed(event, config, [])
         self.assertEqual(embed.title, "Капт")
-        for field in ("**Создал:**", "**Дата:** <t:", "**Роли:** Без ограничений", "**Участники (0/30)**"):
+        for field in ("**Создал:**", "**Дата:** <t:", "**Участники (0/30)**"):
             self.assertIn(field, embed.description)
         for field in ("Место", "Свободных мест", "Резерв"):
             self.assertNotIn(field, embed.description)

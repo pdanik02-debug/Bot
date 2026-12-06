@@ -86,7 +86,8 @@ class Store(Registration, WorkspaceData, MultiGuild):
     def settings(self, guild):
         with self.db() as db:
             row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
-            settings = DEFAULTS | (json.loads(row[0]) if row else {}) | {"theme": "Красный"}
+            data = json.loads(row[0]) if row else {}
+            settings = DEFAULTS | {"reminders_enabled": "intervals" in data} | data | {"theme": "Красный"}
             channels = dict(settings["channels"])
             for key in ("public", "control", "voice", "history", "stats", "audit"):
                 if key in channels:
@@ -177,6 +178,7 @@ class Store(Registration, WorkspaceData, MultiGuild):
             changed = db.execute("UPDATE events SET state=? WHERE id=? AND state='active'",
                                  (state, event)).rowcount == 1
             if changed and state == "completed":
+                db.execute("INSERT INTO finalized_rosters VALUES(?)", (event,))
                 db.execute("""INSERT INTO completed_lineup SELECT event,member FROM signups
                               WHERE event=? AND reserved=0""", (event,))
             if changed and state == "cancelled":
@@ -231,12 +233,15 @@ class Store(Registration, WorkspaceData, MultiGuild):
                 SELECT e.id,e.guild,e.title,e.starts,e.state,r.member,
                        COALESCE(m.name, CAST(r.member AS TEXT)) AS name,
                        COALESCE(p.status, CASE WHEN s.member IS NOT NULL THEN 'yes' END) AS status,
-                       s.member IS NOT NULL AS registered, a.confirmed_by IS NOT NULL AS present
+                       s.member IS NOT NULL AS registered, q.member IS NOT NULL AS eligible,
+                       CASE WHEN e.state='completed' THEN COALESCE(q.present,0)
+                            ELSE a.confirmed_by IS NOT NULL END AS present
                 FROM events e LEFT JOIN roster r ON r.event=e.id
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=r.member
                 LEFT JOIN replies p ON p.event=e.id AND p.member=r.member
                 LEFT JOIN signups s ON s.event=e.id AND s.member=r.member
                 LEFT JOIN attendance a ON a.event=e.id AND a.member=r.member
+                LEFT JOIN participation q ON q.event=e.id AND q.member=r.member
                 WHERE (? IS NULL OR e.guild=?) AND (? IS NULL OR e.id=?)
                   AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
                   AND (? IS NULL OR r.member=?) AND (? IS NULL OR e.starts>=?) AND (? IS NULL OR e.starts<=?)
@@ -249,7 +254,8 @@ class Store(Registration, WorkspaceData, MultiGuild):
                 continue
             intervals = self.registration(event["id"]).get("intervals")
             if intervals is None:
-                intervals = self.settings(event["guild"])["intervals"]
+                settings = self.settings(event["guild"])
+                intervals = settings["intervals"] if settings.get("reminders_enabled", False) else []
             due = [slot for slot in intervals if 0 <= now - (event["starts"] - slot * 60) <= 120]
             if due:
                 yield event, min(due)

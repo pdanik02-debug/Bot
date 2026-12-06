@@ -156,9 +156,9 @@ class Telegram:
             family = settings.get("family_roles", [])
             if family and not {role.id for role in account.roles}.intersection(family):
                 continue
-            rows = [row for row in await self.discord.call("report", guild.id, 30, member) if row["state"] == "completed"]
+            rows = [row for row in await self.discord.call("report", guild.id, 30, member) if row["state"] == "completed" and row["eligible"]]
             count = sum(row["present"] for row in rows)
-            rate = f"{count / len(rows):.1%}" if rows else "Нет статистики посещаемости"
+            rate = f"{count / len(rows):.1%}" if rows else "Нет статистики"
             sections.append(f"{guild.name} · Доступно: {len(rows)} · Посещено: {count} · {rate}")
         await message.answer(("Последние 30 дней\n" + "\n".join(sections))[:4000] if sections
                              else "Нет доступных серверов.")

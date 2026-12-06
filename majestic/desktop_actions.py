@@ -289,7 +289,7 @@ class DesktopActions:
             elif key.startswith("attendance:"):
                 _, player, present = key.split(":")
                 await bot.call("confirm", number, int(player), member.id, None if present == "?" else present == "1")
-                await bot.call("audit", guild.id, number, member.id, "Исправлена фактическая явка")
+                await bot.call("audit", guild.id, number, member.id, "Скорректирован учёт участия в сборе")
             elif await bot.call("transition", number, key):
                 await bot.call("audit", guild.id, number, member.id,
                                "Сбор завершён" if key == "completed" else "Сбор отменён")
