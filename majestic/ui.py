@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from PySide6.QtCore import QDate, QDateTime, QSettings, QSignalBlocker, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
+    QApplication, QCalendarWidget, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
     QLayout, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
     QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QStyle, QSystemTrayIcon, QTabWidget, QTextEdit,
@@ -903,7 +903,9 @@ class GarpiWindow(BaseWindow):
         content.addWidget(card)
         metrics = horizontal(content)
         eligible, present = player["eligible"], player["present"]
-        for title, value in (("Доступно сборов", eligible), ("Посетил", present)):
+        for title, value in (("Доступно сборов", eligible), ("Посетил", present),
+                             ("Подтвердил участие", sum(row["checked"] for row in self.store.report(player["guild"], member=player["member"])
+                                                         if row["eligible"] and row["state"] == "completed"))):
             self.metric_card(metrics, title, value)
         card, box = frame()
         box.addWidget(label(f"Посещаемость · {percentage(present/eligible if eligible else None)}", "title"))
@@ -1139,15 +1141,11 @@ class GarpiWindow(BaseWindow):
                             action, ids=[event], done=dialog.accept)))
         for player in self.store.event_detail(event):
             form.addRow(label(f"{player['name']} · {'Резерв' if player['reserved'] else 'Основной состав'}", "title"))
-            form.addRow(label(f"Отметка: {'да' if player['self'] else 'нет'} · Войс: {'да' if player['voice'] else 'нет'} · "
-                              f"Участие: {'да' if player['present'] else 'нет' if player['absent'] else 'не подтверждено'}", "muted"))
+            form.addRow(label(f"Отметка: {'да' if player['self'] else 'нет'} · Войс: {'да' if player['voice'] else 'нет'}"
+                              f"{' · Посетил' if player['present'] else ''}", "muted"))
             if row["state"] == "active":
                 form.addRow(self.button(f"Удалить из записи · {player['name']}",
                     lambda member=player["member"]: action(f"kick:{member}", "Удалить игрока")))
-            if not trash and row["state"] != "cancelled" and row["starts"] <= datetime.now().timestamp():
-                for value, title in (("1","Подтвердить явку"),("0","Подтвердить отсутствие"),("?","Сбросить отметку")):
-                    form.addRow(self.button(title, lambda member=player["member"], value=value, title=title:
-                                           action(f"attendance:{member}:{value}", title)))
         dialog.exec()
 
     def event_fields(self, form, data):
@@ -1162,32 +1160,14 @@ class GarpiWindow(BaseWindow):
         desc.setFixedHeight(85)
         form.addRow("Описание", desc)
         values["description"] = desc
-        for key, title, default, minimum, maximum in (
-                ("capacity", "Основных мест", 30, 1, 500),
-                ("reserve_limit", "Лимит резерва", -1, -1, 500), ("priority_slots", "Приоритетных мест", 0, 0, 500),
-                ("close_before", "Закрытие регистрации", -1, -1, 1440),
-                ("check_before", "Отметка: минут до начала", 15, 0, 1440),
-                ("check_after", "Отметка: минут после начала", 60, 0, 1440),
-                ("voice_minutes", "Минут непрерывно в голосе", 1, 1, 1440)):
+        for key, title, default, minimum in (("capacity", "Основных мест", 30, 1),
+                                               ("reserve_limit", "Лимит резерва", -1, -1)):
             widget = QSpinBox()
-            widget.setRange(minimum, maximum)
+            widget.setRange(minimum, 500)
             value = data.get(key, default)
             widget.setValue(default if value is None else value)
-            hints = {
-                "capacity": "Лимит основного состава. Минимум — одно место.",
-                "reserve_limit": "Без ограничения — любая длина очереди. 0 — резерв отключён.",
-                "priority_slots": "Часть основных мест для приоритетных ролей. 0 — без выделенных мест.",
-                "close_before": "Вручную — регистрация открыта до действия коллера. 0 минут — в момент начала.",
-                "check_before": "0 — нельзя отметиться заранее.",
-                "check_after": "0 — только в минуту начала. Отметка не подтверждает присутствие в игре.",
-                "voice_minutes": "Непрерывное присутствие для отдельной голосовой отметки."
-            }
-            widget.setToolTip(hints[key])
             if key == "reserve_limit":
                 widget.setSpecialValueText("Без ограничения")
-            elif key == "close_before":
-                widget.setSpecialValueText("Вручную")
-                widget.setSuffix(" мин. до начала (0 — в момент начала)")
             form.addRow(title, widget)
             values[key] = widget
         for key, title, value in (
@@ -1202,9 +1182,8 @@ class GarpiWindow(BaseWindow):
         guild = data.get("guild") or self.current_guild()
         inventory = self.inventory.get(guild, {})
         choices = inventory.get("roles", [])
-        for key, title in (("roles", "Допустимые роли"), ("priority_roles", "Приоритетные роли")):
-            values[key] = self.role_picker(choices, data.get(key, []))
-            form.addRow(title, values[key])
+        values["roles"] = self.role_picker(choices, data.get("roles", []))
+        form.addRow("Допустимые роли", values["roles"])
         for key, title, options in (
             ("role", "Роль уведомлений", choices),
             ("voice", "Голосовой канал", inventory.get("voice", [])),
@@ -1215,15 +1194,12 @@ class GarpiWindow(BaseWindow):
             item.setCurrentIndex(max(0, item.findData(fallback)))
             form.addRow(title, item)
             values[key] = item
-        for key, title in (("mandatory", "Обязательный сбор"), ("emergency", "Экстренный сбор"),
-                           ("voice_auto", "Автоотметка в голосе")):
+        for key, title in (("mandatory", "Обязательный сбор"), ("emergency", "Экстренный сбор")):
             item = QCheckBox(title)
-            item.setChecked(bool(data.get(key, data.get("voice_minutes") if key == "voice_auto" else False)))
+            item.setChecked(bool(data.get(key, False)))
             form.addRow(item)
             values[key] = item
-        values["voice_auto"].toggled.connect(values["voice_minutes"].setEnabled)
-        values["voice_minutes"].setEnabled(values["voice_auto"].isChecked())
-        form.addRow(label("Основной состав, резерв, голосовая отметка и подтверждённая явка учитываются отдельно.", "muted"))
+        form.addRow(label("Приоритеты рангов настраиваются в разделе «Каналы и права».", "muted"))
         return values
 
     @staticmethod
@@ -1244,12 +1220,6 @@ class GarpiWindow(BaseWindow):
                 values[key] = widget.isChecked()
         if not all(values[key] for key in ("title", "kind")) or len(values["description"]) > 1500:
             raise ValueError("Заполните название и тип. Описание — до 1500 символов.")
-        if values["priority_slots"] > values["capacity"] or values["priority_slots"] and not values["priority_roles"]:
-            raise ValueError("Проверьте количество приоритетных мест и роли.")
-        if not values.pop("voice_auto"):
-            values["voice_minutes"] = 0
-        if values["voice_minutes"] and not values["voice"]:
-            raise ValueError("Для автоотметки нужен голосовой канал.")
         values["reserve_limit"] = None if values["reserve_limit"] < 0 else values["reserve_limit"]
         raw = values["intervals"]
         if raw:
@@ -1274,8 +1244,6 @@ class GarpiWindow(BaseWindow):
             self.warn("Подключите Discord и выберите сервер в разделе «Каналы и права».")
             return
         data = dict(data or {})
-        if data.get("closes") and data.get("starts"):
-            data["close_before"] = max(0, (data["starts"]-data["closes"]) // 60)
         dialog, form = self.form_dialog("Редактирование сбора" if event else "Создание сбора", key="event-editor", size=(1000,850))
         widgets = self.event_fields(form, data)
         start = QDateTimeEdit()
@@ -1287,7 +1255,34 @@ class GarpiWindow(BaseWindow):
             value = value.replace(year=day.year, month=day.month, day=day.day)
         start.setDateTime(QDateTime(QDate(value.year, value.month, value.day), start.time()))
         start.setTime(start.time().fromString(f"{value:%H:%M}", "HH:mm"))
-        form.insertRow(0, f"Начало · {zone.key}", start)
+        form.insertRow(0, f"Дата и время · {zone.key}", start)
+        shortcuts = QWidget()
+        buttons = QHBoxLayout(shortcuts)
+        buttons.setContentsMargins(0, 0, 0, 0)
+        def choose_day(offset):
+            day = datetime.now(zone).date() + timedelta(days=offset)
+            start.setDate(QDate(day.year, day.month, day.day))
+        def choose_time(minutes):
+            when = datetime.now(zone) + timedelta(minutes=minutes, seconds=59)
+            start.setDate(QDate(when.year, when.month, when.day))
+            start.setTime(start.time().fromString(f"{when:%H:%M}", "HH:mm"))
+        def choose_calendar():
+            popup = QDialog(dialog)
+            popup.setWindowTitle("Дата проведения")
+            layout = QVBoxLayout(popup)
+            calendar = QCalendarWidget()
+            calendar.setSelectedDate(start.date())
+            layout.addWidget(calendar)
+            calendar.activated.connect(popup.accept)
+            layout.addWidget(self.button("Выбрать дату", popup.accept, True))
+            if popup.exec():
+                start.setDate(calendar.selectedDate())
+        for title, callback in (("Сегодня", lambda: choose_day(0)), ("Завтра", lambda: choose_day(1)),
+                                ("Другая дата", choose_calendar),
+                                ("+15 мин", lambda: choose_time(15)), ("+30 мин", lambda: choose_time(30)),
+                                ("+1 час", lambda: choose_time(60))):
+            buttons.addWidget(self.button(title, callback))
+        form.insertRow(1, shortcuts)
         if not self.accept(dialog, form, ok="Предпросмотр"):
             return
         try:
@@ -1301,8 +1296,7 @@ class GarpiWindow(BaseWindow):
             self.warn(exc)
             return
         text = (f"{fields['title']}\n{fields['description']}\n"
-                f"{start.text()} · {fields['place']}\nМест: {fields['capacity']} · "
-                f"Приоритетных: {fields['priority_slots']}\n"
+                f"{start.text()} · {fields['place']}\nМест: {fields['capacity']}\n"
                 "При уменьшении лимита лишние игроки будут переведены в резерв.")
         if self.confirm_dialog("Предпросмотр", text):
             def publish():
@@ -1418,6 +1412,11 @@ class GarpiWindow(BaseWindow):
         role_box.addLayout(self.role_forms)
         role_box.addStretch()
         self.role_pickers = {}
+        rank_card, rank_box = frame()
+        body.addWidget(rank_card)
+        rank_box.addWidget(label("Приоритеты рангов", "title"))
+        rank_box.addWidget(label("Подтвердившие готовность распределяются по рангу. Чем выше роль в списке, тем выше её приоритет.", "muted"))
+        rank_box.addWidget(self.button("Настроить приоритеты рангов", self.rank_priorities))
         row = horizontal(body)
         row.addWidget(self.button("Проверить права", self.check_permissions), 1)
         row.addWidget(self.button("Сохранить", self.save_channels, True), 1)
@@ -1430,6 +1429,85 @@ class GarpiWindow(BaseWindow):
             recovery.addWidget(item)
             item.hide()
         recovery.addStretch()
+
+    def rank_priorities(self):
+        guild = self.current_guild()
+        if not guild:
+            self.warn("Выберите сервер Discord.")
+            return
+        inventory = self.inventory.get(guild, {})
+        roles = dict(inventory.get("roles", []))
+        colors = inventory.get("role_colors", {})
+        current = self.store.settings(guild)
+        ordered = list(current.get("rank_priorities", []))
+        dialog, form = self.form_dialog("Приоритеты рангов", key="rank-priorities", size=(650, 570))
+        form.addRow("Сервер", label(self.server.currentText()))
+        enabled = QCheckBox("Использовать приоритеты рангов")
+        enabled.setChecked(current.get("rank_priorities_enabled", False))
+        form.addRow(enabled)
+        listing = QListWidget()
+        listing.setMinimumHeight(220)
+        form.addRow("Порядок ролей", listing)
+        picker = self.combo([(name, role) for role, name in roles.items()])
+        picker.setEditable(True)
+        picker.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        picker.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+        form.addRow("Поиск роли", picker)
+
+        def redraw(selected=0):
+            listing.clear()
+            for index, role in enumerate(ordered, 1):
+                name = roles.get(role) or f"Недоступная роль · ID {role}"
+                item = QListWidgetItem(f"{index}. ● {name}")
+                item.setForeground(QColor(colors.get(role, "#d9d9e0") if role in roles else "#ff5365"))
+                listing.addItem(item)
+            if ordered:
+                listing.setCurrentRow(min(selected, len(ordered)-1))
+
+        def move(step):
+            old = listing.currentRow()
+            new = old + step
+            if old >= 0 and 0 <= new < len(ordered):
+                ordered[old], ordered[new] = ordered[new], ordered[old]
+                redraw(new)
+
+        def remove():
+            row = listing.currentRow()
+            if row >= 0:
+                ordered.pop(row)
+                redraw(row)
+
+        def add():
+            role = picker.currentData()
+            if role in roles and role not in ordered:
+                ordered.append(role)
+                redraw(len(ordered)-1)
+
+        for text, callback in (("Добавить роль", add), ("Выше", lambda: move(-1)),
+                               ("Ниже", lambda: move(1)), ("Удалить из списка", remove)):
+            form.addRow(self.button(text, callback))
+
+        def reload_roles():
+            def loaded(items):
+                self.receive_inventory(items)
+                item = self.inventory.get(guild, {})
+                roles.clear()
+                roles.update(item.get("roles", []))
+                colors.clear()
+                colors.update(item.get("role_colors", {}))
+                picker.clear()
+                for role, name in roles.items():
+                    picker.addItem(name, role)
+                redraw(listing.currentRow())
+            self.network(lambda worker: worker.inventory(), loaded, self.warn,
+                         operation="Обновление ролей приоритета")
+        form.addRow(self.button("Обновить роли", reload_roles))
+        form.addRow(label("Остальные роли имеют обычный приоритет.", "muted"))
+        redraw()
+        if self.accept(dialog, form, ok="Сохранить"):
+            self.network(lambda worker: worker.save_rank_priorities(guild, enabled.isChecked(), ordered),
+                         lambda _: self.channel_feedback("Приоритеты рангов сохранены."), self.warn,
+                         operation="Сохранение приоритетов рангов")
 
     def copy_channel_details(self):
         technical = self.read_log()
@@ -1489,7 +1567,7 @@ class GarpiWindow(BaseWindow):
             key = row["id"]
             cached = self.inventory.get(key)
             if cached and not row.get("available", True):
-                row = row | {name: cached[name] for name in ("channels", "voice", "roles")}
+                row = row | {name: cached[name] for name in ("channels", "voice", "roles", "channel_groups", "role_colors") if name in cached}
             inventory[key] = row
         self.inventory = inventory
         saved = self.store.guild_info()
@@ -2319,8 +2397,8 @@ class GarpiWindow(BaseWindow):
         test = QCheckBox("Тестовый режим")
         test.setChecked(current["test"])
         form.addRow("Часовой пояс IANA", zone)
-        reminders = QCheckBox("Включить автоматические напоминания")
-        reminders.setChecked(current.get("reminders_enabled", False))
+        reminders = QCheckBox("Личные уведомления Discord")
+        reminders.setChecked(current.get("private_reminders_enabled", False))
         form.addRow(reminders)
         form.addRow("Напоминания, минут", intervals)
         form.addRow(test)
@@ -2333,7 +2411,7 @@ class GarpiWindow(BaseWindow):
             except (ValueError, KeyError):
                 self.warn("Укажите часовой пояс IANA и до 20 интервалов от 0 до 10080 минут.")
                 return
-            self.store.update_settings(guild, zone=zone.text().strip(), intervals=numbers, reminders_enabled=reminders.isChecked(), test=test.isChecked())
+            self.store.update_settings(guild, zone=zone.text().strip(), intervals=numbers, private_reminders_enabled=reminders.isChecked(), test=test.isChecked())
             self.settings_status.setText("Часовой пояс и напоминания сохранены.")
             self.change_period()
 

@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from majestic.bot import FamilyBot
-from majestic.control import tag_lineup
 from majestic.store import SCHEMA, Store
 from majestic.telegram import Telegram
 
@@ -51,8 +50,8 @@ class GarpiTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.signup(self.event, 70, "Нет роли", [30])
         self.assertFalse(self.store.signup(self.event, 71, "Игрок", [10]))
-        self.assertTrue(self.store.signup(self.event, 72, "Резерв", [10]))
-        self.assertFalse(self.store.signup(self.event, 73, "Приоритет", [20]))
+        self.assertFalse(self.store.signup(self.event, 72, "Резерв", [10]))
+        self.assertTrue(self.store.signup(self.event, 73, "Приоритет", [20]))
         with self.assertRaises(ValueError):
             self.store.set_registration(self.event, 33, capacity=1)
         self.store.set_registration(self.event, 33, capacity=1, confirm=True)
@@ -76,9 +75,9 @@ class GarpiTests(unittest.TestCase):
         self.store.signup(self.event, 55, "Игрок", [])
         with self.assertRaises(ValueError):
             self.store.checkin(self.event, 55, now=self.start - 3600)
-        self.assertTrue(self.store.checkin(self.event, 55, now=self.start))
-        self.assertTrue(self.store.checkin(self.event, 55, "voice", now=self.start))
-        self.assertFalse(self.store.checkin(self.event, 55, now=self.start))
+        self.assertTrue(self.store.checkin(self.event, 55, now=self.start-1))
+        self.assertFalse(self.store.checkin(self.event, 55, "voice", now=self.start))
+        self.assertFalse(self.store.checkin(self.event, 55, now=self.start-1))
         self.assertFalse(self.store.report(member=55)[0]["present"])
         self.assertEqual(self.store.auto_close(self.start), [self.event])
         with patch("majestic.store.time.time", return_value=self.start + 1):
@@ -110,7 +109,7 @@ class GarpiTests(unittest.TestCase):
         Store(old)
         self.assertEqual(len(list(old.parent.glob("old.sqlite3.pre-garpi-*.sqlite3"))), 1)
 
-    def test_roles_rechecked_and_tag_in_test_mode(self):
+    def test_management_roles_rechecked(self):
         async def scenario():
             bot = FamilyBot(self.store)
             self.store.update_settings(11, access={"caller": [8], "lead": [9]})
@@ -123,9 +122,6 @@ class GarpiTests(unittest.TestCase):
                 await bot.checked_event(interaction, self.event, manage=True)
             user.roles = [SimpleNamespace(id=9)]
             await bot.checked_event(interaction, self.event, manage=True)
-            with patch.object(bot, "channel", new_callable=AsyncMock) as channel:
-                await tag_lineup(bot, self.store.event(self.event))
-                channel.assert_not_awaited()
             await bot.close()
         asyncio.run(scenario())
 

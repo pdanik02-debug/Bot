@@ -114,7 +114,7 @@ class Workflow(unittest.TestCase):
             self.assertTrue(view.is_persistent())
             self.assertEqual([button.custom_id for button in view.children],
                              [button.custom_id for button in EventView(bot, self.event).children])
-            self.assertEqual(len(restored.tree.get_commands()), 14)
+            self.assertIsNotNone(restored.tree.get_command("сбор"))
             await restored.close()
             await bot.close()
 

@@ -31,11 +31,11 @@ class ParticipationTests(unittest.TestCase):
         self.assertEqual(self.store.analytics(1)[0]["present"],2)
         with patch("majestic.store.time.time",return_value=now+3600):
             self.store.confirm(event,12,10,False)
-        self.assertEqual(self.store.analytics(1)[0]["present"],1)
+        self.assertEqual(self.store.analytics(1)[0]["present"],2)
         self.store.trash_operation(1,[event],10,"trash")
         self.assertEqual(self.store.report(1),[])
         self.store.trash_operation(1,[event],10,"restore")
-        self.assertEqual(self.store.analytics(1)[0]["present"],1)
+        self.assertEqual(self.store.analytics(1)[0]["present"],2)
 
     def test_old_data_without_final_snapshot_is_not_counted(self):
         event = self.store.create(guild=1,channel=2,organizer=10,role=0,title="Старый",

@@ -6,7 +6,7 @@ import discord
 
 from .bot import QUIET, missing_permissions, publish
 from .channels import ChannelProblem, configured_text_channel
-from .control import tag_lineup, update_panel
+from .control import update_panel
 from .render import preview_embed, status_text
 
 
@@ -202,6 +202,12 @@ class DesktopActions:
                     warnings.append(f"{prefix}: канал виден обычным игрокам.")
         return warnings
 
+    async def save_rank_priorities(self, guild_id, enabled, roles):
+        guild = self.resolve_guild(guild_id)
+        member, _ = await self.operator(guild, administrator=True)
+        changed = await self.bot.call("save_rank_priorities", guild.id, enabled, roles, member.id)
+        self.bot.dirty.update(changed)
+
     async def publish_control(self, guild_id):
         guild = self.resolve_guild(guild_id)
         await self.operator(guild, administrator=True)
@@ -236,13 +242,9 @@ class DesktopActions:
                                                (discord.VoiceChannel, discord.StageChannel)):
             raise ValueError("Выбранный голосовой канал недоступен.")
         data = {key: fields[key] for key in ("title", "description", "starts", "place", "kind", "mandatory")}
-        config = {key: fields[key] for key in ("capacity", "roles", "priority_slots", "priority_roles",
-                  "voice", "check_before", "check_after", "voice_minutes")}
+        config = {key: fields[key] for key in ("capacity", "roles", "voice")}
         config["extras"] = {key: fields[key] for key in ("reserve_limit", "intervals", "embed_color", "image")}
-        config["closes"] = None if fields["close_before"] < 0 else fields["starts"] - 60*fields["close_before"]
         if not number:
-            if config["closes"] is not None and config["closes"] <= time.time():
-                raise ValueError("Закрытие записи должно быть в будущем.")
             if not guild.chunked:
                 await guild.chunk()
             restrictions = [set(value) for value in (fields["roles"], settings.get("family_roles", [])) if value]
@@ -282,8 +284,7 @@ class DesktopActions:
                 await bot.call("hide_event", number, member.id)
                 return
             if key in ("tag", "quiet", "open"):
-                if await bot.call("registration_state", number, member.id, key) and key == "tag":
-                    await tag_lineup(bot, event)
+                await bot.call("registration_state", number, member.id, key)
             elif key.startswith("kick:"):
                 await bot.call("leave", number, int(key.split(":")[1]), member.id)
             elif key.startswith("attendance:"):

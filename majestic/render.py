@@ -33,8 +33,8 @@ def defaults(kind):
     elif kind in ("notice", "reminder"):
         style.update(heading="{title}", fields=[])
     elif kind in ("completed", "cancelled"):
-        style.update(fields=[key for key in PUBLIC_ORDER if key != "reserve"],
-                     status="🛑 ЗАВЕРШЁН 🛑" if kind == "completed" else "❌ ОТМЕНЁН")
+        style.update(fields=list(PUBLIC_ORDER),
+                     status="🛑 СБОР ЗАВЕРШЁН 🛑" if kind == "completed" else "❌ ОТМЕНЁН")
     elif kind == "closed":
         style.update(status="🔒 Регистрация закрыта")
     return style
@@ -117,7 +117,7 @@ def button_specs(kind, style):
 
 
 def status_text(style, kind):
-    return style.get("status") or defaults(kind)["status"] or None
+    return defaults(kind)["status"] if kind == "completed" else style.get("status") or defaults(kind)["status"] or None
 
 
 def event_embed(event, config, players, style=None):
@@ -133,7 +133,7 @@ def event_embed(event, config, players, style=None):
         style["fields"] = [item for item in style["fields"] if item != "reserve"]
     out = base_embed(style, event["title"], event["description"], number=event["id"])
     main = [row["member"] for row in players if not row["reserved"]]
-    badges = attendance_badges(event, players, style) if kind == "completed" else {}
+    badges = attendance_badges(event, players, style)
     reserve = [row["member"] for row in players if row["reserved"]]
     lines = []
     values = {
@@ -147,6 +147,8 @@ def event_embed(event, config, players, style=None):
     }
     for key in style["fields"]:
         label = style["labels"].get(key) or FIELD_NAMES.get(key, "")
+        if kind == "completed" and key == "players":
+            label = "Итоговый состав"
         if key in ("players", "reserve"):
             ids = main if key == "players" else reserve
             if key == "reserve" and not ids:
@@ -157,7 +159,7 @@ def event_embed(event, config, players, style=None):
             lines.extend(f"{line} {badges.get(member, '')[:16]}".rstrip()
                          for line, member in zip(list_lines(ids[:27], style["format"]), ids[:27]))
             if len(ids) > 27:
-                lines.append("Продолжение списка ниже.")
+                lines.append("Полный список прикреплён к карточке.")
         elif values.get(key):
             lines.append(f"**{label}:** {values[key]}")
     out.description = "\n".join(part for part in (out.description, "\n".join(lines).strip()) if part)[:4096] or None

@@ -1,6 +1,7 @@
 import csv
 import hashlib
 import json
+import re
 import secrets
 import sqlite3
 import time
@@ -61,6 +62,36 @@ def parse_date(value, zone):
     if first.utcoffset() != second.utcoffset():
         raise ValueError("Это время неоднозначно или отсутствует в выбранном часовом поясе.")
     return int(first.timestamp())
+
+
+def parse_event_time(value, zone, now=None):
+    tz = ZoneInfo(zone)
+    now = datetime.now(timezone.utc) if now is None else now
+    local = now.astimezone(tz)
+    value = " ".join(value.casefold().split())
+    relative = re.fullmatch(r"через (?:(\d{1,5})(?: (мин(?:ут[аы]?)?|час(?:а|ов)?))?|(час))", value)
+    if relative:
+        number, unit, hour = relative.groups()
+        minutes = (int(number) if number else 1) * (60 if hour or (unit or "").startswith("час") else 1)
+        stamp = int(now.timestamp()) + minutes * 60
+    else:
+        match = re.fullmatch(r"(?:(сегодня|завтра|\d{1,2}\.\d{1,2}(?:\.\d{4})?) )?(\d{1,2}:\d{2})", value)
+        if not match:
+            raise ValueError("Введите, например, «Сегодня 20:30», «Через 15» или «08.12.2026 20:30».")
+        day, clock = match.groups()
+        if day in (None, "сегодня", "завтра"):
+            target = local.date() + timedelta(days=day == "завтра")
+            day = target.strftime("%d.%m.%Y")
+        elif day.count(".") == 1:
+            day += f".{local.year}"
+        try:
+            datetime.strptime(f"{day} {clock}", "%d.%m.%Y %H:%M")
+        except ValueError:
+            raise ValueError("Проверьте дату и время сбора.") from None
+        stamp = parse_date(f"{day} {clock}", zone)
+    if stamp <= now.timestamp():
+        raise ValueError("Это время уже прошло. Уточните дату или укажите время в будущем.")
+    return stamp
 
 
 class Store(Registration, WorkspaceData, MultiGuild):
@@ -178,11 +209,13 @@ class Store(Registration, WorkspaceData, MultiGuild):
             changed = db.execute("UPDATE events SET state=? WHERE id=? AND state='active'",
                                  (state, event)).rowcount == 1
             if changed and state == "completed":
-                db.execute("INSERT INTO finalized_rosters VALUES(?)", (event,))
+                db.execute("INSERT OR IGNORE INTO finalized_rosters VALUES(?)", (event,))
                 db.execute("""INSERT INTO completed_lineup SELECT event,member FROM signups
                               WHERE event=? AND reserved=0""", (event,))
-            if changed and state == "cancelled":
-                self._notify(db, event, "cancelled")
+            if changed:
+                guild = db.execute("SELECT guild FROM events WHERE id=?", (event,)).fetchone()[0]
+                self._log(db, guild, event, None, "Сбор завершён" if state == "completed" else "Сбор отменён")
+                db.execute("UPDATE notification_queue SET discord_sent=1,telegram_sent=1 WHERE event=?", (event,))
             return changed
 
     def message(self, event, message):
@@ -234,6 +267,7 @@ class Store(Registration, WorkspaceData, MultiGuild):
                        COALESCE(m.name, CAST(r.member AS TEXT)) AS name,
                        COALESCE(p.status, CASE WHEN s.member IS NOT NULL THEN 'yes' END) AS status,
                        s.member IS NOT NULL AS registered, q.member IS NOT NULL AS eligible,
+                       EXISTS(SELECT 1 FROM checkins c WHERE c.event=e.id AND c.member=r.member AND c.method='self') AS checked,
                        CASE WHEN e.state='completed' THEN COALESCE(q.present,0)
                             ELSE a.confirmed_by IS NOT NULL END AS present
                 FROM events e LEFT JOIN roster r ON r.event=e.id
@@ -248,14 +282,16 @@ class Store(Registration, WorkspaceData, MultiGuild):
                 ORDER BY e.starts DESC, e.id, r.member
             """, (guild, guild, event, event, member, member, since, since, until, until)).fetchall()
 
-    def pending(self, now):
+    def pending(self, now, *, private=False):
         for event in self.events(active=True):
             if not self.guild_enabled(event["guild"]) or not event["message"] or now > event["starts"] + 120:
                 continue
+            settings = self.settings(event["guild"])
+            if private and not settings.get("private_reminders_enabled", False):
+                continue
             intervals = self.registration(event["id"]).get("intervals")
             if intervals is None:
-                settings = self.settings(event["guild"])
-                intervals = settings["intervals"] if settings.get("reminders_enabled", False) else []
+                intervals = settings["intervals"] if private or settings.get("reminders_enabled", False) else []
             due = [slot for slot in intervals if 0 <= now - (event["starts"] - slot * 60) <= 120]
             if due:
                 yield event, min(due)

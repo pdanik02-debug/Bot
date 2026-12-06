@@ -51,7 +51,7 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 8:
+            if version == 9:
                 return
             path = Path(self.path)
             if db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
@@ -90,14 +90,29 @@ class WorkspaceData:
             if "family" not in columns:
                 db.execute("ALTER TABLE directory_members ADD COLUMN family INTEGER NOT NULL DEFAULT 1")
             db.execute("""CREATE TABLE IF NOT EXISTS finalized_rosters(event INTEGER PRIMARY KEY REFERENCES events)""")
+            db.execute("""INSERT OR IGNORE INTO completed_lineup
+                SELECT s.event,s.member FROM signups s JOIN events e ON e.id=s.event
+                WHERE e.state='completed' AND s.reserved=0
+                AND e.id NOT IN (SELECT event FROM finalized_rosters UNION SELECT event FROM completed_lineup)""")
             db.execute("INSERT OR IGNORE INTO finalized_rosters SELECT DISTINCT event FROM completed_lineup")
-            db.execute("""CREATE VIEW IF NOT EXISTS participation AS
-                SELECT r.event, r.member,
-                       (f.member IS NOT NULL AND a.member IS NULL) AS present
+            db.execute("DROP VIEW IF EXISTS participation")
+            db.execute("""CREATE VIEW participation AS
+                SELECT r.event, r.member, f.member IS NOT NULL AS present
                 FROM roster r JOIN finalized_rosters n ON n.event=r.event
-                LEFT JOIN completed_lineup f ON f.event=r.event AND f.member=r.member
-                LEFT JOIN attendance_absences a ON a.event=r.event AND a.member=r.member""")
-            db.execute("PRAGMA user_version=8")
+                LEFT JOIN completed_lineup f ON f.event=r.event AND f.member=r.member""")
+            if version < 9:
+                signup_columns = {column[1] for column in db.execute("PRAGMA table_info(signups)")}
+                if "role_ids" not in signup_columns:
+                    db.execute("ALTER TABLE signups ADD COLUMN role_ids TEXT NOT NULL DEFAULT '[]'")
+                if "registered_at" not in signup_columns:
+                    db.execute("ALTER TABLE signups ADD COLUMN registered_at INTEGER")
+                db.execute("""UPDATE registration_config SET closes=NULL WHERE closed=0
+                              AND event IN (SELECT id FROM events WHERE state='active')""")
+                db.execute("""UPDATE signups SET registered_at=(SELECT MAX(stamp) FROM action_log
+                              WHERE action_log.event=signups.event AND actor=signups.member
+                              AND action IN ('Запись на сбор','Запись в резерв')) WHERE registered_at IS NULL""")
+                db.execute("INSERT OR IGNORE INTO roster SELECT event,member FROM completed_lineup")
+            db.execute("PRAGMA user_version=9")
 
     def restore(self, source):
         import sqlite3

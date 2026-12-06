@@ -19,7 +19,7 @@ class DesktopUpdateTests(unittest.TestCase):
         self.path = Path(directory.name)
         self.store = Store(self.path / "events.sqlite3")
 
-    def test_finished_card_edits_same_message_and_keeps_three_attendance_states(self):
+    def test_finished_card_edits_same_message_and_preserves_confirmation(self):
         now = int(time.time())
         event = self.store.create(guild=1, channel=2, role=0, organizer=3, title="Капт",
                                   description="", starts=now+3600, place="", kind="Капт",
@@ -34,6 +34,9 @@ class DesktopUpdateTests(unittest.TestCase):
             self.store.leave(event, 4)
         with self.assertRaisesRegex(ValueError, "Регистрация закрыта"):
             self.store.signup(event, 6, "Игрок", [])
+        with self.assertRaisesRegex(ValueError, "Регистрация закрыта"):
+            self.store.checkin(event, 3)
+        self.store.registration_state(event, 3, "open")
         self.assertTrue(self.store.checkin(event, 3))
         self.store.confirm(event, 3, 3, True)
         self.store.confirm(event, 4, 3, False)
@@ -55,9 +58,10 @@ class DesktopUpdateTests(unittest.TestCase):
             channel.send.assert_not_called()
             payload = edited.call_args.kwargs
             self.assertIsNone(payload["view"])
-            self.assertEqual(payload["content"], "🛑 ЗАВЕРШЁН 🛑")
-            for line in ("<@3> 👑 ✅","<@4> ❌","<@5> ✅"):
+            self.assertEqual(payload["content"], "🛑 СБОР ЗАВЕРШЁН 🛑")
+            for line in ("<@3> 👑 ✅", "<@4>", "<@5>"):
                 self.assertIn(line, payload["embed"].description)
+            self.assertNotIn("❌", payload["embed"].description)
             await bot.close()
         asyncio.run(run())
 

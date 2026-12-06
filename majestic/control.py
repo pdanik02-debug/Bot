@@ -8,7 +8,7 @@ import discord
 from discord import app_commands
 
 from .bot import QUIET, feedback, missing_permissions, publish
-from .store import parse_date
+from .store import parse_event_time
 
 LOG = logging.getLogger(__name__)
 RED = 0xD93446
@@ -80,7 +80,7 @@ class ControlView(SafeView):
         if action not in ("active", "edit"):
             await guard(self.bot, interaction)
         if action in ("new", "emergency"):
-            await interaction.response.send_modal(EventForm(self.bot, emergency=action == "emergency"))
+            await interaction.response.send_modal(CreateEventForm(self.bot, emergency=action == "emergency"))
         elif action in ("active", "edit"):
             await choose_event(self.bot, interaction)
         elif action == "history":
@@ -129,7 +129,7 @@ class EventForm(SafeModal, title="Сведения о сборе"):
     name = discord.ui.TextInput(label="Название", max_length=150)
     description = discord.ui.TextInput(label="Описание", required=False, style=discord.TextStyle.paragraph,
                                        max_length=1500)
-    starts = discord.ui.TextInput(label="Дата и время · ДД.ММ.ГГГГ ЧЧ:ММ", max_length=16)
+    starts = discord.ui.TextInput(label="Дата и время · ДД.ММ.ГГГГ ЧЧ:ММ", max_length=40)
     place = discord.ui.TextInput(label="Место встречи", max_length=250)
     kind = discord.ui.TextInput(label="Тип", max_length=80)
 
@@ -142,128 +142,59 @@ class EventForm(SafeModal, title="Сведения о сборе"):
             item.default = self.defaults.get(name) or None
 
     async def on_submit(self, interaction):
-        if self.event is None:
-            await guard(self.bot, interaction)
-        else:
-            await self.bot.checked_event(interaction, self.event, manage=True)
         settings = await self.bot.call("settings", interaction.guild_id)
-        try:
-            starts = parse_date(self.starts.value, settings["zone"])
-        except ValueError as exc:
-            raise ValueError("Введите дату и время в указанном формате.") from exc
+        starts = parse_event_time(self.starts.value, settings["zone"])
         data = dict(title=self.name.value, description=self.description.value, starts=starts,
                     place=self.place.value, kind=self.kind.value)
-        self.bot.store.validate(**data)
-        if self.event is not None:
-            async with self.bot.event_lock(self.event):
-                current = await self.bot.checked_event(interaction, self.event, manage=True)
-                if not await self.bot.can_manage(interaction, current["organizer"]):
-                    raise ValueError("Право на редактирование сбора отозвано.")
-                if await self.bot.call("edit", self.event, **data):
-                    await audit(self.bot, interaction, self.event, "Изменён сбор")
-                    self.bot.dirty.add(self.event)
-            await reply(interaction, "Сведения сохранены.")
-        else:
-            await reply(interaction, "Выберите роли и голосовой канал, затем откройте параметры.",
-                        FormOptions(self.bot, interaction.user.id, data, self.emergency, self.defaults))
+        async with self.bot.event_lock(self.event):
+            current = await self.bot.checked_event(interaction, self.event, manage=True)
+            if not await self.bot.can_manage(interaction, current["organizer"]):
+                raise ValueError("Право на редактирование сбора отозвано.")
+            if await self.bot.call("edit", self.event, **data):
+                await audit(self.bot, interaction, self.event, "Изменён сбор")
+                self.bot.dirty.add(self.event)
+        await reply(interaction, "Сведения сохранены.")
 
 
-class FormOptions(SafeView):
-    def __init__(self, bot, owner, data, emergency, defaults):
-        super().__init__(timeout=300)
-        self.bot, self.owner, self.data, self.emergency = bot, owner, data, emergency
-        self.defaults = defaults
-        self.submitted = False
-        self.options = {key: defaults.get(key, fallback) for key, fallback in
-                        (("roles", []), ("priority_roles", []), ("role", 0), ("voice", 0))}
-        for key, label, maximum in (("roles", "Допустимые роли", 10),
-                                     ("priority_roles", "Приоритетные роли", 10),
-                                     ("role", "Роль уведомления", 1), ("voice", "Голосовой канал", 1)):
-            self.add_picker(key, label, maximum)
-        add_button(self, "Параметры регистрации", self.details, discord.ButtonStyle.primary)
+class CreateEventForm(SafeModal, title="Создание сбора"):
+    name = discord.ui.TextInput(label="Название сбора", max_length=150)
+    starts = discord.ui.TextInput(label="Когда состоится сбор?", placeholder="Сегодня 20:30 или Через 15", max_length=40)
+    capacity = discord.ui.TextInput(label="Количество мест", default="30", max_length=3)
+    description = discord.ui.TextInput(label="Описание (необязательно)", required=False,
+                                       style=discord.TextStyle.paragraph, max_length=1500)
 
-    async def interaction_check(self, interaction):
-        if interaction.user.id == self.owner:
-            return True
-        await feedback(interaction, "Эта форма принадлежит другому участнику.")
-        return False
-
-    def add_picker(self, key, label, maximum):
-        picker_type = discord.ui.ChannelSelect if key == "voice" else discord.ui.RoleSelect
-        extra = {"channel_types": [discord.ChannelType.voice, discord.ChannelType.stage_voice]} if key == "voice" else {}
-        picker = picker_type(placeholder=label, min_values=0, max_values=maximum, **extra)
-
-        async def selected(interaction):
-            await guard(self.bot, interaction)
-            values = [item.id for item in picker.values]
-            self.options[key] = values if key.endswith("roles") else next(iter(values), 0)
-            await interaction.response.defer()
-        picker.callback = selected
-        self.add_item(picker)
-
-    async def details(self, interaction):
-        await guard(self.bot, interaction)
-        await interaction.response.send_modal(RegistrationForm(self))
-
-
-class RegistrationForm(SafeModal, title="Параметры регистрации"):
-    capacity = discord.ui.TextInput(label="Основные места / приоритетные", default="30/0", max_length=9)
-    closes = discord.ui.TextInput(label="Минут до закрытия, пусто — вручную", required=False, default="", max_length=5)
-    mandatory = discord.ui.TextInput(label="Участие обязательно? (да/нет)", default="нет", max_length=3)
-    window = discord.ui.TextInput(label="Отметка · минут до / после начала", default="15/60", max_length=10)
-    voice = discord.ui.TextInput(label="Минут в голосе для автоотметки · 0 выкл.", default="0", max_length=4)
-
-    def __init__(self, options):
+    def __init__(self, bot, *, emergency=False, defaults=None):
         super().__init__()
-        self.options = options
-        defaults = options.defaults
-        self.capacity.default = f"{defaults.get('capacity', 30)}/{defaults.get('priority_slots', 0)}"
-        self.mandatory.default = "да" if defaults.get("mandatory") else "нет"
-        self.window.default = f"{defaults.get('check_before', 15)}/{defaults.get('check_after', 60)}"
-        self.voice.default = str(defaults.get("voice_minutes", 0))
-        self.closes.default = str(defaults["close_before"]) if defaults.get("close_before", -1) >= 0 else ""
+        self.bot, self.emergency = bot, emergency
+        self.defaults = defaults or {}
+        self.name.default = self.defaults.get("title")
+        self.description.default = self.defaults.get("description")
+        self.capacity.default = str(self.defaults.get("capacity", 30))
 
     async def on_submit(self, interaction):
-        bot = self.options.bot
-        await guard(bot, interaction)
-        try:
-            capacity, priority = map(int, self.capacity.value.split("/"))
-            before, after = map(int, self.window.value.split("/"))
-            close = int(self.closes.value) if self.closes.value else None
-            voice_minutes = int(self.voice.value)
-        except ValueError as exc:
-            raise ValueError("Укажите числовые параметры и разделите пары знаком /.") from exc
-        mandatory = self.mandatory.value.casefold()
-        if (not 1 <= capacity <= 500 or not 0 <= priority <= capacity or mandatory not in ("да", "нет")
-                or not all(0 <= item <= 1440 for item in (before, after, close or 0, voice_minutes))):
-            raise ValueError("Проверьте число мест, интервалы и обязательность.")
-        config = dict(self.options.options)
-        if priority and not config["priority_roles"]:
-            raise ValueError("Для приоритетных мест выберите приоритетные роли.")
-        if voice_minutes and not config["voice"]:
-            raise ValueError("Для автоматической отметки выберите голосовой канал.")
-        start = self.options.data["starts"]
-        closes = start - close * 60 if close is not None else None
-        if closes is not None and closes <= time.time():
-            raise ValueError("Выбранное время закрытия уже прошло.")
-        config["extras"] = {key: self.options.defaults[key]
-                            for key in ("reserve_limit", "intervals", "embed_color", "image")
-                            if key in self.options.defaults}
-        config.update(capacity=capacity, priority_slots=priority, check_before=before,
-                      check_after=after, voice_minutes=voice_minutes, closes=closes)
-        data = dict(self.options.data, mandatory=mandatory == "да", emergency=self.options.emergency)
+        await guard(self.bot, interaction)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await submit_event(self.bot, interaction, self.name.value, self.starts.value, self.capacity.value,
+                           self.description.value, self.defaults, self.emergency)
 
-        async def commit(confirmed):
-            if self.options.submitted:
-                raise ValueError("Сбор из этой формы уже отправлен.")
-            self.options.submitted = True
-            await create_event(bot, confirmed, data, config)
 
-        preview = (f"**CRAMER | {data['title']}**\n{data['description'][:600]}\n"
-                   f"Начало · <t:{start}:F>\nМесто · {data['place']}\n"
-                   f"Мест · {capacity}, приоритетных · {priority}\n"
-                   f"Закрытие записи · {f'<t:{closes}:f>' if closes is not None else 'Вручную'}")
-        await reply(interaction, preview, ConfirmView(interaction.user.id, commit))
+async def submit_event(bot, interaction, title, when, capacity, description, defaults=None, emergency=False):
+    defaults = defaults or {}
+    settings = await bot.call("settings", interaction.guild_id)
+    try:
+        capacity = int(capacity)
+    except ValueError:
+        raise ValueError("Введите количество мест от 1 до 500.") from None
+    if not 1 <= capacity <= 500:
+        raise ValueError("Введите количество мест от 1 до 500.")
+    starts = parse_event_time(when, settings["zone"])
+    data = dict(title=title, starts=starts, description=description, emergency=emergency,
+                kind=defaults.get("kind") or "Сбор", place=defaults.get("place", ""), mandatory=False)
+    config = dict(capacity=capacity, roles=defaults.get("roles", settings.get("family_roles", [])),
+                  role=defaults.get("role", settings.get("organizer_role", 0)),
+                  voice=defaults.get("voice", settings["channels"].get("voice", 0)))
+    config["extras"] = {key: defaults[key] for key in ("reserve_limit", "embed_color", "image") if key in defaults}
+    await create_event(bot, interaction, data, config)
 
 
 class ConfirmView(SafeView):
@@ -323,9 +254,10 @@ async def audit(bot, interaction, number, label, *, history=False):
     guild = interaction.guild_id
     await bot.call("audit", guild, number, interaction.user.id, label)
     settings = await bot.call("settings", guild)
+    event = await bot.call("event", number)
     keys = ("audit", "history") if history else ("audit",)
     for key in keys:
-        if not (channel_id := settings["channels"].get(key)):
+        if not (channel_id := settings["channels"].get(key)) or (event and channel_id == event["channel"]):
             continue
         try:
             channel = await bot.channel(channel_id)
@@ -389,8 +321,6 @@ class EventControl(SafeView):
                         raise ValueError("Действие доступно коллеру сбора или руководству.")
                     if key in ("tag", "quiet", "open"):
                         changed = await bot.call("registration_state", number, confirmed.user.id, key)
-                        if key == "tag" and changed:
-                            await tag_lineup(bot, row)
                     elif key == "remind":
                         now = int(time.time())
                         changed = await bot.call("claim", number, row["revision"], f"dm:{now // 1800}", now)
@@ -410,22 +340,6 @@ class EventControl(SafeView):
                         ConfirmView(interaction.user.id, commit))
 
 
-async def tag_lineup(bot, event):
-    settings = await bot.call("settings", event["guild"])
-    if settings["test"] or not await bot.call("emergency_allowed", event["guild"], int(time.time())):
-        return
-    try:
-        channel = await bot.channel(event["channel"])
-        lineup = await bot.call("lineup", event["id"])
-        for first in range(0, len(lineup), 60):
-            users = [discord.Object(id=row["member"]) for row in lineup[first:first + 60]]
-            await channel.send(f"Регистрация на сбор №{event['id']} закрыта. " +
-                               " ".join(f"<@{user.id}>" for user in users),
-                               allowed_mentions=discord.AllowedMentions(users=users, roles=False, everyone=False))
-    except discord.HTTPException:
-        LOG.warning("Не удалось отправить теги при закрытии сбора №%s", event["id"])
-
-
 class SlotsForm(SafeModal, title="Количество слотов"):
     capacity = discord.ui.TextInput(label="Новый лимит (1–500)", max_length=3)
 
@@ -443,8 +357,7 @@ class SlotsForm(SafeModal, title="Количество слотов"):
             if not await self.bot.can_manage(confirmed, row["organizer"]):
                 raise ValueError("Изменять лимит может его коллер или руководство.")
             config = await self.bot.call("registration", self.event)
-            keys = ("closes", "roles", "priority_roles", "priority_slots", "voice",
-                    "check_before", "check_after", "voice_minutes")
+            keys = ("roles", "voice")
             values = {key: config[key] for key in keys}
             await self.bot.call("set_registration", self.event, confirmed.user.id,
                                 capacity=limit, confirm=True, **values)
@@ -510,7 +423,7 @@ async def templates(bot, interaction):
         await guard(bot, interaction)
         name = picker.values[0]
         data = (await bot.call("templates", interaction.guild_id)).get(name, {"title": name, "kind": name})
-        await interaction.response.send_modal(EventForm(bot, defaults=data, emergency=name == "Экстренный сбор"))
+        await interaction.response.send_modal(CreateEventForm(bot, defaults=data, emergency=name == "Экстренный сбор"))
     picker.callback = selected
     view.add_item(picker)
     await reply(interaction, "Выберите шаблон. Для сохранения и удаления используйте /шаблон.", view)
@@ -578,39 +491,22 @@ async def update_panel(bot, guild, *, install=False):
 
 async def maintenance(bot, now):
     try:
-        for event in await bot.call("events", None, True):
-            if not bot.get_guild(event["guild"]) or not await bot.call("guild_enabled", event["guild"]):
-                continue
-            config = await bot.call("registration", event["id"])
-            if (not config["voice_minutes"] or not event["starts"] - config["check_before"] * 60
-                    <= now <= event["starts"] + max(59, config["check_after"] * 60)):
-                for key in list(bot.voice_seen):
-                    if key[0] == event["id"]:
-                        del bot.voice_seen[key]
-                continue
-            voice = bot.get_channel(config["voice"])
-            if not voice:
-                continue
-            lineup = {row["member"] for row in await bot.call("lineup", event["id"]) if not row["reserved"]}
-            present = lineup.intersection(member.id for member in voice.members)
-            for key in list(bot.voice_seen):
-                if key[0] == event["id"] and key[1] not in present:
-                    del bot.voice_seen[key]
-            for member in present:
-                key = (event["id"], member)
-                first = bot.voice_seen.setdefault(key, now)
-                if now - first >= config["voice_minutes"] * 60:
-                    try:
-                        await bot.call("checkin", event["id"], member, "voice", now)
-                    except ValueError:
-                        continue
         for item in await bot.call("notifications", "discord"):
             try:
                 event = await bot.call("event", item["event"])
                 if not event or not await bot.call("guild_enabled", event["guild"]):
                     continue
+                settings = await bot.call("settings", event["guild"])
+                if event["state"] != "active" or not settings.get("private_reminders_enabled", False):
+                    continue
                 user = bot.get_user(item["member"]) or await bot.fetch_user(item["member"])
-                text = NOTICES[item["kind"]]
+                kind = item["kind"]
+                if kind.startswith("private:"):
+                    text = f"Начало сбора · <t:{event['starts']}:R>."
+                elif kind in NOTICES:
+                    text = NOTICES[kind]
+                else:
+                    continue
                 if item["kind"] == "rescheduled":
                     text += f" Новое начало · <t:{event['starts']}:F>."
                 from .render import guild_style, notice_embed
@@ -630,7 +526,7 @@ async def maintenance(bot, now):
                     weekly = settings["channels"].get("stats")
                     if weekly and local.weekday() == 0:
                         channel = await bot.channel(weekly)
-                        if (not channel.permissions_for(guild.default_role).view_channel
+                        if (weekly != settings["channels"].get("public") and not channel.permissions_for(guild.default_role).view_channel
                                 and await bot.call("weekly_claim", guild.id, local.date().isoformat())):
                             await channel.send(embed=card("ОТЧЁТ ЗА НЕДЕЛЮ", await statistics(bot, guild.id, 7)))
                 except discord.HTTPException:
@@ -674,7 +570,7 @@ def register_control(bot):
             else:
                 data = (await bot.call("templates", guild)).get(название,
                         {"title": название, "kind": название})
-            await interaction.response.send_modal(EventForm(bot, defaults=data))
+            await interaction.response.send_modal(CreateEventForm(bot, defaults=data))
         elif действие.value == "save":
             event = await bot.checked_event(interaction, номер, manage=True)
             data = dict(event) | await bot.call("registration", номер)
@@ -713,9 +609,10 @@ def register_control(bot):
         await reply(interaction, f"{member.mention} · {member.top_role.name}\n"
                     f"Игровой ник · {discord.utils.escape_markdown(stored['nickname']) if stored else '—'}\n"
                     f"Статический ID · {stored['static_id'] if stored else '—'}\n"
-                    f"Доступных завершённых · {len(completed)}\n"
-                    f"Регистраций · {sum(row['registered'] for row in history)}\n"
-                    f"Посещено · {rate}\n"
+                    f"Доступно сборов · {len(completed)}\n"
+                    f"Подтвердил участие · {sum(row['checked'] for row in completed)}\n"
+                    f"Посетил · {rate}\n"
                     f"Посещаемость · {percentage_text}\n"
                     f"Последнее мероприятие · {f'<t:{history[0]["starts"]}:d>' if history else '—'}\n"
-                    + "\n".join(f"№{r['id']} · <t:{r['starts']}:d>" for r in history[:8]))
+                    + "\n".join(f"№{r['id']:03d} · {r['title']} · <t:{r['starts']}:d> · Посетил"
+                                for r in completed if r["present"])[:900])
