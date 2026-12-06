@@ -90,7 +90,7 @@ def fitted_dialog(parent, title, preferences, key, size=None):
             screen = parent.screen().availableGeometry()
             maximum = QSize(max(1,screen.width()-32), max(1,screen.height()-64))
             desired = preferences.value("dialogs/" + key, type=QSize)
-            if desired.isEmpty():
+            if desired is None or desired.isEmpty():
                 if size:
                     desired = QSize(*size)
                 else:

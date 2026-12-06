@@ -16,7 +16,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCalendarWidget, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
-    QLayout, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
+    QLayout, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
     QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QStyle, QSystemTrayIcon, QTabWidget, QTextEdit,
     QVBoxLayout, QWidget,
 )
@@ -1359,7 +1359,6 @@ class GarpiWindow(BaseWindow):
 
     @staticmethod
     def role_picker(options, selected=()):
-        from PySide6.QtWidgets import QListWidgetItem
         widget = QListWidget()
         widget.setMaximumHeight(66)
         values = dict(options)

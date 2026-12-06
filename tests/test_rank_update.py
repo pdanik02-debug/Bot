@@ -1,4 +1,5 @@
 import asyncio
+import os
 import tempfile
 import time
 import unittest
@@ -106,6 +107,37 @@ class RankUpdateTests(unittest.TestCase):
                 channel.send.assert_not_called()
             await bot.close()
         asyncio.run(scenario())
+
+    def test_windows_rank_editor_adds_orders_and_saves_real_role_ids(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QComboBox, QListWidget, QPushButton
+        from majestic.ui import GarpiWindow
+
+        app = QApplication.instance() or QApplication([])
+        window = GarpiWindow(self.store, self.path.parent, smoke=True)
+        window.timer.stop()
+        window.receive_inventory([dict(id=11, name="Сервер", available=True, channels=[], voice=[],
+                                       roles=[(101, "Лидер"), (102, "Коллер"), (103, "Состав")],
+                                       role_colors={103: "#ff5365"})])
+        window.server.setCurrentIndex(window.server.findData(11))
+
+        def edit(dialog, form, **kwargs):
+            picker = dialog.findChild(QComboBox)
+            picker.setCurrentIndex(picker.findData(103))
+            buttons = {button.text(): button for button in dialog.findChildren(QPushButton)}
+            buttons["Добавить роль"].click()
+            buttons["Выше"].click()
+            listing = dialog.findChild(QListWidget)
+            self.assertIn("Состав", listing.item(1).text())
+            self.assertEqual(listing.item(1).foreground().color().name(), "#ff5365")
+            return True
+
+        with patch.object(window, "accept", side_effect=edit), patch.object(window, "network") as network:
+            window.rank_priorities()
+        worker = SimpleNamespace(save_rank_priorities=lambda *args: args)
+        self.assertEqual(network.call_args.args[0](worker), (11, True, [101, 103, 102]))
+        window.hide()
+        app.processEvents()
 
     def test_time_in_server_zone(self):
         now = datetime(2026, 12, 6, 16, 0, tzinfo=timezone.utc)
