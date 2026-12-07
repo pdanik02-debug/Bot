@@ -16,12 +16,11 @@ class WindowsControlsTests(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtCore import QPoint, Qt
         from PySide6.QtGui import QWheelEvent
-        from PySide6.QtWidgets import (QApplication, QDateEdit, QDateTimeEdit, QDoubleSpinBox, QLabel,
-                                      QScrollArea, QSlider, QSpinBox, QTimeEdit, QVBoxLayout, QWidget)
-        from majestic.widgets import ChoiceBox, install_wheel_guard
+        from PySide6.QtWidgets import (QApplication, QDateTimeEdit, QLabel,
+                                      QScrollArea, QVBoxLayout, QWidget)
+        from majestic.widgets import ChoiceBox, PageDateEdit, PageDateTimeEdit, PageSpinBox
 
         app = QApplication.instance() or QApplication([])
-        install_wheel_guard(app)
         page = QScrollArea()
         page.setWidgetResizable(True)
         body = QWidget()
@@ -29,11 +28,10 @@ class WindowsControlsTests(unittest.TestCase):
         combo = ChoiceBox()
         combo.addItems([f"Канал {i}" for i in range(25)])
         controls = [(combo, combo.currentIndex)]
-        for cls in (QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit, QSlider):
+        for cls in (PageSpinBox, PageDateEdit, PageDateTimeEdit):
             widget = cls()
             getter = widget.dateTime if isinstance(widget, QDateTimeEdit) else widget.value
             controls.append((widget, getter))
-        controls[-1][0].setOrientation(Qt.Orientation.Horizontal)
         for widget, _ in controls:
             box.addWidget(widget)
         filler = QLabel()

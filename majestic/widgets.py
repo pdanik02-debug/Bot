@@ -1,43 +1,33 @@
 """Shared mouse-wheel and popup behavior for the Windows interface."""
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt
+from PySide6.QtCore import QCoreApplication, QPoint, Qt
 from PySide6.QtGui import QWheelEvent
-from PySide6.QtWidgets import (
-    QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QComboBox, QListView, QScrollBar,
-)
+from PySide6.QtWidgets import QAbstractScrollArea, QComboBox, QDateEdit, QDateTimeEdit, QListView, QSpinBox
 
 
-class WheelGuard(QObject):
-    def eventFilter(self, widget, event):
-        if event.type() != QEvent.Type.Wheel:
-            return False
-        current = widget
-        while current is not None:
-            if not hasattr(current, "parentWidget"):
-                return False
-            if isinstance(current, QAbstractScrollArea):
-                return False  # An open popup has its own independently scrollable list.
-            if isinstance(current, (QComboBox, QAbstractSpinBox, QAbstractSlider)) and not isinstance(current, QScrollBar):
-                outer = current.parentWidget()
-                while outer is not None and not isinstance(outer, QAbstractScrollArea):
-                    outer = outer.parentWidget()
-                if outer is not None:
-                    point = event.globalPosition()
-                    target = outer.viewport()
-                    forwarded = QWheelEvent(target.mapFromGlobal(point), point, event.pixelDelta(), event.angleDelta(),
-                                            event.buttons(), event.modifiers(), event.phase(), event.inverted(),
-                                            event.source(), event.pointingDevice())
-                    from PySide6.QtCore import QCoreApplication
-                    QCoreApplication.sendEvent(target, forwarded)
-                event.accept()
-                return True
-            current = current.parentWidget()
-        return False
+def scroll_page(widget, event):
+    outer = widget.parentWidget()
+    while outer is not None and not isinstance(outer, QAbstractScrollArea):
+        outer = outer.parentWidget()
+    if outer is not None:
+        point = event.globalPosition()
+        target = outer.viewport()
+        forwarded = QWheelEvent(target.mapFromGlobal(point), point, event.pixelDelta(), event.angleDelta(),
+                                event.buttons(), event.modifiers(), event.phase(), event.inverted(),
+                                event.source(), event.pointingDevice())
+        QCoreApplication.sendEvent(target, forwarded)
+    event.accept()
 
 
-def install_wheel_guard(app):
-    if not hasattr(app, "cramer_wheel_guard"):
-        app.cramer_wheel_guard = WheelGuard(app)
-        app.installEventFilter(app.cramer_wheel_guard)
+class PageSpinBox(QSpinBox):
+    wheelEvent = scroll_page
+
+
+class PageDateEdit(QDateEdit):
+    wheelEvent = scroll_page
+
+
+class PageDateTimeEdit(QDateTimeEdit):
+    wheelEvent = scroll_page
 
 
 LIST_STYLE = """
@@ -51,6 +41,8 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 
 
 class ChoiceBox(QComboBox):
+    wheelEvent = scroll_page
+
     def __init__(self):
         super().__init__()
         self.setStyleSheet("QComboBox { combobox-popup: 0; }")

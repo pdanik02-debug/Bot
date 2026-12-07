@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from PySide6.QtCore import QDate, QDateTime, QSettings, QSignalBlocker, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCalendarWidget, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
+    QApplication, QCalendarWidget, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
     QLayout, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
     QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QStyle, QSystemTrayIcon, QTabWidget, QTextEdit,
@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from .app import SERVICE, VERSION, Window as BaseWindow
-from .widgets import ChoiceBox, LIST_STYLE, fitted_dialog, install_wheel_guard
+from .widgets import ChoiceBox, LIST_STYLE, PageDateEdit, PageDateTimeEdit, PageSpinBox, fitted_dialog
 from .bot import STATES
 from .workspace import attendance_rate, date_bounds, percentage
 
@@ -174,7 +174,6 @@ class Bars(QWidget):
 class GarpiWindow(BaseWindow):
     def __init__(self, store, directory, *, smoke=False):
         QMainWindow.__init__(self)
-        install_wheel_guard(QApplication.instance())
         self.store, self.directory = store, directory
         self.worker = self.job = None
         self.restart = self.exit_requested = False
@@ -567,7 +566,7 @@ class GarpiWindow(BaseWindow):
         top.addWidget(self.button("Назначить / снять роль", self.caller_roles, True))
         dates = horizontal(body)
         for key in ("first", "last"):
-            widget = QDateEdit(QDate.currentDate(), calendarPopup=True)
+            widget = PageDateEdit(QDate.currentDate(), calendarPopup=True)
             widget.setDisplayFormat("dd.MM.yyyy")
             widget.dateChanged.connect(lambda: self.draw_list("Коллеры"))
             filters[key] = widget
@@ -683,7 +682,7 @@ class GarpiWindow(BaseWindow):
             status = self.combo([("Все", ""), ("Открыт", "active"), ("Завершён", "completed"), ("Отменён", "cancelled")])
             kind = QLineEdit(current.get("kind", ""))
             organizer = QLineEdit(current.get("organizer", ""))
-            days = QSpinBox()
+            days = PageSpinBox()
             days.setRange(0, 3650)
             days.setValue(current.get("days", 0))
             days.setSpecialValueText("Всё время")
@@ -695,7 +694,7 @@ class GarpiWindow(BaseWindow):
         else:
             rank = QLineEdit(current.get("rank", ""))
             form.addRow("Ранг", rank)
-            days = QSpinBox()
+            days = PageSpinBox()
             days.setRange(0, 3650)
             days.setSpecialValueText("Всё время")
             days.setValue(current.get("days", 0))
@@ -1005,8 +1004,8 @@ class GarpiWindow(BaseWindow):
         self.period = self.combo([("Сегодня", 0), ("Последние 7 дней", 7), ("Последние 30 дней", 30),
                                   ("Этот месяц", -1), ("Свой период", None)])
         self.period.setCurrentIndex(1)
-        self.first_date = QDateEdit(QDate.currentDate(), calendarPopup=True)
-        self.last_date = QDateEdit(QDate.currentDate(), calendarPopup=True)
+        self.first_date = PageDateEdit(QDate.currentDate(), calendarPopup=True)
+        self.last_date = PageDateEdit(QDate.currentDate(), calendarPopup=True)
         for widget in (self.first_date, self.last_date):
             widget.setDisplayFormat("dd.MM.yyyy")
         self.stats_member = ChoiceBox()
@@ -1198,7 +1197,7 @@ class GarpiWindow(BaseWindow):
         values["description"] = desc
         for key, title, default, minimum in (("capacity", "Основных мест", 30, 1),
                                                ("reserve_limit", "Лимит резерва", -1, -1)):
-            widget = QSpinBox()
+            widget = PageSpinBox()
             widget.setRange(minimum, 500)
             value = data.get(key, default)
             widget.setValue(default if value is None else value)
@@ -1282,7 +1281,7 @@ class GarpiWindow(BaseWindow):
         data = dict(data or {})
         dialog, form = self.form_dialog("Редактирование сбора" if event else "Создание сбора", key="event-editor", size=(1000,850))
         widgets = self.event_fields(form, data)
-        start = QDateTimeEdit()
+        start = PageDateTimeEdit()
         start.setCalendarPopup(True)
         start.setDisplayFormat("dd.MM.yyyy HH:mm")
         zone = self.zone()
@@ -2480,7 +2479,7 @@ class GarpiWindow(BaseWindow):
                                       ("Корзина", "корзин"), ("Удаление", "удалён"), ("Роли и права", "рол")])
         self.log_event = QLineEdit()
         self.log_event.setPlaceholderText("Название сбора")
-        self.log_date = QDateEdit(QDate.currentDate(), calendarPopup=True)
+        self.log_date = PageDateEdit(QDate.currentDate(), calendarPopup=True)
         self.log_date.setDisplayFormat("dd.MM.yyyy")
         self.log_date_enabled = QCheckBox("Дата")
         self.log_date.setEnabled(False)
