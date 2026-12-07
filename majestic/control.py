@@ -244,7 +244,7 @@ async def create_event(bot, interaction, data, config):
     await audit(bot, interaction, number, "Создан сбор")
     try:
         await publish(bot, number, public, role, settings)
-    except discord.HTTPException:
+    except (discord.HTTPException, OSError):
         await reply(interaction, f"Сбор №{number} сохранён. Проверьте канал и используйте /опубликовать_сбор.")
         return
     await reply(interaction, f"Сбор №{number} опубликован в {public.mention}.")

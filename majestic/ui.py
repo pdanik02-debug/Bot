@@ -636,24 +636,26 @@ class GarpiWindow(BaseWindow):
             today = datetime.now(self.zone()).date()
             since, until = date_bounds(today-timedelta(days=period-1), today, self.zone().key)
         events = self.store.analytics(guild, since, until)
-        ids = {player["member"] for player in players}
-        all_owned = [row for row in events if row["organizer"] in ids]
-        clear(cfg["metrics"])
-        for title, value in (("Всего", len(players)), ("Активных", len({row["organizer"] for row in all_owned})),
-                             ("Создано", len(all_owned)), ("Проведено", sum(row["state"]=="completed" for row in all_owned)),
-                             ("Отменено", sum(row["state"]=="cancelled" for row in all_owned)),
-                             ("Средняя явка", percentage(attendance_rate(all_owned)))):
-            self.metric_card(cfg["metrics"], title, value)
+        events_by_caller = {}
+        for event in events:
+            events_by_caller.setdefault(event["organizer"], []).append(event)
         query = cfg["search"].text().strip().casefold()
         output = []
         for player in players:
             if widget.currentData() and widget.currentData() != player["rank"]:
                 continue
-            text = f"{player['name']} {player['nickname'] or ''} {player['static_id'] or ''} {player['member']}"
+            text = " ".join(str(player[key] or "") for key in ("name", "nickname", "static_id", "real_name"))
             if query not in text.casefold():
                 continue
-            owned = [row for row in all_owned if row["organizer"] == player["member"]]
+            owned = events_by_caller.get(player["member"], [])
             output.append((player, owned, attendance_rate(owned)))
+        visible_events = [event for _, owned, _ in output for event in owned]
+        clear(cfg["metrics"])
+        for title, value in (("Всего", len(output)), ("Активных", sum(bool(owned) for _, owned, _ in output)),
+                             ("Создано", len(visible_events)), ("Проведено", sum(row["state"]=="completed" for row in visible_events)),
+                             ("Отменено", sum(row["state"]=="cancelled" for row in visible_events)),
+                             ("Средняя явка", percentage(attendance_rate(visible_events)))):
+            self.metric_card(cfg["metrics"], title, value)
         sort = cfg["sort"].currentData()
         if sort == "events":
             output.sort(key=lambda pair: len(pair[1]), reverse=True)

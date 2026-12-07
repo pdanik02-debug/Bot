@@ -2,6 +2,7 @@ import asyncio
 import io
 import logging
 import time
+from weakref import WeakValueDictionary
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
@@ -57,7 +58,7 @@ class FamilyBot(commands.Bot):
         super().__init__(command_prefix=commands.when_mentioned, intents=intents, allowed_mentions=QUIET)
         self.store = store
         self.set_state = state
-        self.locks = {}
+        self.locks = WeakValueDictionary()
         self.dirty = set()
         self.check_windows = {}
         self.telegram = None
@@ -85,7 +86,8 @@ class FamilyBot(commands.Bot):
     async def setup_hook(self):
         for event in await self.call("events"):
             if event["message"]:
-                self.add_view(EventView(self, event["id"]), message_id=event["message"])
+                if event["state"] == "active":
+                    self.add_view(EventView(self, event["id"]), message_id=event["message"])
                 self.dirty.add(event["id"])
         from .control import ControlView
         self.add_view(ControlView(self))
