@@ -8,7 +8,7 @@ import discord
 from discord import app_commands
 
 from .bot import QUIET, feedback, missing_permissions, publish
-from .store import parse_event_time
+from .store import parse_event_time, registration_defaults
 
 LOG = logging.getLogger(__name__)
 RED = 0xD93446
@@ -131,21 +131,20 @@ class EventForm(SafeModal, title="Сведения о сборе"):
                                        max_length=1500)
     starts = discord.ui.TextInput(label="Дата и время · ДД.ММ.ГГГГ ЧЧ:ММ", max_length=40)
     place = discord.ui.TextInput(label="Место встречи", max_length=250)
-    kind = discord.ui.TextInput(label="Тип", max_length=80)
 
     def __init__(self, bot, *, emergency=False, event=None, defaults=None):
         super().__init__()
         self.bot, self.emergency, self.event = bot, emergency, event
         self.defaults = defaults or {}
         for name, item in (("title", self.name), ("description", self.description),
-                           ("place", self.place), ("kind", self.kind)):
+                           ("place", self.place)):
             item.default = self.defaults.get(name) or None
 
     async def on_submit(self, interaction):
         settings = await self.bot.call("settings", interaction.guild_id)
         starts = parse_event_time(self.starts.value, settings["zone"])
         data = dict(title=self.name.value, description=self.description.value, starts=starts,
-                    place=self.place.value, kind=self.kind.value)
+                    place=self.place.value, kind=self.defaults.get("kind") or "Сбор")
         async with self.bot.event_lock(self.event):
             current = await self.bot.checked_event(interaction, self.event, manage=True)
             if not await self.bot.can_manage(interaction, current["organizer"]):
@@ -189,11 +188,13 @@ async def submit_event(bot, interaction, title, when, capacity, description, def
         raise ValueError("Введите количество мест от 1 до 500.")
     starts = parse_event_time(when, settings["zone"])
     data = dict(title=title, starts=starts, description=description, emergency=emergency,
-                kind=defaults.get("kind") or "Сбор", place=defaults.get("place", ""), mandatory=False)
+                kind=title[:80], place=defaults.get("place", ""), mandatory=False)
     config = dict(capacity=capacity, roles=defaults.get("roles", settings.get("family_roles", [])),
-                  role=defaults.get("role", settings.get("organizer_role", 0)),
+                  role=defaults.get("role", (settings.get("notification_roles") or [0])[0]),
                   voice=defaults.get("voice", settings["channels"].get("voice", 0)))
-    config["extras"] = {key: defaults[key] for key in ("reserve_limit", "embed_color", "image") if key in defaults}
+    config.update(registration_defaults(settings, starts))
+    config["extras"] = {"auto_check_close": settings["auto_check_close"]} | {
+        key: defaults[key] for key in ("reserve_limit", "embed_color", "image") if key in defaults}
     await create_event(bot, interaction, data, config)
 
 
@@ -226,10 +227,14 @@ async def create_event(bot, interaction, data, config):
     settings = await bot.call("settings", guild.id)
     public = guild.get_channel(settings["channels"].get("public", 0))
     if not isinstance(public, discord.TextChannel) or missing_permissions(public):
-        raise ValueError("Настройте публичный канал и проверьте права бота.")
+        if isinstance(public, discord.TextChannel):
+            raise ValueError(f"Канал #{public.name} · " + ", ".join(missing_permissions(public)))
+        raise ValueError("Выберите канал публикации в Windows.")
     role = guild.get_role(config.get("role", 0))
-    if role and role.is_default():
-        raise ValueError("Массовое упоминание @everyone недоступно.")
+    if config.get("role") and (not role or role.is_default() or role.is_bot_managed()):
+        raise ValueError("Выбранная роль уведомлений недоступна.")
+    if role and not settings["test"] and not bot.role_mention(public, role, True):
+        raise ValueError(f"Канал #{public.name} · бот не может упомянуть роль «{role.name}».")
     if not guild.chunked:
         await guild.chunk()
     allowed = set(config["roles"])
@@ -237,17 +242,18 @@ async def create_event(bot, interaction, data, config):
     members = [(m.id, m.display_name) for m in guild.members if not m.bot and not m.pending
                and (not allowed or allowed.intersection(item.id for item in m.roles))
                and (not family or family.intersection(item.id for item in m.roles))]
+    eligible = {identifier for identifier, _ in members}
+    member_roles = {member.id: [role.id for role in member.roles] for member in guild.members if member.id in eligible}
     number = await bot.call("create", guild=guild.id, channel=public.id, organizer=interaction.user.id,
-                            role=role.id if role else 0, members=members, **data)
-    await bot.call("set_registration", number, interaction.user.id,
-                   **{key: value for key, value in config.items() if key != "role"})
+                            role=role.id if role else 0, members=members, member_roles=member_roles,
+                            registration=config, **data)
     await audit(bot, interaction, number, "Создан сбор")
     try:
         await publish(bot, number, public, role, settings)
     except (discord.HTTPException, OSError):
         await reply(interaction, f"Сбор №{number} сохранён. Проверьте канал и используйте /опубликовать_сбор.")
         return
-    await reply(interaction, f"Сбор №{number} опубликован в {public.mention}.")
+    await reply(interaction, f"«{data['title']}» опубликован в {public.mention}.")
 
 
 async def audit(bot, interaction, number, label, *, history=False):
@@ -357,7 +363,7 @@ class SlotsForm(SafeModal, title="Количество слотов"):
             if not await self.bot.can_manage(confirmed, row["organizer"]):
                 raise ValueError("Изменять лимит может его коллер или руководство.")
             config = await self.bot.call("registration", self.event)
-            keys = ("roles", "voice")
+            keys = ("roles", "voice", "check_before", "check_after", "closes")
             values = {key: config[key] for key in keys}
             await self.bot.call("set_registration", self.event, confirmed.user.id,
                                 capacity=limit, confirm=True, **values)

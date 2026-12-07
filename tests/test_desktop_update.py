@@ -34,9 +34,6 @@ class DesktopUpdateTests(unittest.TestCase):
             self.store.leave(event, 4)
         with self.assertRaisesRegex(ValueError, "Регистрация закрыта"):
             self.store.signup(event, 6, "Игрок", [])
-        with self.assertRaisesRegex(ValueError, "Регистрация закрыта"):
-            self.store.checkin(event, 3)
-        self.store.registration_state(event, 3, "open")
         self.assertTrue(self.store.checkin(event, 3))
         self.store.confirm(event, 3, 3, True)
         self.store.confirm(event, 4, 3, False)
@@ -72,7 +69,7 @@ class DesktopUpdateTests(unittest.TestCase):
             self.assertEqual(view.children[0].label, "Записаться")
             self.assertEqual(view.children[0].custom_id, "garpi:10:join")
             closed = EventView(None, 10, "closed", defaults("closed"))
-            self.assertEqual([button.custom_id for button in closed.children], ["garpi:10:check"])
+            self.assertEqual([button.custom_id for button in closed.children], ["garpi:10:check", "garpi:10:ready"])
         asyncio.run(run())
 
     def test_editor_draft_and_saved_variant(self):

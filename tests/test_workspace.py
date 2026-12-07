@@ -41,9 +41,10 @@ class WorkspaceTests(unittest.TestCase):
         self.store.set_registration(event, 3, capacity=1)
         self.store.signup(event, 10, "А", [])
         self.store.signup(event, 11, "Б", [])
+        self.store.checkin(event, 10, now=self.store.event(event)["starts"])
         self.store.transition(event, "completed")
         with self.store.db() as db:
-            db.executemany("INSERT INTO attendance VALUES(?,?,?)", [(event, 10, 3), (event, 11, 3)])
+            db.execute("INSERT INTO attendance VALUES(?,?,?)", (event, 11, 3))
         result, = self.store.analytics(1)
         self.assertEqual((result["eligible"], result["present"]), (3, 1))
         self.assertEqual(attendance_rate([result]), 1/3)

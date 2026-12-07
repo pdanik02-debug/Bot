@@ -47,11 +47,19 @@ def run(path):
             ranked = 77 if guild == 11 else 88
             wave(pool, [(event, member, str(member), [ranked] if member % 2 else []) for member in batch],
                  store.signup)
-            wave(pool, [(event, member) for member in batch], store.checkin)
+            rows = store.lineup(event)
+            initial = {row["member"] for row in rows if not row["reserved"]}
+            def mark(number, member):
+                if member in initial:
+                    store.checkin(number, member, now=now+600)
+                else:
+                    store.ready(number, member)
+            wave(pool, [(event, member) for member in batch], mark)
             rows = store.lineup(event)
             assert len(rows) == len({row["member"] for row in rows}) == 30
-            expected = [row["member"] for row in sorted(rows, key=lambda row: (not row["member"] % 2, row["id"]))[:15]]
-            assert set(expected) == {row["member"] for row in rows if not row["reserved"]}
+            assert initial == {row["member"] for row in rows if not row["reserved"]}
+            assert sum(row["present"] for row in rows) == 15
+            assert sum(row["ready"] for row in rows) == 15
             assert store.transition(event, "completed")
 
     reopened = Store(path)

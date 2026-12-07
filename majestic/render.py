@@ -13,7 +13,7 @@ FIELD_NAMES = {
     "state": "Статус", "active": "Активные сборы", "people": "Участники",
     "attendance": "Посещаемость", "next": "Ближайший сбор",
 }
-PUBLIC_ORDER = ("organizer", "date", "roles", "players", "reserve")
+PUBLIC_ORDER = ("organizer", "date", "place", "roles", "players", "reserve")
 CONTROL_ORDER = ("active", "people", "attendance", "next")
 ACTION_NAMES = ("Создать сбор", "Экстренный сбор", "Активные сборы", "Редактировать сбор",
                 "Статистика состава", "История сборов", "Шаблоны сборов", "Настройки")
@@ -103,21 +103,21 @@ def event_kind(event, config):
     return event["state"] if event["state"] in ("completed", "cancelled") else "closed" if config["closed"] else "public"
 
 
-PUBLIC_ACTIONS = (("join", "Присоединиться", 1), ("leave", "Покинуть", 4), ("check", "Отметиться", 3))
+PUBLIC_ACTIONS = (("join", "Присоединиться", 1), ("leave", "Покинуть", 4), ("check", "Отметиться", 3), ("ready", "Подтвердить готовность", 2))
 
 
 def button_specs(kind, style):
     actions = (tuple((str(i), label, (3,4,1,2,2,2,2,2)[i]) for i,label in enumerate(ACTION_NAMES))
                if kind == "control" else PUBLIC_ACTIONS if kind in ("public", "closed") else ())
     for index, (key, label, color) in enumerate(actions):
-        if kind == "closed" and key != "check":
+        if kind == "closed" and key not in ("check", "ready"):
             continue
         saved = style["buttons"][index] if index < len(style["buttons"]) else {}
         yield key, saved.get("label") or label, saved.get("style") or color, saved.get("emoji") or None
 
 
 def status_text(style, kind):
-    return defaults(kind)["status"] if kind == "completed" else style.get("status") or defaults(kind)["status"] or None
+    return defaults(kind)["status"] if kind in ("completed", "closed") else style.get("status") or defaults(kind)["status"] or None
 
 
 def event_embed(event, config, players, style=None):
@@ -162,7 +162,9 @@ def event_embed(event, config, players, style=None):
                 lines.append("Полный список прикреплён к карточке.")
         elif values.get(key):
             lines.append(f"**{label}:** {values[key]}")
-    out.description = "\n".join(part for part in (out.description, "\n".join(lines).strip()) if part)[:4096] or None
+    legend = "👑 организатор · ⚪ записался · 🟢 готов · ✅ отметился"
+    body = "\n".join(part for part in (out.description, "\n".join(lines).strip()) if part)
+    out.description = body[:4096-len(legend)-1] + "\n" + legend if players else body[:4096] or None
     return out
 
 
@@ -192,7 +194,8 @@ def attendance_badges(event, players, style):
     icons = DEFAULT_STYLE["icons"] | style["icons"]
     return {row["member"]: " ".join(filter(None, (
         icons["organizer"] if row["member"] == event["organizer"] else "",
-        icons["present" if row.get("present") else "absent" if row.get("absent") else "unknown"],
+        "🟢" if row.get("ready") else "⚪" if not row.get("present") else "",
+        "✅" if row.get("present") else "",
     ))) for row in players}
 
 

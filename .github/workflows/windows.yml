@@ -50,8 +50,9 @@ jobs:
           }
           if ($process.ExitCode -ne 0) { throw "Ошибка запуска EXE: $($process.ExitCode)" }
           Copy-Item TEST_REPORT.md dist/TEST_REPORT.md
+          Copy-Item UNIFIED_TEST_REPORT.md dist/UNIFIED_TEST_REPORT.md
           Add-Content -Encoding utf8 dist/TEST_REPORT.md "`n## Фактический результат Windows Runner`n`n| Проверка | Ожидалось | Фактически | Статус |`n|---|---|---|---|`n| Автоматические тесты | Набор завершается без ошибок | Набор прошёл на Windows Runner | PASS |`n| CramerHelper.exe | Запуск с --smoke-test и код 0 | Процесс завершился с кодом $($process.ExitCode) | PASS |"
-          Compress-Archive -Path $exe,README.md,CHANGELOG.md,ACCEPTANCE.md,dist/TEST_REPORT.md -DestinationPath dist/CramerHelper-Windows.zip
+          Compress-Archive -Path $exe,README.md,CHANGELOG.md,ACCEPTANCE.md,dist/TEST_REPORT.md,UNIFIED_TEST_REPORT.md -DestinationPath dist/CramerHelper-Windows.zip
           Get-FileHash -Algorithm SHA256 -Path $exe,'dist/CramerHelper-Windows.zip' |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content -Encoding ascii dist/SHA256SUMS.txt
@@ -70,6 +71,7 @@ jobs:
             dist/CramerHelper-Windows.zip
             dist/SHA256SUMS.txt
             dist/TEST_REPORT.md
+            dist/UNIFIED_TEST_REPORT.md
             dist/CramerHelper-Screenshots.zip
           if-no-files-found: error
 
@@ -93,5 +95,7 @@ jobs:
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" release/* --clobber
           else
-            gh release create "$RELEASE_TAG" release/* --verify-tag --generate-notes
+            flags=()
+            if [[ "$RELEASE_TAG" == *-rc.* ]]; then flags+=(--prerelease); fi
+            gh release create "$RELEASE_TAG" release/* --verify-tag --generate-notes "${flags[@]}"
           fi

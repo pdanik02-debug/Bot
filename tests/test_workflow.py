@@ -105,7 +105,7 @@ class Workflow(unittest.TestCase):
             self.assertNotIn("Свободных мест", embed.description)
             self.assertNotIn("Резерв", embed.description)
             self.assertIsNone(embed.footer.text)
-            self.assertEqual(len(channel.send.call_args.kwargs["view"].children), 3)
+            self.assertEqual(len(channel.send.call_args.kwargs["view"].children), 4)
             self.assertEqual(self.store.event(self.event)["message"], 999)
             restored = FamilyBot(Store(self.path))
             with patch.object(restored.reminders, "start"):

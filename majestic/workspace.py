@@ -51,7 +51,7 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 10:
+            if version == 11:
                 return
             path = Path(self.path)
             if version >= 9 or db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
@@ -95,11 +95,6 @@ class WorkspaceData:
                 WHERE e.state='completed' AND s.reserved=0
                 AND e.id NOT IN (SELECT event FROM finalized_rosters UNION SELECT event FROM completed_lineup)""")
             db.execute("INSERT OR IGNORE INTO finalized_rosters SELECT DISTINCT event FROM completed_lineup")
-            db.execute("DROP VIEW IF EXISTS participation")
-            db.execute("""CREATE VIEW participation AS
-                SELECT r.event, r.member, f.member IS NOT NULL AS present
-                FROM roster r JOIN finalized_rosters n ON n.event=r.event
-                LEFT JOIN completed_lineup f ON f.event=r.event AND f.member=r.member""")
             if version < 9:
                 signup_columns = {column[1] for column in db.execute("PRAGMA table_info(signups)")}
                 if "role_ids" not in signup_columns:
@@ -116,7 +111,32 @@ class WorkspaceData:
                 guild INTEGER NOT NULL, member INTEGER NOT NULL, nickname TEXT NOT NULL,
                 static_id TEXT NOT NULL, real_name TEXT NOT NULL, roles TEXT NOT NULL,
                 server_nickname TEXT NOT NULL, avatar TEXT NOT NULL, PRIMARY KEY(guild,member))""")
-            db.execute("PRAGMA user_version=10")
+            db.execute("""CREATE TABLE IF NOT EXISTS event_member_roles(event INTEGER REFERENCES events,
+                member INTEGER, roles TEXT NOT NULL, PRIMARY KEY(event,member))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS attendance_removals(event INTEGER REFERENCES events,
+                member INTEGER, actor INTEGER, stamp INTEGER, PRIMARY KEY(event,member))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS statistics_reset(event INTEGER PRIMARY KEY REFERENCES events)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS profile_overrides(guild INTEGER,member INTEGER,
+                nickname TEXT,static_id TEXT,real_name TEXT,PRIMARY KEY(guild,member))""")
+            db.execute("DROP VIEW IF EXISTS family_participation")
+            db.execute("DROP VIEW IF EXISTS participation")
+            db.execute("""CREATE VIEW participation AS
+                SELECT r.event,r.member,
+                    EXISTS(SELECT 1 FROM checkins c WHERE c.event=r.event AND c.member=r.member
+                           AND c.method='attendance')
+                    AND NOT EXISTS(SELECT 1 FROM attendance_removals x WHERE x.event=r.event AND x.member=r.member)
+                    AS present
+                FROM roster r JOIN finalized_rosters n ON n.event=r.event
+                WHERE NOT EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=r.event)""")
+            db.execute("""CREATE VIEW family_participation AS
+                SELECT p.* FROM participation p JOIN events e ON e.id=p.event
+                LEFT JOIN settings s ON s.guild=e.guild
+                LEFT JOIN event_member_roles m ON m.event=p.event AND m.member=p.member
+                WHERE COALESCE(json_array_length(s.data,'$.statistics_roles'),0)=0 OR EXISTS(
+                    SELECT 1 FROM json_each(s.data,'$.statistics_roles') wanted
+                    JOIN json_each(m.roles) actual ON actual.value=wanted.value)""")
+            db.execute("PRAGMA user_version=11")
+
 
     def restore(self, source):
         import sqlite3
@@ -162,8 +182,8 @@ class WorkspaceData:
                               JOIN json_each(dp.roles) role ON CAST(role.key AS INTEGER)=priority.value
                               WHERE json_extract(settings.data,'$.rank_priorities_enabled')
                               ORDER BY priority.key LIMIT 1),d.rank) AS rank,
-                    COALESCE(dp.nickname,p.nickname) AS nickname,COALESCE(dp.static_id,p.static_id) AS static_id,
-                    COALESCE(dp.real_name,'') AS real_name,dp.member IS NOT NULL AS synced,
+                    COALESCE(o.nickname,dp.nickname,p.nickname) AS nickname,COALESCE(o.static_id,dp.static_id,p.static_id) AS static_id,
+                    COALESCE(o.real_name,dp.real_name,'') AS real_name,dp.member IS NOT NULL AS synced,
                     (SELECT count(*) FROM participation p JOIN events e ON e.id=p.event
                      WHERE e.guild=d.guild AND e.state='completed' AND p.member=d.member
                      AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)) AS eligible,
@@ -172,6 +192,7 @@ class WorkspaceData:
                      AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)) AS present
                 FROM players d LEFT JOIN profiles p USING(guild,member)
                 LEFT JOIN discord_profiles dp USING(guild,member)
+                LEFT JOIN profile_overrides o USING(guild,member)
                 LEFT JOIN settings ON settings.guild=d.guild
                 WHERE (? IS NULL OR d.guild=?) AND CASE WHEN ? THEN d.caller=1 ELSE d.family=1 END
                   AND (? IS NULL OR d.member=?)
@@ -211,11 +232,12 @@ class WorkspaceData:
         with self.db() as db:
             return db.execute("""
                 SELECT e.*,c.capacity,c.closed,c.closes,
+                    EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id) as statistics_reset,
                     COALESCE(dp.nickname,d.name,m.name,'Неизвестный организатор') organizer_name,
                     (SELECT count(*) FROM signups s WHERE s.event=e.id AND s.reserved=0) registered,
                     (SELECT count(*) FROM signups s WHERE s.event=e.id AND s.reserved=1) reserve,
-                    (SELECT count(*) FROM participation p WHERE p.event=e.id) eligible,
-                    (SELECT count(*) FROM participation p WHERE p.event=e.id AND p.present) present
+                    (SELECT count(*) FROM family_participation p WHERE p.event=e.id) eligible,
+                    (SELECT count(*) FROM family_participation p WHERE p.event=e.id AND p.present) present
                 FROM events e JOIN registration_config c ON c.event=e.id
                 LEFT JOIN directory_members d ON d.guild=e.guild AND d.member=e.organizer
                 LEFT JOIN discord_profiles dp ON dp.guild=e.guild AND dp.member=e.organizer
@@ -238,16 +260,51 @@ class WorkspaceData:
         with self.db() as db:
             return db.execute("""
                 SELECT s.member,s.reserved,COALESCE(m.name,CAST(s.member AS TEXT)) name,
-                    EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member AND method='self') self,
-                    EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member AND method='voice') voice,
-                    CASE WHEN e.state='completed' THEN
-                        EXISTS(SELECT 1 FROM participation WHERE event=s.event AND member=s.member AND present)
-                    ELSE EXISTS(SELECT 1 FROM attendance WHERE event=s.event AND member=s.member) END present,
-                    EXISTS(SELECT 1 FROM attendance_absences WHERE event=s.event AND member=s.member) absent
+                    EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member
+                           AND method IN ('self','ready')) AS ready,
+                    EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member
+                           AND method IN ('self','ready')) AS self,
+                    EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member AND method='voice') AS voice,
+                    EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member AND method='attendance')
+                    AND NOT EXISTS(SELECT 1 FROM attendance_removals x WHERE x.event=s.event AND x.member=s.member)
+                    AS present
                 FROM signups s JOIN events e ON e.id=s.event
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=s.member
                 WHERE s.event=? ORDER BY s.reserved,s.id
             """, (event,)).fetchall()
+
+    def edit_profile_identity(self, guild, member, nickname, static_id, real_name):
+        with self.db() as db:
+            db.execute("INSERT OR REPLACE INTO profile_overrides VALUES(?,?,?,?,?)",
+                       (guild, member, nickname or None, static_id or None, real_name or None))
+
+    def remove_visit(self, guild, event, member, actor):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("""INSERT OR IGNORE INTO attendance_removals
+                SELECT c.event,c.member,?,? FROM checkins c JOIN events e ON e.id=c.event
+                WHERE c.event=? AND c.member=? AND e.guild=? AND c.method='attendance'""",
+                (actor, int(time.time()), event, member, guild)).rowcount
+            if not changed:
+                raise ValueError("Фактическая отметка отсутствует или уже удалена.")
+            self._log(db, guild, event, actor, f"Удалена отметка участника Discord ID {member}")
+
+    def clear_event_history(self, guild, actor, *, statistics_only):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if statistics_only:
+                count = db.execute("""INSERT OR IGNORE INTO statistics_reset SELECT id FROM events
+                    WHERE guild=? AND state='completed'""", (guild,)).rowcount
+                self._log(db, guild, None, actor, "Начат новый период статистики")
+            else:
+                rows = db.execute("""SELECT id FROM events e WHERE guild=? AND state<>'active'
+                    AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)""", (guild,)).fetchall()
+                db.executemany("INSERT INTO hidden_events VALUES(?)", rows)
+                db.executemany("INSERT OR REPLACE INTO trash_details VALUES(?,?,?)",
+                               ((row[0], int(time.time()), actor) for row in rows))
+                count = len(rows)
+                self._log(db, guild, None, actor, f"История перенесена в корзину · {count}")
+            return count
 
     def event_pages(self, event, page=None, message=None):
         with self.db() as db:

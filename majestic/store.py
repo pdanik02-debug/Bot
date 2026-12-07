@@ -16,7 +16,8 @@ from .multiguild import MultiGuild
 DEFAULTS = {
     "zone": "Europe/Moscow", "intervals": [60, 30, 15, 5, 0],
     "theme": "Красный", "logo": "", "organizer_role": 0, "test": True,
-    "channels": {}, "access": {},
+    "channels": {}, "access": {}, "check_before": 15, "check_after": 60,
+    "auto_registration_close": False, "auto_check_close": True, "registration_close_before": 0, "statistics_roles": [],
 }
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings(guild INTEGER PRIMARY KEY, data TEXT NOT NULL);
@@ -94,6 +95,12 @@ def parse_event_time(value, zone, now=None):
     return stamp
 
 
+def registration_defaults(settings, starts):
+    return {"check_before": settings["check_before"], "check_after": settings["check_after"],
+            "closes": starts - settings["registration_close_before"] * 60
+            if settings["auto_registration_close"] else None}
+
+
 class Store(Registration, WorkspaceData, MultiGuild):
     def __init__(self, path):
         self.path = path
@@ -142,7 +149,7 @@ class Store(Registration, WorkspaceData, MultiGuild):
             db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (guild, json.dumps(data)))
 
     def create(self, *, guild, channel, organizer, role, title, description, starts,
-               place, kind, mandatory, emergency, members):
+               place, kind, mandatory, emergency, members, member_roles=None, registration=None):
         self.validate(title, description, starts, place, kind)
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -158,7 +165,18 @@ class Store(Registration, WorkspaceData, MultiGuild):
             db.executemany("INSERT OR REPLACE INTO members VALUES(?,?,?)",
                            ((guild, member, name) for member, name in members))
             db.executemany("INSERT INTO roster VALUES(?,?)", ((event, member) for member, _ in members))
-            db.execute("INSERT INTO registration_config(event) VALUES(?)", (event,))
+            db.executemany("INSERT INTO event_member_roles VALUES(?,?,?)",
+                           ((event, member, json.dumps(sorted(roles))) for member, roles in (member_roles or {}).items()))
+            config = registration or {}
+            capacity = config.get("capacity", 30)
+            if not 1 <= capacity <= 500:
+                raise ValueError("Допустимо 1–500 основных мест.")
+            db.execute("""INSERT INTO registration_config(event,capacity,closes,roles,voice,check_before,check_after)
+                          VALUES(?,?,?,?,?,?,?)""", (event, capacity, config.get("closes"),
+                          json.dumps(config.get("roles", [])), config.get("voice", 0),
+                          config.get("check_before", 15), config.get("check_after", 60)))
+            if "extras" in config:
+                db.execute("INSERT INTO registration_extras VALUES(?,?)", (event, json.dumps(config["extras"])))
             return event
 
     @staticmethod
@@ -267,15 +285,20 @@ class Store(Registration, WorkspaceData, MultiGuild):
                        COALESCE(dp.nickname,m.name,CAST(r.member AS TEXT)) AS name,
                        COALESCE(p.status, CASE WHEN s.member IS NOT NULL THEN 'yes' END) AS status,
                        s.member IS NOT NULL AS registered, q.member IS NOT NULL AS eligible,
-                       EXISTS(SELECT 1 FROM checkins c WHERE c.event=e.id AND c.member=r.member AND c.method='self') AS checked,
+                       EXISTS(SELECT 1 FROM checkins c WHERE c.event=e.id AND c.member=r.member AND c.method IN ('self','ready')) AS checked,
+                       EXISTS(SELECT 1 FROM checkins c WHERE c.event=e.id AND c.member=r.member
+                              AND c.method='attendance') AND NOT EXISTS(SELECT 1 FROM attendance_removals x
+                              WHERE x.event=e.id AND x.member=r.member) AS marked,
                        CASE WHEN e.state='completed' THEN COALESCE(q.present,0)
-                            ELSE a.confirmed_by IS NOT NULL END AS present
+                            WHEN e.state='active' THEN EXISTS(SELECT 1 FROM checkins c
+                              WHERE c.event=e.id AND c.member=r.member AND c.method='attendance')
+                              AND NOT EXISTS(SELECT 1 FROM attendance_removals x WHERE x.event=e.id AND x.member=r.member)
+                            ELSE 0 END AS present
                 FROM events e LEFT JOIN roster r ON r.event=e.id
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=r.member
                 LEFT JOIN discord_profiles dp ON dp.guild=e.guild AND dp.member=r.member
                 LEFT JOIN replies p ON p.event=e.id AND p.member=r.member
                 LEFT JOIN signups s ON s.event=e.id AND s.member=r.member
-                LEFT JOIN attendance a ON a.event=e.id AND a.member=r.member
                 LEFT JOIN participation q ON q.event=e.id AND q.member=r.member
                 WHERE (? IS NULL OR e.guild=?) AND (? IS NULL OR e.id=?)
                   AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)

@@ -49,6 +49,7 @@ class DiscordProfileTests(unittest.TestCase):
             self.store.notes(100, 92, "Заметка администратора")
             event = self.event("Капт")
             self.store.signup(event, 92, member.display_name, [101, 102])
+            self.store.checkin(event, 92, now=self.store.event(event)["starts"])
             self.store.transition(event, "completed")
             bot = FamilyBot(self.store)
             with patch.object(bot, "is_ready", return_value=True):

@@ -39,6 +39,7 @@ class GarpiTests(unittest.TestCase):
         rows = self.store.lineup(self.event)
         self.assertEqual(len(rows), 27)
         self.assertEqual(sum(not row["reserved"] for row in rows), 3)
+        self.assertTrue(self.store.ready(self.event, rows[3]["member"]))
         self.assertTrue(self.store.leave(self.event, rows[0]["member"]))
         self.assertEqual(self.store.lineup(self.event)[2]["member"], rows[3]["member"])
         self.assertEqual(Store(self.path).notifications("discord")[0]["kind"], "promoted")
@@ -78,13 +79,10 @@ class GarpiTests(unittest.TestCase):
         self.assertTrue(self.store.checkin(self.event, 55, now=self.start-1))
         self.assertFalse(self.store.checkin(self.event, 55, "voice", now=self.start))
         self.assertFalse(self.store.checkin(self.event, 55, now=self.start-1))
-        self.assertFalse(self.store.report(member=55)[0]["present"])
+        self.assertTrue(self.store.report(member=55)[0]["present"])
         self.assertEqual(self.store.auto_close(self.start), [self.event])
-        with patch("majestic.store.time.time", return_value=self.start + 1):
-            self.store.confirm(self.event, 55, 33)
-            self.assertTrue(self.store.report(member=55)[0]["present"])
-            self.store.confirm(self.event, 55, 33, False)
-        self.assertFalse(self.store.report(member=55)[0]["present"])
+        self.assertFalse(self.store.checkin(self.event, 55, now=self.start+1))
+        self.assertEqual(self.store.event(self.event)["state"], "active")
 
     def test_migrate_original_schema_and_backup(self):
         old = self.path.with_name("old.sqlite3")

@@ -128,7 +128,7 @@ class AuditScenarios(unittest.TestCase):
                     await bot.reminders.coro(bot)
                     self.assertNotIn(number, bot.dirty)
                     await buttons["check"].callback(Interaction(self.guild, self.member))
-                    self.assertTrue(self.store.lineup(number)[0]["self"])
+                    self.assertTrue(self.store.lineup(number)[0]["present"])
                     await buttons["leave"].callback(Interaction(self.guild, self.member))
                     self.assertFalse(self.store.lineup(number))
                     await buttons["join"].callback(Interaction(self.foreign, self.foreign.get_member(93)))
@@ -204,6 +204,7 @@ class AuditScenarios(unittest.TestCase):
         first, second = self.create(), self.create(organizer=93)
         for member in (92, 93):
             self.store.signup(first, member, str(member), [])
+            self.store.checkin(first, member)
         self.store.transition(first, "completed")
         self.store.transition(second, "completed")
         window = GarpiWindow(self.store, self.store.path.parent, smoke=True)

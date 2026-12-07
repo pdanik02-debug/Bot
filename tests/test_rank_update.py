@@ -40,50 +40,41 @@ class RankUpdateTests(unittest.TestCase):
         return ([r["member"] for r in rows if not r["reserved"]],
                 [r["member"] for r in rows if r["reserved"]])
 
-    def test_confirmation_rank_ties_role_removal_and_frozen_history(self):
-        self.join(1, [101])
-        self.join(2, [102, 101])
-        self.join(3)
-        self.join(4, [102])
-        self.join(5, [101])
-        self.assertEqual(self.groups(), ([1, 2, 3], [4, 5]))
-        for member in (1, 2, 4):
-            self.assertTrue(self.check(member))
-        self.assertEqual(self.groups(), ([1, 2, 4], [3, 5]))
-        self.assertTrue(self.check(5))
-        self.assertEqual(self.groups(), ([1, 2, 5], [3, 4]))
-        original = next(row for row in self.store.lineup(self.event) if row["member"] == 4)
-        self.assertTrue(original["self"])
-        self.assertFalse(self.join(5, [101]))
-        self.assertFalse(self.store.checkin(self.event, 4, now=self.starts + 86400))
-        self.assertTrue(self.store.leave(self.event, 2))
-        self.assertEqual(self.groups(), ([1, 4, 5], [3]))
-        self.assertEqual(self.store.sync_signup_roles(11, {1: [], 5: []}), [self.event])
-        self.store.set_registration(self.event, 1, capacity=2, confirm=True)
-        self.assertEqual(self.groups(), ([1, 4], [3, 5]))
-        self.assertEqual(Store(self.path).settings(11)["rank_priorities"], [101, 102])
-        self.assertFalse(self.store.settings(12).get("rank_priorities_enabled", False))
-        self.assertTrue(self.store.transition(self.event, "completed"))
-        self.store.save_rank_priorities(11, False, [102])
-        self.assertEqual(self.groups(), ([1, 4], [3, 5]))
-        self.assertEqual({row["member"] for row in self.store.report(11) if row["present"]}, {1, 4})
-        self.assertTrue(all(row["eligible"] for row in self.store.report(11)))
+    def test_reserve_requires_readiness_and_uses_rank_without_displacement(self):
+        for member, roles in ((1,[]),(2,[]),(3,[]),(4,[101]),(5,[102]),(6,[102,101])):
+            self.join(member, roles)
+        self.assertTrue(self.store.ready(self.event, 5))
+        self.assertTrue(self.store.ready(self.event, 6))
+        self.assertEqual(self.groups(), ([1, 2, 3], [4, 5, 6]))
         with self.assertRaises(ValueError):
-            self.check(3)
-        self.assertTrue(any("приоритет ранга" in row["action"] for row in self.store.audit(11)))
+            self.check(6)
+        self.store.leave(self.event, 1)
+        self.assertEqual(self.groups(), ([2, 3, 6], [4, 5]))
+        self.store.leave(self.event, 2)
+        self.assertEqual(self.groups(), ([3, 5, 6], [4]))
+        self.store.leave(self.event, 3)
+        self.assertEqual(self.groups(), ([5, 6], [4]))
+        self.assertTrue(self.check(6))
+        self.assertFalse(self.check(6))
+        self.store.transition(self.event, "completed")
+        self.store.save_rank_priorities(11, False, [102])
+        self.assertEqual(self.groups(), ([5, 6], [4]))
+        self.assertEqual({row["member"] for row in self.store.report(11) if row["present"]}, {6})
 
     def test_concurrent_confirmation_and_window(self):
         for member in range(1, 7):
-            self.join(member, [101] if member in (5, 6) else [])
-        with self.assertRaisesRegex(ValueError, "15 минут"):
+            self.join(member)
+        with self.assertRaisesRegex(ValueError, "окно"):
             self.store.checkin(self.event, 1, now=self.now-1)
         with ThreadPoolExecutor(max_workers=8) as pool:
-            saved = list(pool.map(self.check, list(range(1, 7)) * 3))
+            saved = list(pool.map(lambda member: self.check(member) if member <= 3 else
+                                  self.store.ready(self.event, member), list(range(1, 7))*3))
         self.assertEqual(sum(saved), 6)
-        self.assertEqual(self.groups(), ([1, 5, 6], [2, 3, 4]))
+        self.assertEqual(self.groups(), ([1, 2, 3], [4, 5, 6]))
         self.store.registration_state(self.event, 1, "quiet")
-        with self.assertRaisesRegex(ValueError, "закрыта"):
-            self.check(1)
+        self.assertFalse(self.check(1))
+        with self.assertRaisesRegex(ValueError, "окно"):
+            self.store.checkin(self.event, 1, now=self.starts+3601)
         self.store.transition(self.event, "cancelled")
         self.assertFalse(any(row["present"] for row in self.store.report(11)))
 
@@ -99,11 +90,11 @@ class RankUpdateTests(unittest.TestCase):
             self.store.message(self.event, 123)
             with patch.object(bot, "channel", return_value=channel):
                 await bot.refresh(self.event)
-                button = edit.call_args.kwargs["view"].children[-1]
+                button = edit.call_args.kwargs["view"].children[2]
                 self.assertTrue(button.disabled)
                 with patch("majestic.bot.time.time", return_value=self.now):
                     await bot.refresh(self.event)
-                self.assertFalse(edit.call_args.kwargs["view"].children[-1].disabled)
+                self.assertFalse(edit.call_args.kwargs["view"].children[2].disabled)
                 channel.send.assert_not_called()
             await bot.close()
         asyncio.run(scenario())

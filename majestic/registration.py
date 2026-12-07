@@ -38,7 +38,7 @@ class Registration:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version in (2, 3, 4, 5, 6, 7, 8, 9, 10):
+            if version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
                 return
             if version != 0:
                 raise RuntimeError("Неподдерживаемая версия базы данных.")
@@ -69,8 +69,7 @@ class Registration:
                 (json.loads(extras[0]) if extras else {}))
 
     def lineup(self, event):
-        with self.db() as db:
-            return db.execute("SELECT s.*, EXISTS(SELECT 1 FROM checkins c WHERE c.event=s.event                     AND c.member=s.member AND c.method='self') AS self                     FROM signups s WHERE event=? ORDER BY reserved,id", (event,)).fetchall()
+        return self.event_detail(event)
 
     def set_registration(self, event, actor, *, capacity, closes=None, roles=(), priority_roles=(),
                          priority_slots=0, voice=0, check_before=15, check_after=60, voice_minutes=0,
@@ -82,6 +81,7 @@ class Registration:
             row = self._active(db, event)
             if closes is not None and closes > row["starts"]:
                 raise ValueError("Закрытие записи должно быть не позже начала сбора.")
+            previous_capacity = db.execute("SELECT capacity FROM registration_config WHERE event=?", (event,)).fetchone()[0]
             slots = db.execute("SELECT member FROM signups WHERE event=? AND reserved=0 ORDER BY id",
                                (event,)).fetchall()
             if len(slots) > capacity and not confirm:
@@ -94,7 +94,8 @@ class Registration:
             if extras is not None:
                 db.execute("INSERT OR REPLACE INTO registration_extras VALUES(?,?)",
                            (event, json.dumps(extras)))
-            self._rebalance(db, row, actor)
+            if capacity != previous_capacity:
+                self._rebalance(db, row, actor)
             self._log(db, row["guild"], event, actor, f"Изменены параметры регистрации · мест: {capacity}")
 
     @staticmethod
@@ -126,8 +127,6 @@ class Registration:
             db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (guild, json.dumps(data)))
             self._log(db, guild, None, actor, "Изменены приоритеты рангов")
             events = db.execute("SELECT * FROM events WHERE guild=? AND state='active'", (guild,)).fetchall()
-            for event in events:
-                self._rebalance(db, event)
             return [event["id"] for event in events]
 
     def sync_signup_roles(self, guild, members, removed_role=None):
@@ -146,7 +145,6 @@ class Registration:
                         updates.append((current, row["id"]))
                 if updates:
                     db.executemany("UPDATE signups SET role_ids=? WHERE id=?", updates)
-                    self._rebalance(db, event)
                     changed.append(event["id"])
             return changed
 
@@ -158,25 +156,23 @@ class Registration:
         ordered = settings.get("rank_priorities", []) if settings.get("rank_priorities_enabled") else []
         order = {role: position for position, role in enumerate(ordered)}
         players = db.execute("""SELECT s.*, EXISTS(SELECT 1 FROM checkins c WHERE c.event=s.event
-                             AND c.member=s.member AND c.method='self') AS checked
-                             FROM signups s WHERE event=?""", (number,)).fetchall()
+                             AND c.member=s.member AND c.method IN ('ready','self')) AS ready
+                             FROM signups s WHERE event=? ORDER BY id""", (number,)).fetchall()
+        main = [player for player in players if not player["reserved"]]
+        reserve = [player for player in players if player["reserved"] and player["ready"]]
 
         def key(player):
             priority = min((order.get(role, len(order)) for role in json.loads(player["role_ids"])),
-                           default=len(order)) if player["checked"] else len(order)
-            return not player["checked"], priority, player["id"]
+                           default=len(order))
+            return priority, player["id"]
 
-        players = sorted(players, key=key)
-        promoted = [player for player in players[:capacity] if player["reserved"]]
-        demoted = [player for player in players[capacity:] if not player["reserved"]]
+        promoted = sorted(reserve, key=key)[:max(0, capacity - len(main))]
+        demoted = main[capacity:]
         for player in (*promoted, *demoted):
             reserved = player in demoted
             db.execute("UPDATE signups SET reserved=? WHERE id=?", (reserved, player["id"]))
             self._queue(db, number, player["member"], "reserve" if reserved else "promoted")
-            rival = promoted[-1] if reserved and promoted else demoted[0] if demoted and not reserved else None
-            reasons = ("подтверждение готовности", "приоритет ранга", "порядок регистрации")
-            reason = next((reasons[i] for i, pair in enumerate(zip(key(player), key(rival))) if pair[0] != pair[1]),
-                          "порядок регистрации") if rival else "изменение числа занятых или доступных мест"
+            reason = "уменьшение лимита" if reserved else "готовность, ранг и порядок записи"
             target = "в резерв" if reserved else "в основной состав"
             name = db.execute("SELECT name FROM members WHERE guild=? AND member=?",
                               (guild, player["member"])).fetchone()
@@ -210,6 +206,8 @@ class Registration:
                        (event, member, reserved, json.dumps(sorted(set(roles))), now))
             db.execute("INSERT OR REPLACE INTO members VALUES(?,?,?)", (row["guild"], member, name))
             db.execute("INSERT OR IGNORE INTO roster VALUES(?,?)", (event, member))
+            db.execute("INSERT OR IGNORE INTO event_member_roles VALUES(?,?,?)",
+                       (event, member, json.dumps(sorted(set(roles)))))
             self._log(db, row["guild"], event, member, "Запись в резерв" if reserved else "Запись на сбор")
             return reserved
 
@@ -220,38 +218,57 @@ class Registration:
             config = db.execute("SELECT closed,closes FROM registration_config WHERE event=?", (event,)).fetchone()
             if actor is None and (config["closed"] or config["closes"] is not None and time.time() >= config["closes"]):
                 raise ValueError("Регистрация закрыта. Обратитесь к организатору.")
-            deleted = db.execute("DELETE FROM signups WHERE event=? AND member=?", (event, member)).rowcount
-            if deleted:
-                db.execute("DELETE FROM checkins WHERE event=? AND member=?", (event, member))
-                self._rebalance(db, row, actor or member)
+            deleted = db.execute("DELETE FROM signups WHERE event=? AND member=? RETURNING reserved",
+                                 (event, member)).fetchone()
+            if deleted is not None:
+                db.execute("DELETE FROM checkins WHERE event=? AND member=? AND method IN ('ready','self')",
+                           (event, member))
+                if not deleted["reserved"]:
+                    self._rebalance(db, row, actor or member)
                 self._log(db, row["guild"], event, actor or member,
                           f"Удалён участник {member}" if actor is not None else "Выход из сбора")
             return bool(deleted)
 
-    def checkin(self, event, member, method="self", now=None, roles=None):
+    def ready(self, event, member, now=None):
         now = int(time.time()) if now is None else now
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = self._active(db, event)
-            config = db.execute("SELECT * FROM registration_config WHERE event=?", (event,)).fetchone()
-            if method != "self":
-                return False
-            if config["closed"] or (config["closes"] is not None and now >= config["closes"]):
-                raise ValueError("Регистрация закрыта.")
-            if now < row["starts"] - 900:
-                raise ValueError("Подтверждение откроется за 15 минут до сбора.")
-            if not db.execute("SELECT 1 FROM signups WHERE event=? AND member=?",
+            if not db.execute("SELECT 1 FROM signups WHERE event=? AND member=? AND reserved=1",
                               (event, member)).fetchone():
-                raise ValueError("Сначала запишитесь на сбор.")
-            saved = bool(db.execute("INSERT OR IGNORE INTO checkins VALUES(?,?,?,?)",
-                                    (event, member, method, now)).rowcount)
+                raise ValueError("Готовность подтверждают участники резерва.")
+            saved = db.execute("INSERT OR IGNORE INTO checkins VALUES(?,?,'ready',?)",
+                               (event, member, now)).rowcount
             if saved:
-                if roles is not None:
-                    db.execute("UPDATE signups SET role_ids=? WHERE event=? AND member=?",
-                               (json.dumps(sorted(set(roles))), event, member))
-                self._log(db, row["guild"], event, member, "Участник подтвердил готовность")
-                self._rebalance(db, row, member)
-            return saved
+                self._log(db, row["guild"], event, member, "Участник резерва подтвердил готовность")
+            return bool(saved)
+
+    def checkin(self, event, member, method="self", now=None, roles=None):
+        if method != "self":
+            return False
+        now = int(time.time()) if now is None else now
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._active(db, event)
+            config = db.execute("SELECT check_before,check_after FROM registration_config WHERE event=?",
+                                (event,)).fetchone()
+            opens = row["starts"] - config["check_before"] * 60
+            closes = row["starts"] + config["check_after"] * 60
+            extras = db.execute("SELECT options FROM registration_extras WHERE event=?", (event,)).fetchone()
+            auto_close = json.loads(extras[0]).get("auto_check_close", True) if extras else True
+            if now < opens or auto_close and now > closes:
+                raise ValueError("Отметка доступна только в настроенное окно посещаемости.")
+            if not db.execute("SELECT 1 FROM signups WHERE event=? AND member=? AND reserved=0",
+                              (event, member)).fetchone():
+                raise ValueError("Отметиться может только участник основного состава.")
+            if db.execute("SELECT 1 FROM attendance_removals WHERE event=? AND member=?",
+                          (event, member)).fetchone():
+                raise ValueError("Отметка удалена руководством.")
+            saved = db.execute("INSERT OR IGNORE INTO checkins VALUES(?,?,'attendance',?)",
+                               (event, member, now)).rowcount
+            if saved:
+                self._log(db, row["guild"], event, member, "Подтверждено фактическое посещение")
+            return bool(saved)
 
     def registration_state(self, event, actor, state):
         with self.db() as db:
@@ -393,7 +410,8 @@ class Registration:
 
     def analytics(self, guild=None, since=None, until=None):
         return [row for row in reversed(self.event_cards(guild))
-                if (since is None or row["starts"] >= since) and (until is None or row["starts"] <= until)]
+                if not row["statistics_reset"] and (since is None or row["starts"] >= since)
+                and (until is None or row["starts"] <= until)]
 
     def weekly_claim(self, guild, week):
         with self.db() as db:

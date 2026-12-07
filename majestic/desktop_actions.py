@@ -10,6 +10,7 @@ from .channels import ChannelProblem, configured_text_channel
 from .control import update_panel
 from .discord_profiles import sync_directory
 from .render import preview_embed, status_text
+from .store import registration_defaults
 
 
 class DesktopActions:
@@ -121,15 +122,17 @@ class DesktopActions:
             if not isinstance(channel, types):
                 raise ValueError(f"Канал {identifier} отсутствует на выбранном сервере или имеет неподходящий тип.")
         prior = await self.bot.call("settings", guild_id)
-        access = {key: values for key,values in roles.items() if key != "family"}
+        access = {key: values for key, values in roles.items() if key in ("caller", "lead", "admin")}
+        role_settings = {"family_roles": roles["family"], "notification_roles": roles.get("notify", []),
+                         "statistics_roles": roles.get("statistics", [])}
         import sqlite3
         try:
             await self.bot.call("update_settings", guild_id, channels=routes, access=access,
-                                family_roles=roles["family"], organizer_role=0)
+                                organizer_role=0, **role_settings)
             saved = await self.bot.call("settings", guild_id)
         except sqlite3.Error as error:
             raise ValueError(f"SQLite не удалось сохранить настройки: {error}") from None
-        if saved["channels"] != routes or saved["access"] != access or saved["family_roles"] != roles["family"]:
+        if saved["channels"] != routes or saved["access"] != access or any(saved.get(key) != value for key, value in role_settings.items()):
             raise ValueError("Записанные привязки не совпали с выбранными. Повторите сохранение.")
         warnings = []
         try:
@@ -219,6 +222,27 @@ class DesktopActions:
         await channel.send("Предпросмотр оформления Cramer" + (f"\n{status}" if status else ""),
                            embed=preview_embed(kind, style), allowed_mentions=QUIET)
 
+    async def attendance_admin(self, guild_id, operation, event=None, member=None):
+        guild = self.resolve_guild(guild_id)
+        operator, tier = await self.operator(guild, administrator=operation != "remove")
+        if tier < 2:
+            raise ValueError("Требуются права руководства Cramer.")
+        if operation == "remove":
+            async with self.bot.event_lock(event):
+                await self.bot.call("remove_visit", guild.id, event, member, operator.id)
+                self.bot.dirty.add(event)
+                return 1
+        return await self.bot.call("clear_event_history", guild.id, operator.id,
+                                   statistics_only=operation == "reset")
+
+    async def update_bot_identity(self, guild_id, avatar=None):
+        guild = self.resolve_guild(guild_id)
+        await self.operator(guild, administrator=True)
+        settings = {"username": "Cramer"}
+        if avatar is not None:
+            settings["avatar"] = avatar
+        await self.bot.user.edit(**settings)
+
     async def desktop_event(self, guild_id, fields, number=None):
         bot = self.bot
         guild = self.resolve_guild(guild_id)
@@ -230,23 +254,34 @@ class DesktopActions:
         if fields["voice"] and not isinstance(guild.get_channel(fields["voice"]),
                                                (discord.VoiceChannel, discord.StageChannel)):
             raise ValueError("Выбранный голосовой канал недоступен.")
-        data = {key: fields[key] for key in ("title", "description", "starts", "place", "kind", "mandatory")}
+        data = {key: fields[key] for key in ("title", "description", "starts", "place")}
+        data["kind"] = fields["title"][:80]
         config = {key: fields[key] for key in ("capacity", "roles", "voice")}
-        config["extras"] = {key: fields[key] for key in ("reserve_limit", "intervals", "embed_color", "image")}
+        config["extras"] = {"reserve_limit": fields.get("reserve_limit"),
+                            "auto_check_close": settings["auto_check_close"]}
+        chosen_role = guild.get_role(fields["role"]) if fields["role"] else None
+        if fields["role"] and (not chosen_role or chosen_role.is_default() or chosen_role.is_bot_managed()):
+            raise ValueError("Выберите доступную роль уведомлений.")
         if not number:
+            if chosen_role and not settings["test"] and not bot.role_mention(channel, chosen_role, True):
+                raise ValueError(f"Канал #{channel.name} · бот не может упомянуть роль «{chosen_role.name}».")
             if not guild.chunked:
                 await guild.chunk()
             restrictions = [set(value) for value in (fields["roles"], settings.get("family_roles", [])) if value]
             members = [(item.id, item.display_name) for item in guild.members
                        if not item.bot and not item.pending
                        and all(roles.intersection(role.id for role in item.roles) for roles in restrictions)]
+            eligible = {identifier for identifier, _ in members}
+            member_roles = {player.id: [role.id for role in player.roles] for player in guild.members
+                            if player.id in eligible}
+            config.update(registration_defaults(settings, fields["starts"]))
             number = await bot.call("create", guild=guild_id, channel=channel.id, organizer=member.id,
-                                    role=fields["role"], emergency=fields["emergency"], members=members, **data)
-            await bot.call("set_registration", number, member.id, **config)
+                                    role=fields["role"], emergency=False, mandatory=False, members=members,
+                                    member_roles=member_roles, registration=config, **data)
             await bot.call("audit", guild_id, number, member.id, "Создан сбор из Windows")
             try:
-                await publish(bot, number, channel, guild.get_role(fields["role"]), settings)
-            except discord.HTTPException:
+                await publish(bot, number, channel, chosen_role, settings)
+            except (discord.HTTPException, OSError):
                 raise ValueError(f"«{data['title']}» сохранён. Публикацию можно повторить командой /опубликовать_сбор.") from None
         else:
             async with bot.event_lock(number):
@@ -255,8 +290,13 @@ class DesktopActions:
                     raise ValueError("Доступны только свои сборы.")
                 if not await bot.call("edit", number, **data):
                     raise ValueError("Сбор уже закрыт.")
+                previous = await bot.call("registration", number)
+                config["extras"] = {key: previous[key] for key in ("intervals", "embed_color", "image") if key in previous} | config["extras"]
+                config["extras"]["auto_check_close"] = previous.get("auto_check_close", True)
+                config.update(check_before=previous["check_before"], check_after=previous["check_after"],
+                              closes=previous["closes"])
                 await bot.call("set_registration", number, member.id, **config, confirm=True)
-                await bot.call("event_options", number, fields["role"], fields["emergency"])
+                await bot.call("event_options", number, fields["role"], event["emergency"])
                 await bot.call("audit", guild_id, number, member.id, "Изменён сбор из Windows")
                 bot.dirty.add(number)
         return number

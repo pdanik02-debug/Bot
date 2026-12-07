@@ -33,9 +33,6 @@ class EventView(discord.ui.View):
                 try:
                     message = await bot.player_action(interaction.guild, event, interaction.user, action)
                 except ValueError as exc:
-                    if action == "check" and str(exc).startswith("Подтверждение откроется"):
-                        await interaction.delete_original_response()
-                        return
                     message = str(exc)
                 await feedback(interaction, message)
 
@@ -229,9 +226,12 @@ class FamilyBot(commands.Bot):
             elif action == "leave":
                 left = await self.call("leave", number, member.id)
                 message = "Вы покинули сбор." if left else "Вы не записаны на этот сбор."
+            elif action == "ready":
+                ready = await self.call("ready", number, member.id)
+                message = "Готовность подтверждена." if ready else "Вы уже подтвердили готовность."
             elif action == "check":
-                checked = await self.call("checkin", number, member.id, roles=[role.id for role in member.roles])
-                message = "Отметка сохранена." if checked else "Вы уже отметились."
+                checked = await self.call("checkin", number, member.id)
+                message = "Фактическая отметка сохранена." if checked else "Вы уже отметились."
             else:
                 raise ValueError("Неизвестное действие.")
             try:
@@ -251,14 +251,17 @@ class FamilyBot(commands.Bot):
             await self.resolve_assets(style)
         if style.get("local_images"):
             await self.resolve_local_images(event["guild"], style)
-        opens = event["starts"] - 900
-        available = kind == "public" and time.time() >= opens
-        windows = getattr(self, "check_windows", None)
-        if windows is not None:
-            if kind == "public" and not available:
-                windows[event["id"]] = opens
-            else:
-                windows.pop(event["id"], None)
+        opens = event["starts"] - config["check_before"] * 60
+        closes = event["starts"] + config["check_after"] * 60
+        now = int(time.time())
+        auto_close = config.get("auto_check_close", True)
+        active = event["state"] == "active"
+        available = active and now >= opens and (not auto_close or now <= closes)
+        self.check_windows.pop(event["id"], None)
+        if active and now < opens:
+            self.check_windows[event["id"]] = opens
+        elif available and auto_close:
+            self.check_windows[event["id"]] = closes + 1
         view = EventView(self, event["id"], kind, style, check_available=available) if event["state"] == "active" else None
         return {"embed": event_embed(event, config, [dict(row) for row in players], style),
                 "view": view, "content": status_text(style, kind)}
@@ -274,7 +277,8 @@ class FamilyBot(commands.Bot):
             if members:
                 lines = [f"{i}. Discord ID {row['member']}"
                          + (" 👑" if row["member"] == event["organizer"] else "")
-                         + (" ✅" if row["self"] else "") for i, row in enumerate(members, 1)]
+                         + (" 🟢" if row["ready"] else " ⚪")
+                         + (" ✅" if row["present"] else "") for i, row in enumerate(members, 1)]
                 sections.append(title + "\n" + "\n".join(lines))
         return [discord.File(io.BytesIO("\n\n".join(sections).encode()), filename="cramer-lineup.txt")]
 
@@ -484,7 +488,7 @@ def register(bot):
     @app_commands.guild_only()
     async def edit(interaction: discord.Interaction, номер: int, название: str | None = None,
                    описание: str | None = None, время: str | None = None,
-                   место: str | None = None, тип: str | None = None, обязательный: bool | None = None):
+                   место: str | None = None):
         await interaction.response.defer(ephemeral=True, thinking=True)
         async with bot.event_lock(номер):
             row = await bot.checked_event(interaction, номер, manage=True)
@@ -496,7 +500,7 @@ def register(bot):
             result = await bot.call("edit", номер, название if название is not None else row["title"],
                                     описание if описание is not None else row["description"], starts,
                                     место if место is not None else row["place"],
-                                    тип if тип is not None else row["kind"], обязательный)
+                                    название[:80] if название is not None else row["kind"])
             if not result:
                 raise ValueError("Изменять можно только открытый сбор.")
             await bot.call("audit", interaction.guild_id, номер, interaction.user.id, "Изменён сбор")
@@ -633,7 +637,7 @@ async def publish(bot, number, channel, role, settings, quiet=False):
         if event["message"]:
             return
         mention = bot.role_mention(channel, role, not quiet and not settings["test"])
-        if mention and not await bot.call("emergency_allowed", event["guild"], int(time.time())):
+        if mention and event["emergency"] and not await bot.call("emergency_allowed", event["guild"], int(time.time())):
             mention = ""
         payload = await bot.presentation(event)
         content = " ".join(filter(None, (mention, payload.pop("content"))))
@@ -641,7 +645,8 @@ async def publish(bot, number, channel, role, settings, quiet=False):
         if files:
             payload["files"] = files
         message = await channel.send(content or None, **payload,
-                                     allowed_mentions=discord.AllowedMentions(roles=[role] if mention else False))
+                                     allowed_mentions=discord.AllowedMentions(roles=[role] if mention else False,
+                                                                               users=False, everyone=False, replied_user=False))
         await bot.call("message", number, message.id)
         if bot.telegram:
             await bot.telegram.announce(await bot.call("event", number))

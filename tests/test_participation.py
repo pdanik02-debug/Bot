@@ -24,18 +24,19 @@ class ParticipationTests(unittest.TestCase):
         self.store.set_registration(event,10,capacity=2)
         for member in (10,11,12,13):
             self.store.signup(event,member,str(member),[])
+        self.store.ready(event,12)
         self.store.leave(event,11)
+        self.store.checkin(event,10,now=now+1800)
         self.store.transition(event,"completed")
-        expected = {10:1,11:0,12:1,13:0}
+        expected = {10:1,11:0,12:0,13:0}
         self.assertEqual({row["member"]:row["present"] for row in self.store.report(1)},expected)
-        self.assertEqual(self.store.analytics(1)[0]["present"],2)
-        with patch("majestic.store.time.time",return_value=now+3600):
-            self.store.confirm(event,12,10,False)
-        self.assertEqual(self.store.analytics(1)[0]["present"],2)
+        self.assertEqual(self.store.analytics(1)[0]["present"],1)
+        self.store.remove_visit(1,event,10,100)
+        self.assertEqual(self.store.analytics(1)[0]["present"],0)
         self.store.trash_operation(1,[event],10,"trash")
         self.assertEqual(self.store.report(1),[])
         self.store.trash_operation(1,[event],10,"restore")
-        self.assertEqual(self.store.analytics(1)[0]["present"],2)
+        self.assertEqual(self.store.analytics(1)[0]["present"],0)
 
     def test_old_data_without_final_snapshot_is_not_counted(self):
         event = self.store.create(guild=1,channel=2,organizer=10,role=0,title="Старый",

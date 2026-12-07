@@ -16,7 +16,7 @@ from .desktop_actions import DesktopActions
 from .store import Store
 
 SERVICE = "Cramer Helper"
-VERSION = "2.3.5"
+VERSION = "2.4.0-rc.1"
 LEGACY_SERVICE = "Majestic Family Control"
 LOG = logging.getLogger(__name__)
 def log_traceback(message, error):
@@ -140,8 +140,11 @@ class BotThread(QThread, DesktopActions):
                 elif isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
                     voice.append((channel.id, channel.name))
                 groups[channel.id] = categories.get(getattr(channel, "category_id", None), "")
+            application = getattr(bot, "application", None)
+            owner = guild.get_member(application.owner.id) if application and application.owner else None
             item.update(channels=text, voice=voice, channel_groups=groups,
-                        roles=[(role.id, role.name) for role in guild.roles if not role.is_default()],
+                        organizer_name=owner.display_name if owner else "",
+                        roles=[(role.id, role.name) for role in guild.roles if not role.is_default() and not role.is_bot_managed()],
                         role_colors={role.id: str(role.color) for role in guild.roles if role.color.value})
             if await bot.call("guild_enabled", guild.id):
                 try:
