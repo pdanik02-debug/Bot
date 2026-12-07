@@ -98,17 +98,34 @@ class FamilyBot(commands.Bot):
     async def on_guild_remove(self, guild):
         self.set_state("Подключён")
 
+    async def update_member_profiles(self, guild, *, members=None, departed=()):
+        from .discord_profiles import sync_directory
+        if guild.unavailable or not await self.call("guild_enabled", guild.id):
+            return
+        async with self.event_lock(("directory", guild.id)):
+            try:
+                await sync_directory(self, guild, members=members, departed=departed)
+            except (OSError, ValueError):
+                LOG.warning("Состав Discord временно недоступен для сервера %s", guild.id)
+
     async def on_member_join(self, member):
-        self.set_state("Подключён")
+        await self.update_member_profiles(member.guild, members=[member])
+        await self.sync_rank_members(member.guild, [member])
 
     async def on_member_remove(self, member):
-        self.set_state("Подключён")
+        await self.update_member_profiles(member.guild, members=[], departed=[member.id])
+        if await self.call("guild_enabled", member.guild.id):
+            self.dirty.update(await self.call("sync_signup_roles", member.guild.id, {member.id: []}))
 
     async def on_member_update(self, before, after):
         if before.roles != after.roles:
             await self.sync_rank_members(after.guild, [after])
-        if before.roles != after.roles or before.display_name != after.display_name:
-            self.set_state("Подключён")
+        await self.update_member_profiles(after.guild, members=[after])
+
+    async def on_user_update(self, before, after):
+        for guild in self.guilds:
+            if member := guild.get_member(after.id):
+                await self.update_member_profiles(guild, members=[member])
 
     async def on_guild_channel_create(self, channel):
         self.set_state("Подключён")
@@ -123,10 +140,12 @@ class FamilyBot(commands.Bot):
         self.set_state("Подключён")
 
     async def on_guild_role_update(self, before, after):
+        await self.update_member_profiles(after.guild)
         self.set_state("Подключён")
 
     async def on_guild_role_delete(self, role):
         await self.sync_rank_members(role.guild, excluded=role.id)
+        await self.update_member_profiles(role.guild)
         self.set_state("Подключён")
 
     async def sync_rank_members(self, guild, members=None, *, excluded=None):
@@ -140,8 +159,9 @@ class FamilyBot(commands.Bot):
             await self.call("remember_guild", guild.id, guild.name)
             if not await self.call("guild_enabled", guild.id):
                 continue
-            await self.sync_rank_members(guild)
-            await self.call("sync_members", guild.id, [(m.id, m.display_name) for m in guild.members if not m.bot])
+            if guild.chunked and not guild.unavailable:
+                await self.sync_rank_members(guild)
+            await self.update_member_profiles(guild)
         try:
             await self.tree.sync()
             LOG.info("Команды Discord синхронизированы")

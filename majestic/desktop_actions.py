@@ -1,5 +1,6 @@
 """Discord-side operations requested from the local operator console."""
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import discord
@@ -7,25 +8,8 @@ import discord
 from .bot import QUIET, missing_permissions, publish
 from .channels import ChannelProblem, configured_text_channel
 from .control import update_panel
+from .discord_profiles import sync_directory
 from .render import preview_embed, status_text
-
-
-async def sync_directory(bot, guild):
-    settings = await bot.call("settings", guild.id)
-    family = set(settings.get("family_roles", []))
-    callers = set(settings["access"].get("caller", [])) | {settings["organizer_role"]}
-    records = []
-    for member in guild.members:
-        roles = {role.id for role in member.roles}
-        if member.bot or member.pending:
-            continue
-        in_family = not family or bool(family.intersection(roles))
-        is_caller = bool(roles.intersection(callers))
-        if in_family or is_caller:
-            records.append((member.id, member.display_name, member.top_role.name, member.display_avatar.url,
-                            is_caller, in_family))
-    await bot.call("update_directory", guild.id, records)
-    return sum(record[5] for record in records), sum(record[4] for record in records)
 
 
 class DesktopActions:
@@ -104,14 +88,19 @@ class DesktopActions:
         current_ids = current_ids | {role_id} if add else current_ids - {role_id}
         await self.bot.call("set_directory_caller", guild_id, member.id, bool(current_ids.intersection(callers)))
 
+    async def refresh_members(self, guild_id):
+        guild = self.resolve_guild(guild_id)
+        await self.bot.require_guild(guild.id)
+        return await self.sync_directory(guild)
+
     async def sync_directory(self, guild):
         if not self.bot.intents.members:
             raise ValueError("В Discord Developer Portal откройте приложение бота → Bot → Privileged Gateway Intents → Server Members Intent, включите и перезапустите бота.")
-        if not guild.chunked:
-            await guild.chunk()
-        if guild.unavailable or not guild.chunked or not self.bot.is_ready():
-            raise OSError("Discord отключился во время загрузки состава.")
-        return await sync_directory(self.bot, guild)
+        lock = getattr(self.bot, "event_lock", None)
+        async with lock(("directory", guild.id)) if lock else nullcontext():
+            if not guild.chunked:
+                await guild.chunk()
+            return await sync_directory(self.bot, guild)
 
     async def save_routes(self, guild_id, routes, roles):
         guild = self.resolve_guild(guild_id)
@@ -258,7 +247,7 @@ class DesktopActions:
             try:
                 await publish(bot, number, channel, guild.get_role(fields["role"]), settings)
             except discord.HTTPException:
-                raise ValueError(f"Сбор №{number} сохранён. Восстановите публикацию командой /опубликовать_сбор.") from None
+                raise ValueError(f"«{data['title']}» сохранён. Публикацию можно повторить командой /опубликовать_сбор.") from None
         else:
             async with bot.event_lock(number):
                 event = await bot.call("event", number, guild_id)

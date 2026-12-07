@@ -264,7 +264,7 @@ class Store(Registration, WorkspaceData, MultiGuild):
         with self.db() as db:
             return db.execute("""
                 SELECT e.id,e.guild,e.title,e.starts,e.state,r.member,
-                       COALESCE(m.name, CAST(r.member AS TEXT)) AS name,
+                       COALESCE(dp.nickname,m.name,CAST(r.member AS TEXT)) AS name,
                        COALESCE(p.status, CASE WHEN s.member IS NOT NULL THEN 'yes' END) AS status,
                        s.member IS NOT NULL AS registered, q.member IS NOT NULL AS eligible,
                        EXISTS(SELECT 1 FROM checkins c WHERE c.event=e.id AND c.member=r.member AND c.method='self') AS checked,
@@ -272,6 +272,7 @@ class Store(Registration, WorkspaceData, MultiGuild):
                             ELSE a.confirmed_by IS NOT NULL END AS present
                 FROM events e LEFT JOIN roster r ON r.event=e.id
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=r.member
+                LEFT JOIN discord_profiles dp ON dp.guild=e.guild AND dp.member=r.member
                 LEFT JOIN replies p ON p.event=e.id AND p.member=r.member
                 LEFT JOIN signups s ON s.event=e.id AND s.member=r.member
                 LEFT JOIN attendance a ON a.event=e.id AND a.member=r.member

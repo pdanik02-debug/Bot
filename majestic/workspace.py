@@ -51,10 +51,10 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 9:
+            if version == 10:
                 return
             path = Path(self.path)
-            if db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
+            if version >= 9 or db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
                     "SELECT 1 FROM settings LIMIT 1").fetchone():
                 self.backup(path.with_name(f"{path.name}.pre-2.2-{time.time_ns()}.sqlite3"))
             for statement in (*DDL, *GUILD_SCHEMA):
@@ -112,7 +112,11 @@ class WorkspaceData:
                               WHERE action_log.event=signups.event AND actor=signups.member
                               AND action IN ('Запись на сбор','Запись в резерв')) WHERE registered_at IS NULL""")
                 db.execute("INSERT OR IGNORE INTO roster SELECT event,member FROM completed_lineup")
-            db.execute("PRAGMA user_version=9")
+            db.execute("""CREATE TABLE IF NOT EXISTS discord_profiles(
+                guild INTEGER NOT NULL, member INTEGER NOT NULL, nickname TEXT NOT NULL,
+                static_id TEXT NOT NULL, real_name TEXT NOT NULL, roles TEXT NOT NULL,
+                server_nickname TEXT NOT NULL, avatar TEXT NOT NULL, PRIMARY KEY(guild,member))""")
+            db.execute("PRAGMA user_version=10")
 
     def restore(self, source):
         import sqlite3
@@ -143,7 +147,7 @@ class WorkspaceData:
             finally:
                 validated.close()
 
-    def directory(self, guild=None, *, callers=False):
+    def directory(self, guild=None, *, callers=False, member=None):
         with self.db() as db:
             return db.execute("""
                 WITH players AS (
@@ -152,7 +156,14 @@ class WorkspaceData:
                   SELECT m.guild,m.member,m.name,'','',0,1 FROM members m
                   WHERE NOT EXISTS(SELECT 1 FROM directory_snapshots d WHERE d.guild=m.guild)
                 )
-                SELECT d.*,p.nickname,p.static_id,
+                SELECT d.guild,d.member,d.name,d.avatar,d.caller,d.family,
+                    COALESCE((SELECT json_extract(role.value, '$[0]')
+                              FROM json_each(json_extract(settings.data,'$.rank_priorities')) priority
+                              JOIN json_each(dp.roles) role ON CAST(role.key AS INTEGER)=priority.value
+                              WHERE json_extract(settings.data,'$.rank_priorities_enabled')
+                              ORDER BY priority.key LIMIT 1),d.rank) AS rank,
+                    COALESCE(dp.nickname,p.nickname) AS nickname,COALESCE(dp.static_id,p.static_id) AS static_id,
+                    COALESCE(dp.real_name,'') AS real_name,dp.member IS NOT NULL AS synced,
                     (SELECT count(*) FROM participation p JOIN events e ON e.id=p.event
                      WHERE e.guild=d.guild AND e.state='completed' AND p.member=d.member
                      AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)) AS eligible,
@@ -160,17 +171,30 @@ class WorkspaceData:
                      WHERE e.guild=d.guild AND e.state='completed' AND p.member=d.member AND p.present
                      AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)) AS present
                 FROM players d LEFT JOIN profiles p USING(guild,member)
+                LEFT JOIN discord_profiles dp USING(guild,member)
+                LEFT JOIN settings ON settings.guild=d.guild
                 WHERE (? IS NULL OR d.guild=?) AND CASE WHEN ? THEN d.caller=1 ELSE d.family=1 END
-                ORDER BY d.name COLLATE NOCASE
-            """, (guild, guild, callers)).fetchall()
+                  AND (? IS NULL OR d.member=?)
+                ORDER BY COALESCE(dp.nickname,NULLIF(p.nickname,''),d.name) COLLATE NOCASE
+            """, (guild, guild, callers, member, member)).fetchall()
 
-    def update_directory(self, guild, members):
+    def update_directory(self, guild, members, *, profiles=(), replace=True, departed=()):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("DELETE FROM directory_members WHERE guild=?", (guild,))
-            db.executemany("INSERT INTO directory_members VALUES(?,?,?,?,?,?,?)",
+            if replace:
+                db.execute("DELETE FROM directory_members WHERE guild=?", (guild,))
+                db.execute("INSERT OR IGNORE INTO directory_snapshots VALUES(?)", (guild,))
+            else:
+                db.executemany("DELETE FROM directory_members WHERE guild=? AND member=?",
+                               ((guild, member) for member in departed))
+            db.executemany("INSERT OR REPLACE INTO directory_members VALUES(?,?,?,?,?,?,?)",
                            ((guild, *member, *((1,) if len(member)==5 else ())) for member in members))
-            db.execute("INSERT OR IGNORE INTO directory_snapshots VALUES(?)", (guild,))
+            db.executemany("""INSERT INTO discord_profiles VALUES(?,?,?,?,?,?,?,?)
+                           ON CONFLICT(guild,member) DO UPDATE SET nickname=excluded.nickname,
+                           static_id=excluded.static_id,real_name=excluded.real_name,roles=excluded.roles,
+                           server_nickname=excluded.server_nickname,avatar=excluded.avatar""",
+                           ((guild, member, nick, static, name, json.dumps(roles, ensure_ascii=False), raw, avatar)
+                            for member, nick, static, name, roles, raw, avatar in profiles))
 
     def set_directory_caller(self, guild, member, caller):
         with self.db() as db:
@@ -187,13 +211,14 @@ class WorkspaceData:
         with self.db() as db:
             return db.execute("""
                 SELECT e.*,c.capacity,c.closed,c.closes,
-                    COALESCE(d.name,m.name,'Неизвестный организатор') organizer_name,
+                    COALESCE(dp.nickname,d.name,m.name,'Неизвестный организатор') organizer_name,
                     (SELECT count(*) FROM signups s WHERE s.event=e.id AND s.reserved=0) registered,
                     (SELECT count(*) FROM signups s WHERE s.event=e.id AND s.reserved=1) reserve,
                     (SELECT count(*) FROM participation p WHERE p.event=e.id) eligible,
                     (SELECT count(*) FROM participation p WHERE p.event=e.id AND p.present) present
                 FROM events e JOIN registration_config c ON c.event=e.id
                 LEFT JOIN directory_members d ON d.guild=e.guild AND d.member=e.organizer
+                LEFT JOIN discord_profiles dp ON dp.guild=e.guild AND dp.member=e.organizer
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=e.organizer
                 WHERE (? IS NULL OR e.guild=?) AND EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)=?
                 ORDER BY e.starts,e.id

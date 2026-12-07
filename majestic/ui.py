@@ -314,10 +314,12 @@ class GarpiWindow(BaseWindow):
         super().set_state(state)
         self.inventory_revision += 1
         if state == "Подключён":
+            self.family_sync_note.clear()
             self.inventory_retry.start()
         else:
             self.inventory_retry.stop()
             self.channel_note.setText(f"Discord · {state}. Сохранённые привязки доступны локально.")
+            self.family_sync_note.setText(f"Discord · {state}. Показан последний сохранённый состав.")
 
     def refresh(self):
         self.discord_badge.setText(f"● Discord · {self.status}")
@@ -328,7 +330,14 @@ class GarpiWindow(BaseWindow):
         if page == "Главная":
             self.draw_home()
         elif page in self.filters:
-            if page != "Состав семьи" or self.profile_key is None:
+            if page == "Состав семьи" and self.profile_key:
+                guild, member = self.profile_key
+                rows = self.store.directory(guild, member=member)
+                if not rows:
+                    self.close_profile()
+                elif dict(rows[0]) != self.profile_data or self.profile_status != self.status:
+                    self.show_profile(rows[0])
+            else:
                 self.draw_list(page)
         elif page == "Календарь":
             self.draw_calendar()
@@ -416,8 +425,8 @@ class GarpiWindow(BaseWindow):
         actions = self.audit_rows()[:3]
         for row, player in actions:
             match = f"{row['actor_name']} · {row['action']}"
-            if row["event"]:
-                match += f" · №{row['event']:03d} {row['title'] or ''}"
+            if row["title"]:
+                match += f" · {row['title']}"
             self.row_card(box, match, f"{self.local_date(row['stamp']):%d.%m %H:%M} · Статик: {row['static_id'] or '—'}",
                           "", (lambda player=player: self.open_audit_player(player)) if player else None, row["avatar"])
         if not actions:
@@ -499,7 +508,7 @@ class GarpiWindow(BaseWindow):
         body = self.bodies[page]
         bar = horizontal(body)
         search = QLineEdit()
-        search.setPlaceholderText("Поиск по названию, нику или статику")
+        search.setPlaceholderText("Поиск по нику, статику или имени" if page == "Состав семьи" else "Поиск по названию, нику или статику")
         bar.addWidget(search, 1)
         if page != "Коллеры":
             bar.addWidget(self.button("Фильтры", lambda: self.list_filter_dialog(page), True))
@@ -507,7 +516,9 @@ class GarpiWindow(BaseWindow):
             bar.addWidget(self.button("Опубликовать панель", self.publish_panel))
             bar.addWidget(self.button("+ Создать сбор", lambda: self.event_form(), True))
         elif page == "Состав семьи":
-            bar.addWidget(self.button("Синхронизировать", self.load_inventory))
+            bar.addWidget(self.button("Обновить", self.refresh_family))
+            self.family_sync_note = label("", "muted")
+            body.addWidget(self.family_sync_note)
         elif page == "История":
             self.history_selected = set()
             self.history_mode = self.combo([("История", False), ("Корзина", True)])
@@ -528,6 +539,21 @@ class GarpiWindow(BaseWindow):
         body.addLayout(content)
         self.filters[page] = options
         search.textChanged.connect(lambda: self.draw_list(page))
+
+    def refresh_family(self):
+        guild = self.current_guild()
+        if not guild or self.status != "Подключён":
+            self.family_sync_note.setText(f"Discord · {self.status}. Показан последний сохранённый состав.")
+            return
+        self.family_sync_note.setText("Обновление состава Discord…")
+
+        def loaded(counts):
+            self.family_sync_note.setText(f"Состав обновлён · участников: {counts[0]}")
+            self.refresh()
+
+        self.network(lambda worker: worker.refresh_members(guild), loaded,
+                     lambda error: self.family_sync_note.setText(error),
+                     operation="Обновление состава семьи")
 
     def caller_filters(self, body, filters):
         top = horizontal(body)
@@ -706,20 +732,20 @@ class GarpiWindow(BaseWindow):
                     continue
                 if cfg.get("days") and self.local_date(row["starts"]).date() < datetime.now(self.zone()).date()-timedelta(days=cfg["days"]-1):
                     continue
-                if query not in f"{row['id']} {row['title']} {row['organizer_name']} {row['place']}".casefold():
+                if query not in f"{row['title']} {row['organizer_name']} {row['place']}".casefold():
                     continue
                 score = (f"{row['present']}/{row['eligible']}" if row["eligible"] else "—") if page == "История" else f"{row['registered']}/{row['capacity']}"
                 picked = None if page != "История" else (
                     row["id"] in self.history_selected,
                     lambda flag, event=row["id"]: self.history_pick(event, flag))
-                self.row_card(content, f"{row['title']} №{row['id']:03d}", self.event_subtitle(row),
+                self.row_card(content, row["title"], self.event_subtitle(row),
                               score, lambda event=row["id"]: self.event_dialog(event, trash=in_trash), select=picked)
         else:
             events = self.store.event_cards(guild) if page == "Коллеры" else []
             for row in self.store.directory(guild, callers=page == "Коллеры"):
                 if cfg.get("rank", "").casefold() not in row["rank"].casefold():
                     continue
-                if query not in " ".join(str(row[key] or "") for key in ("name", "nickname", "static_id")).casefold():
+                if query not in " ".join(str(row[key] or "") for key in ("name", "nickname", "static_id", "real_name")).casefold():
                     continue
                 if page == "Коллеры":
                     owned = [event for event in events if event["organizer"] == row["member"] and (
@@ -729,8 +755,8 @@ class GarpiWindow(BaseWindow):
                     self.row_card(content, row["name"], f"Создано: {len(owned)} · Завершено: {counts['completed']} · Отменено: {counts['cancelled']}",
                                   percentage(attendance_rate(owned)), lambda data=owned, name=row["name"]: self.caller_dialog(name, data), row["avatar"])
                 else:
-                    self.row_card(content, row["name"], f"{row['rank'] or 'Участник'} · Статик: {row['static_id'] or '—'}",
-                                  percentage(row["present"]/row["eligible"] if row["eligible"] else None),
+                    self.row_card(content, row["nickname"] or row["name"], f"Статик: {row['static_id'] or '—'} · {row['rank'] or 'Участник'}",
+                                  percentage(row["present"]/row["eligible"]) if row["eligible"] else "—",
                                   lambda player=dict(row): self.show_profile(player), row["avatar"])
         if not content.count():
             content.addWidget(label("Нет данных по выбранным условиям.", "muted"))
@@ -885,6 +911,8 @@ class GarpiWindow(BaseWindow):
 
     def show_profile(self, player):
         self.profile_key = (player["guild"], player["member"])
+        self.profile_data = dict(player)
+        self.profile_status = self.status
         content = self.filters["Состав семьи"]["body"]
         clear(content)
         toolbar = self.filters["Состав семьи"]["toolbar"]
@@ -894,12 +922,15 @@ class GarpiWindow(BaseWindow):
                 widget.hide()
         back = self.button("‹ К составу семьи", self.close_profile)
         content.addWidget(back, alignment=Qt.AlignmentFlag.AlignLeft)
+        title = player["nickname"] or player["name"]
+        self.row_card(content, title, f"Статик: {player['static_id'] or '—'} · Ранг: {player['rank'] or 'Участник'}",
+                      None, avatar_url=player["avatar"])
         card, box = frame()
-        box.addWidget(label(player["nickname"] or player["name"], "title"))
-        box.addWidget(label(f"{player['name']} · Статик: {player['static_id'] or '—'} · {player['rank'] or 'Участник'}", "muted"))
+        box.addWidget(label("Описание", "title"))
+        box.addWidget(label(f"Имя: {player['real_name'] or '—'}"))
         notes = self.store.notes(player["guild"], player["member"])
-        if notes:
-            box.addWidget(label(notes, "muted"))
+        box.addWidget(label(f"Дополнительные заметки\n{notes or '—'}", "muted"))
+        box.addWidget(self.button("Редактировать заметки", lambda: self.profile_edit(player)))
         content.addWidget(card)
         metrics = horizontal(content)
         eligible, present = player["eligible"], player["present"]
@@ -915,11 +946,20 @@ class GarpiWindow(BaseWindow):
         bar.setFixedHeight(8)
         box.addWidget(bar)
         content.addWidget(card)
-        tools = horizontal(content)
-        tools.addWidget(self.button("История сборов", lambda: self.profile_history(player), True))
-        tools.addWidget(self.button("Редактировать профиль", lambda: self.profile_edit(player), True))
-        tools.addWidget(self.button("Копировать Discord ID", lambda: QApplication.clipboard().setText(str(player["member"]))))
-        tools.addStretch()
+        card, box = frame()
+        box.addWidget(label("История участия", "title"))
+        history = self.store.report(player["guild"], member=player["member"])
+        visited = [row for row in history if row["state"] == "completed" and row["present"]]
+        for row in visited[:5]:
+            box.addWidget(self.button(f"{row['title']} · {self.local_date(row['starts']):%d.%m.%Y} · Посетил",
+                                      lambda event=row["id"]: self.event_dialog(event)))
+        if not visited:
+            box.addWidget(label("Засчитанных посещений пока нет.", "muted"))
+        box.addWidget(self.button("Вся история", lambda: self.profile_history(player)))
+        content.addWidget(card)
+        if player["synced"]:
+            status = "Синхронизировано с Discord" if self.status == "Подключён" else "Последние сохранённые данные Discord"
+            content.addWidget(label(status, "muted"))
 
     def close_profile(self):
         self.profile_key = None
@@ -931,27 +971,21 @@ class GarpiWindow(BaseWindow):
         self.draw_list("Состав семьи")
 
     def profile_edit(self, player):
-        dialog, form = self.form_dialog("Редактирование профиля")
-        name = QLineEdit(player["nickname"] or "")
-        static = QLineEdit(player["static_id"] or "")
-        name.setMaxLength(80)
-        static.setMaxLength(32)
-        form.addRow("Игровой ник", name)
-        form.addRow("Статический ID", static)
+        dialog, form = self.form_dialog("Заметки игрока")
         notes = QTextEdit()
         notes.setPlainText(self.store.notes(player["guild"], player["member"]))
-        form.addRow("Заметки", notes)
+        form.addRow("Дополнительные заметки", notes)
         if self.accept(dialog, form):
             self.store.notes(player["guild"], player["member"], notes.toPlainText().strip()[:3000])
-            self.store.profile(player["guild"], player["member"], name.text().strip(), static.text().strip())
-            self.show_profile(player | {"nickname": name.text(), "static_id": static.text()})
+            latest = self.store.directory(player["guild"], member=player["member"])
+            self.show_profile(latest[0] if latest else player)
 
     def profile_history(self, player):
         dialog, form = self.form_dialog("История игрока")
         rows = self.store.report(player["guild"], member=player["member"])
         form.addRow(label(f"Регистраций: {sum(row['registered'] for row in rows)}", "title"))
         for row in rows:
-            form.addRow(f"№{row['id']:03d}", label(f"{row['title']} · {self.local_date(row['starts']):%d.%m.%Y} · "
+            form.addRow(row["title"], label(f"{self.local_date(row['starts']):%d.%m.%Y} · "
                         f"{'Посетил' if row['present'] else STATES[row['state']]}"))
         dialog.exec()
 
@@ -959,7 +993,7 @@ class GarpiWindow(BaseWindow):
         dialog, form = self.form_dialog(name)
         form.addRow(label(f"Средняя явка · {percentage(attendance_rate(events))}", "title"))
         for row in events[::-1]:
-            form.addRow(self.button(f"№{row['id']:03d} · {row['title']} · {self.event_subtitle(row)}",
+            form.addRow(self.button(f"{row['title']} · {self.event_subtitle(row)}",
                                     lambda event=row["id"]: self.event_dialog(event)))
         dialog.exec()
 
@@ -1109,7 +1143,7 @@ class GarpiWindow(BaseWindow):
                     if row["id"] == event), None)
         if not row:
             return
-        dialog, form = self.form_dialog(f"Сбор №{event:03d}")
+        dialog, form = self.form_dialog(row["title"], key="event-details")
         form.addRow(label(row["title"], "title"))
         form.addRow(label(self.event_subtitle(row), "muted"))
         form.addRow("Место", label(row["place"]))
@@ -1124,7 +1158,7 @@ class GarpiWindow(BaseWindow):
         if not trash:
             form.addRow(self.button("Копировать в новый сбор", lambda: self.event_form(dict(row) | config)))
         def action(key, text):
-            if self.confirm_dialog(text, f"{text} для сбора №{event:03d}?"):
+            if self.confirm_dialog(text, f"{text} для сбора «{row['title']}»?"):
                 async def apply(worker):
                     await worker.desktop_action(event, key)
                 self.network(apply, lambda _: (dialog.accept(), self.refresh()))
@@ -1585,6 +1619,7 @@ class GarpiWindow(BaseWindow):
         self.server.blockSignals(False)
         self.apply_server()
         warnings = [row["warning"] for row in items if row.get("warning")]
+        self.family_sync_note.setText(self.inventory.get(self.current_guild(), {}).get("warning", ""))
         self.channel_feedback("\n".join(warnings) or ("Каналы, роли и состав загружены." if items else
                               "Подключите Discord. После подключения здесь появятся серверы с ботом."),
                               failed=bool(warnings), retry=bool(warnings))
@@ -1597,7 +1632,7 @@ class GarpiWindow(BaseWindow):
     def apply_server(self):
         self.selected = self.server.currentData() or 0
         self.preferences.setValue("selected_guild", self.selected)
-        if self.profile_key:
+        if self.profile_key and self.profile_key[0] != self.selected:
             self.close_profile()
         if hasattr(self, "server_title"):
             self.server_title.setText(self.server.currentText())
@@ -2442,7 +2477,7 @@ class GarpiWindow(BaseWindow):
                                       ("Регистрация", "Запись"), ("Выход", "Выход"), ("Отметки", "Отметка"),
                                       ("Корзина", "корзин"), ("Удаление", "удалён"), ("Роли и права", "рол")])
         self.log_event = QLineEdit()
-        self.log_event.setPlaceholderText("Номер / название сбора")
+        self.log_event.setPlaceholderText("Название сбора")
         self.log_date = QDateEdit(QDate.currentDate(), calendarPopup=True)
         self.log_date.setDisplayFormat("dd.MM.yyyy")
         self.log_date_enabled = QCheckBox("Дата")
@@ -2475,12 +2510,13 @@ class GarpiWindow(BaseWindow):
         members = {row["member"]: dict(row) for row in self.store.directory(guild)}
         with self.store.db() as db:
             rows = db.execute("""
-                SELECT a.*,e.title,COALESCE(d.name,m.name,'Cramer') actor_name,
-                       COALESCE(p.static_id,'') static_id,COALESCE(d.avatar,'') avatar
+                SELECT a.*,e.title,COALESCE(dp.nickname,d.name,m.name,'Cramer') actor_name,
+                       COALESCE(dp.static_id,p.static_id,'') static_id,COALESCE(d.avatar,'') avatar
                 FROM action_log a LEFT JOIN events e ON e.id=a.event AND e.guild=a.guild
                 LEFT JOIN directory_members d ON d.guild=a.guild AND d.member=a.actor
                 LEFT JOIN members m ON m.guild=a.guild AND m.member=a.actor
                 LEFT JOIN profiles p ON p.guild=a.guild AND p.member=a.actor
+                LEFT JOIN discord_profiles dp ON dp.guild=a.guild AND dp.member=a.actor
                 WHERE a.guild=? ORDER BY a.id DESC LIMIT 150
             """, (guild,)).fetchall()
         return [(dict(row), members.get(row["actor"])) for row in rows]
@@ -2500,10 +2536,10 @@ class GarpiWindow(BaseWindow):
                 continue
             if self.log_action.currentData().casefold() not in description.casefold():
                 continue
-            if self.log_event.text().casefold().strip().lstrip("№") not in f"{event or ''} {row['title'] or ''}".casefold():
+            if self.log_event.text().casefold().strip() not in (row["title"] or "").casefold():
                 continue
-            if event:
-                description += f" · №{event:03d} {row['title'] or ''}".rstrip()
+            if row["title"]:
+                description += f" · {row['title']}"
             title = f"{row['actor_name']} · {description}"
             subtitle = f"{stamp} · Статик: {row['static_id'] or '—'}"
             text = f"{title} {subtitle}".casefold()
