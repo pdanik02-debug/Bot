@@ -109,6 +109,7 @@ class QtTests(unittest.TestCase):
             path = Path(folder)
             store = Store(path / "ui.sqlite3")
             store.update_settings(10, channels={"public": 20})
+            store.update_settings(10, family_roles=[101])
             store.update_directory(10, [(30, "Очень длинное имя игрока для проверки переноса текста", "Коллер", "", 1)])
             window = GarpiWindow(store, path, smoke=True)
             window.timer.stop()

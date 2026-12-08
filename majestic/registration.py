@@ -38,7 +38,7 @@ class Registration:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
+            if version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
                 return
             if version != 0:
                 raise RuntimeError("Неподдерживаемая версия базы данных.")
@@ -86,6 +86,12 @@ class Registration:
                                (event,)).fetchall()
             if len(slots) > capacity and not confirm:
                 raise ValueError("Подтвердите перенос игроков сверх нового лимита в резерв.")
+            marked = db.execute("""SELECT COUNT(*) FROM signups s JOIN checkins c USING(event,member)
+                 WHERE s.event=? AND s.reserved=0 AND c.method='attendance'
+                   AND NOT EXISTS(SELECT 1 FROM attendance_removals a WHERE a.event=s.event AND a.member=s.member)
+                 """, (event,)).fetchone()[0]
+            if capacity < marked:
+                raise ValueError("Лимит не может быть меньше числа отметившихся участников.")
             db.execute("""
                 UPDATE registration_config SET capacity=?,closes=?,roles=?,priority_roles=?,
                 priority_slots=?,voice=?,check_before=?,check_after=?,voice_minutes=? WHERE event=?
@@ -156,7 +162,10 @@ class Registration:
         ordered = settings.get("rank_priorities", []) if settings.get("rank_priorities_enabled") else []
         order = {role: position for position, role in enumerate(ordered)}
         players = db.execute("""SELECT s.*, EXISTS(SELECT 1 FROM checkins c WHERE c.event=s.event
-                             AND c.member=s.member AND c.method IN ('ready','self')) AS ready
+                             AND c.member=s.member AND c.method IN ('ready','self')) AS ready,
+                             EXISTS(SELECT 1 FROM checkins c WHERE c.event=s.event AND c.member=s.member
+                               AND c.method='attendance' AND NOT EXISTS(SELECT 1 FROM attendance_removals a
+                               WHERE a.event=s.event AND a.member=s.member)) AS marked
                              FROM signups s WHERE event=? ORDER BY id""", (number,)).fetchall()
         main = [player for player in players if not player["reserved"]]
         reserve = [player for player in players if player["reserved"] and player["ready"]]
@@ -168,7 +177,7 @@ class Registration:
 
         timed = db.execute("SELECT 1 FROM replacement_runs WHERE event=?", (number,)).fetchone()
         promoted = [] if timed else sorted(reserve, key=key)[:max(0, capacity - len(main))]
-        demoted = main[capacity:]
+        demoted = sorted(main,key=lambda player: not player["marked"])[capacity:]
         for player in (*promoted, *demoted):
             reserved = player in demoted
             db.execute("UPDATE signups SET reserved=? WHERE id=?", (reserved, player["id"]))
@@ -226,6 +235,7 @@ class Registration:
             deleted = db.execute("DELETE FROM signups WHERE event=? AND member=? RETURNING reserved",
                                  (event, member)).fetchone()
             if deleted is not None:
+                db.execute("DELETE FROM event_moderators WHERE event=? AND member=?", (event, member))
                 db.execute("DELETE FROM checkins WHERE event=? AND member=? AND method IN ('ready','self')",
                            (event, member))
                 if not deleted["reserved"]:
@@ -267,6 +277,30 @@ class Registration:
                 self._log(db, row["guild"], event, member, "Подтверждено фактическое посещение")
             return bool(saved)
 
+    def move_player(self, event, member, actor, *, reserve):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._active(db, event)
+            state = db.execute("SELECT reserved FROM signups WHERE event=? AND member=?", (event,member)).fetchone()
+            if not state or state["reserved"] == reserve:
+                raise ValueError("Игрок отсутствует в исходном списке.")
+            if reserve:
+                if db.execute("SELECT 1 FROM checkins WHERE event=? AND member=? AND method='attendance'",
+                              (event,member)).fetchone():
+                    raise ValueError("Отметившегося участника нельзя перевести в резерв.")
+                options = db.execute("SELECT options FROM registration_extras WHERE event=?", (event,)).fetchone()
+                limit = json.loads(options[0]).get("reserve_limit") if options else None
+            else:
+                limit = db.execute("SELECT capacity FROM registration_config WHERE event=?", (event,)).fetchone()[0]
+            count = db.execute("SELECT count(*) FROM signups WHERE event=? AND reserved=?", (event,reserve)).fetchone()[0]
+            if limit is not None and count >= limit:
+                raise ValueError("В выбранном списке нет свободных мест.")
+            db.execute("UPDATE signups SET reserved=? WHERE event=? AND member=?", (reserve,event,member))
+            db.execute("UPDATE replacement_offers SET state='expired' WHERE event=? AND member=? AND state='pending'",
+                       (event,member))
+            target = "резерв" if reserve else "основной состав"
+            self._log(db,row["guild"],event,actor,f"Участник {member} переведён в {target}")
+
     def registration_state(self, event, actor, state):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -302,18 +336,31 @@ class Registration:
 
     def manager(self, event, member):
         with self.db() as db:
-            return db.execute("SELECT 1 FROM event_moderators WHERE event=? AND member=?",
-                              (event, member)).fetchone() is not None
+            return db.execute("""SELECT 1 FROM event_moderators m JOIN events e ON e.id=m.event
+                JOIN signups s ON s.event=m.event AND s.member=m.member
+                WHERE m.event=? AND m.member=? AND e.state='active'""", (event, member)).fetchone() is not None
+
+    def moderators(self, event):
+        with self.db() as db:
+            return [row[0] for row in db.execute("SELECT member FROM event_moderators WHERE event=?", (event,))]
 
     def assign(self, event, actor, member, enabled):
+        self.assign_moderators(event, actor, [member], enabled)
+
+    def assign_moderators(self, event, actor, members, enabled):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = self._active(db, event)
-            if enabled:
-                db.execute("INSERT OR IGNORE INTO event_moderators VALUES(?,?)", (event, member))
-            else:
-                db.execute("DELETE FROM event_moderators WHERE event=? AND member=?", (event, member))
-            self._log(db, row["guild"], event, actor, f"Модератор {member} · {'выдан' if enabled else 'снят'}")
+            signed = {record[0] for record in db.execute("SELECT member FROM signups WHERE event=?", (event,))}
+            if enabled and not signed.issuperset(members):
+                raise ValueError("Назначать можно только участников этого сбора.")
+            for member in dict.fromkeys(members):
+                if enabled:
+                    changed = db.execute("INSERT OR IGNORE INTO event_moderators VALUES(?,?)", (event, member)).rowcount
+                else:
+                    changed = db.execute("DELETE FROM event_moderators WHERE event=? AND member=?", (event, member)).rowcount
+                if changed:
+                    self._log(db, row["guild"], event, actor, f"Модератор {member} · {'выдан' if enabled else 'снят'}")
 
     def panel(self, guild, channel=None, message=None):
         with self.db() as db:

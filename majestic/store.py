@@ -128,7 +128,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations):
             data = json.loads(row[0]) if row else {}
             settings = DEFAULTS | {"reminders_enabled": "intervals" in data} | data | {"theme": "Красный"}
             channels = dict(settings["channels"])
-            for key in ("public", "control", "voice", "history", "stats", "audit"):
+            for key in ("public", "capt", "control", "voice", "history", "stats", "audit"):
                 if key in channels:
                     value = channels[key]
                     channels[key] = int(value) if isinstance(value, int) or isinstance(value, str) and value.isdecimal() else 0
@@ -150,8 +150,10 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations):
             db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (guild, json.dumps(data)))
 
     def create(self, *, guild, channel, organizer, role, title, description, starts,
-               place, kind, mandatory, emergency, members, member_roles=None, registration=None):
+               place, kind, mandatory, emergency, members, member_roles=None, registration=None, event_type="regular"):
         self.validate(title, description, starts, place, kind)
+        if event_type not in ("regular", "capt"):
+            raise ValueError("Неизвестный тип сбора.")
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM guild_registry WHERE guild=? AND disabled=1", (guild,)).fetchone():
@@ -159,10 +161,10 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations):
             event = db.execute("SELECT MAX(value)+1 FROM (SELECT COALESCE(MAX(id),0) value FROM events "
                                "UNION ALL SELECT COALESCE(MAX(event),0) FROM purged_events)").fetchone()[0]
             db.execute("""
-                INSERT INTO events(id,guild,channel,organizer,role,title,description,starts,place,kind,mandatory,emergency)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                INSERT INTO events(id,guild,channel,organizer,role,title,description,starts,place,kind,mandatory,emergency,event_type)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, (event, guild, channel, organizer, role, title, description, starts, place,
-                  kind, mandatory, emergency))
+                  kind, mandatory, emergency, event_type))
             db.executemany("INSERT OR REPLACE INTO members VALUES(?,?,?)",
                            ((guild, member, name) for member, name in members))
             db.executemany("INSERT INTO roster VALUES(?,?)", ((event, member) for member, _ in members))
@@ -232,6 +234,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations):
                 db.execute("""INSERT INTO completed_lineup SELECT event,member FROM signups
                               WHERE event=? AND reserved=0""", (event,))
             if changed:
+                db.execute("DELETE FROM event_moderators WHERE event=?", (event,))
                 guild = db.execute("SELECT guild FROM events WHERE id=?", (event,)).fetchone()[0]
                 self._log(db, guild, event, None, "Сбор завершён" if state == "completed" else "Сбор отменён")
                 db.execute("UPDATE notification_queue SET discord_sent=1,telegram_sent=1 WHERE event=?", (event,))

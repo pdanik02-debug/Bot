@@ -34,7 +34,7 @@ def defaults(kind):
         style.update(heading="{title}", fields=[])
     elif kind in ("completed", "cancelled"):
         style.update(fields=list(PUBLIC_ORDER),
-                     status="🛑 СБОР ЗАВЕРШЁН 🛑" if kind == "completed" else "❌ ОТМЕНЁН")
+                     status="🛑 ЗАВЕРШЁН 🛑" if kind == "completed" else "❌ ОТМЕНЁН")
     elif kind == "closed":
         style.update(status="🔒 Регистрация закрыта")
     return style
@@ -103,15 +103,13 @@ def event_kind(event, config):
     return event["state"] if event["state"] in ("completed", "cancelled") else "closed" if config["closed"] else "public"
 
 
-PUBLIC_ACTIONS = (("join", "Присоединиться", 1), ("leave", "Покинуть", 4), ("check", "Отметиться", 3), ("ready", "Подтвердить готовность", 2))
+PUBLIC_ACTIONS = (("join", "Присоединиться", 1), ("leave", "Покинуть", 4), ("check", "Отметиться", 3), ("ready", "Подтвердить готовность", 2), ("manage", "⚙️ Управление сбором", 2))
 
 
 def button_specs(kind, style):
     actions = (tuple((str(i), label, (3,4,1,2,2,2,2,2)[i]) for i,label in enumerate(ACTION_NAMES))
                if kind == "control" else PUBLIC_ACTIONS if kind in ("public", "closed") else ())
     for index, (key, label, color) in enumerate(actions):
-        if kind == "closed" and key == "join":
-            continue
         saved = style["buttons"][index] if index < len(style["buttons"]) else {}
         yield key, saved.get("label") or label, saved.get("style") or color, saved.get("emoji") or None
 

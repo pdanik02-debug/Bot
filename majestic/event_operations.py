@@ -91,10 +91,10 @@ class EventOperations:
             db.execute("UPDATE replacement_offers SET state='accepted' WHERE event=? AND member=?", (event,member))
             self._log(db, row["guild"], event, member, "Резервист занял предложенное место")
 
-    def has_replacement_offer(self, event):
+    def has_replacement_offer(self, event, member=None):
         with self.db() as db:
-            return bool(db.execute("SELECT 1 FROM replacement_offers WHERE event=? AND state='pending' AND expires>?",
-                                   (event,int(time.time()))).fetchone())
+            return bool(db.execute("SELECT 1 FROM replacement_offers WHERE event=? AND state='pending' AND expires>? AND (? IS NULL OR member=?)",
+                                   (event,int(time.time()),member,member)).fetchone())
 
     def contract_payout(self, guild, event, actor):
         with self.db() as db:

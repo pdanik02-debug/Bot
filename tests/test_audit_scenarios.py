@@ -44,7 +44,8 @@ class AuditScenarios(unittest.TestCase):
             guild_payload(100, "Alpha"), guild_payload(200, "Beta")]).guilds
         self.admin = self.guild.get_member(92)
         self.member = self.guild.get_member(93)
-        self.store.update_settings(100, access={"admin": [102]}, channels={"public": 110, "control": 119})
+        self.store.update_settings(100, family_roles=[101], access={"admin": [102]}, channels={"public": 110, "control": 119})
+        self.store.save_owner_id(self.admin.id)
         self.store.update_settings(200, zone="UTC")
 
     def create(self, guild=100, organizer=92, players=((92, "Caller"), (93, "Player"))):
@@ -70,8 +71,12 @@ class AuditScenarios(unittest.TestCase):
                 channel = Obj(get_partial_message=lambda _: Obj(edit=edit), history=history,
                               guild=self.guild, send=AsyncMock(return_value=Obj(id=701)))
                 with patch.object(discord.TextChannel, "send", new=AsyncMock(return_value=Obj(id=700))) as send:
-                    await command("сбор", название="Публикация", время="Через 15")
+                    draft = await command("сбор", название="Публикация", время="Через 15")
+                    await draft.followup.send.call_args.kwargs["view"].children[0].callback(Interaction(self.guild,self.admin))
                     send.assert_awaited_once()
+                await command("капт")
+                with self.assertRaisesRegex(ValueError,"завершённого"):
+                    await command("выплата",self.store.events(100)[0]["id"])
                 event, = self.store.events(100)
                 self.assertEqual(event["message"], 700)
                 number = event["id"]
@@ -89,13 +94,13 @@ class AuditScenarios(unittest.TestCase):
                 await command("статистика", user=self.member)
                 await command("настройки", пояс="Europe/Berlin")
                 self.assertEqual(self.store.settings(200)["zone"], "UTC")
-                with self.assertRaisesRegex(ValueError, "администратора"):
+                with self.assertRaisesRegex(ValueError, "владельцу"):
                     await command("настройки", пояс="UTC", user=self.member)
                 await command("помощь")
                 await command("код_привязки")
                 with patch("majestic.control.update_panel", new=AsyncMock()) as panel:
                     await command("центр_управления")
-                    panel.assert_awaited_once_with(bot, self.guild, install=True)
+                    panel.assert_not_awaited()
                 await command("управление", other)
                 await command("шаблон", discord.app_commands.Choice(name="Сохранить", value="save"), "Мой", other)
                 await command("шаблон", discord.app_commands.Choice(name="Копировать", value="copy"), "Копия", источник="Мой")
@@ -144,7 +149,7 @@ class AuditScenarios(unittest.TestCase):
                     interaction = Interaction(self.guild, self.admin)
                     await button.callback(interaction)
                     if button.label in ("Закрыть с тегом", "Закрыть бесшумно", "Открыть регистрацию",
-                                        "Напомнить в ЛС", "Отменить сбор"):
+                                        "Отменить сбор"):
                         await interaction.response_view().children[0].callback(Interaction(self.guild, self.admin))
                 self.assertEqual(self.store.event(number)["state"], "cancelled")
                 self.assertFalse(any(row["present"] for row in self.store.report(100)))
@@ -157,9 +162,11 @@ class AuditScenarios(unittest.TestCase):
                 interaction = Interaction(self.guild, self.admin)
                 with patch.object(discord.TextChannel, "send", new=AsyncMock(side_effect=OSError("offline"))):
                     await command.callback(interaction, название="Сохранённый сбор", время="Через 15")
+                    confirmed = Interaction(self.guild,self.admin)
+                    await interaction.followup.send.call_args.kwargs["view"].children[0].callback(confirmed)
                 event, = self.store.events(100)
                 self.assertFalse(event["message"])
-                self.assertIn("сохранён", interaction.followup.send.call_args.args[0])
+                self.assertIn("сохранён", confirmed.followup.send.call_args.args[0])
 
                 forbidden = discord.Forbidden(Obj(status=403, reason="Forbidden"), {"message": "test"})
                 error = Interaction(self.guild, self.admin)

@@ -12,7 +12,7 @@ async def sync_directory(bot, guild, *, members=None, departed=()):
     if guild.unavailable or not bot.intents.members:
         raise ValueError("Для обновления состава требуется доступный сервер и Server Members Intent.")
     settings = await bot.call("settings", guild.id)
-    family = set(settings.get("family_roles", []))
+    family = set(settings.get("family_roles", [])) - {guild.id}
     callers = set(settings["access"].get("caller", [])) | {settings["organizer_role"]}
     full = members is None
     if full and (not guild.chunked or not bot.is_ready()):
@@ -25,7 +25,7 @@ async def sync_directory(bot, guild, *, members=None, departed=()):
             continue
         nickname = member.nick if member.nick is not None else member.display_name
         roles = {role.id: [role.name, str(role.color)] for role in member.roles if not role.is_default()}
-        in_family = not family or bool(family.intersection(roles))
+        in_family = bool(family.intersection(roles))
         is_caller = bool(callers.intersection(roles))
         profiles.append((member.id, *parse_nickname(nickname), roles, nickname, member.display_avatar.url))
         if in_family or is_caller:

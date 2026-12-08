@@ -74,6 +74,7 @@ class ControlView(SafeView):
 
     async def handle(self, interaction, action):
         await self.bot.require_guild(interaction.guild_id)
+        await self.bot.require_owner(interaction.user.id)
         panel = await self.bot.call("panel", interaction.guild_id)
         if not panel or panel["message"] != interaction.message.id:
             raise ValueError("Откройте действующую панель управления.")
@@ -188,6 +189,7 @@ async def submit_event(bot, interaction, title, when, capacity, description, def
         raise ValueError("Введите количество мест от 1 до 500.")
     starts = parse_event_time(when, settings["zone"])
     data = dict(title=title, starts=starts, description=description, emergency=emergency,
+                event_type=defaults.get("event_type","regular"),
                 kind=title[:80], place=defaults.get("place", ""), mandatory=False)
     config = dict(capacity=capacity, roles=defaults.get("roles", settings.get("family_roles", [])),
                   role=defaults.get("role", (settings.get("notification_roles") or [0])[0]),
@@ -195,7 +197,12 @@ async def submit_event(bot, interaction, title, when, capacity, description, def
     config.update(registration_defaults(settings, starts))
     config["extras"] = {"auto_check_close": settings["auto_check_close"]} | {
         key: defaults[key] for key in ("reserve_limit", "embed_color", "image") if key in defaults}
-    await create_event(bot, interaction, data, config)
+    channel = "каптов" if data["event_type"] == "capt" else "обычных сборов"
+    async def publish_confirmed(confirmed):
+        await create_event(bot, confirmed, data, config)
+    await reply(interaction, f"**{discord.utils.escape_markdown(title)}** · <t:{starts}:F>\n"
+                f"Мест: {capacity} · канал {channel}\n{description}",
+                ConfirmView(interaction.user.id, publish_confirmed))
 
 
 class ConfirmView(SafeView):
@@ -225,11 +232,9 @@ async def create_event(bot, interaction, data, config):
     await guard(bot, interaction)
     guild = interaction.guild
     settings = await bot.call("settings", guild.id)
-    public = guild.get_channel(settings["channels"].get("public", 0))
-    if not isinstance(public, discord.TextChannel) or missing_permissions(public):
-        if isinstance(public, discord.TextChannel):
-            raise ValueError(f"Канал #{public.name} · " + ", ".join(missing_permissions(public)))
-        raise ValueError("Выберите канал публикации в Windows.")
+    from .channels import configured_text_channel
+    target = "capt" if data.get("event_type") == "capt" else "public"
+    public = await configured_text_channel(bot, guild, settings["channels"].get(target), target)
     role = guild.get_role(config.get("role", 0))
     if config.get("role") and (not role or role.is_default() or role.is_bot_managed()):
         raise ValueError("Выбранная роль уведомлений недоступна.")
@@ -238,10 +243,10 @@ async def create_event(bot, interaction, data, config):
     if not guild.chunked:
         await guild.chunk()
     allowed = set(config["roles"])
-    family = set(settings.get("family_roles", []))
+    family = set(settings.get("family_roles", [])) - {guild.id}
     members = [(m.id, m.display_name) for m in guild.members if not m.bot and not m.pending
                and (not allowed or allowed.intersection(item.id for item in m.roles))
-               and (not family or family.intersection(item.id for item in m.roles))]
+               and family.intersection(item.id for item in m.roles)]
     eligible = {identifier for identifier, _ in members}
     member_roles = {member.id: [role.id for role in member.roles] for member in guild.members if member.id in eligible}
     number = await bot.call("create", guild=guild.id, channel=public.id, organizer=interaction.user.id,
@@ -275,18 +280,19 @@ async def audit(bot, interaction, number, label, *, history=False):
 
 async def show_event(bot, interaction, number):
     row = await bot.checked_event(interaction, number, manage=True)
-    await reply(interaction, event_label(row), EventControl(bot, number))
+    await reply(interaction, event_label(row), EventControl(bot, number, owner=interaction.user.id))
 
 
 class EventControl(SafeView):
-    def __init__(self, bot, number):
+    def __init__(self, bot, number, *, owner=None):
         super().__init__(timeout=240)
-        self.bot, self.number = bot, number
+        self.bot, self.number, self.owner = bot, number, owner
         for key, label in (
             ("tag", "Закрыть с тегом"), ("quiet", "Закрыть бесшумно"),
-            ("kick", "Выгнать участника"), ("late", "Добавить участника"), ("voice", "Кто в войсе"), ("remind", "Напомнить в ЛС"),
+            ("kick", "Выгнать участника"), ("late", "Добавить участника"), ("voice", "Кто в войсе"), ("remind", "Напомнить участнику в ЛС"),
             ("add", "Добавить модератора"), ("remove", "Удалить модератора"),
-            ("edit", "Изменить сбор"), ("slots", "Изменить количество слотов"),
+            ("edit", "Изменить сбор"), ("slots", "Основные места"), ("reserve_limit", "Места резерва"),
+            ("to_reserve", "Основной состав"), ("to_main", "Резерв"),
             ("open", "Открыть регистрацию"), ("completed", "Завершить сбор"),
             ("cancelled", "Отменить сбор"),
         ):
@@ -296,6 +302,8 @@ class EventControl(SafeView):
 
     async def handle(self, interaction, key):
         bot, number = self.bot, self.number
+        if self.owner is not None and interaction.user.id != self.owner:
+            raise ValueError("Откройте собственное меню управления.")
         event = await bot.checked_event(interaction, number, manage=True)
         if key == "voice":
             config = await bot.call("registration", number)
@@ -310,28 +318,23 @@ class EventControl(SafeView):
                         (" ".join(f"<@{member}>" for member in sorted(ids)[:20]) or "—")
                         for label, ids in groups))
         elif key == "edit":
-            if not await bot.can_manage(interaction, event["organizer"]):
-                raise ValueError("Изменять сбор может его коллер или руководство.")
             await interaction.response.send_modal(EventForm(bot, event=number, defaults=dict(event)))
-        elif key == "slots":
-            if not await bot.can_manage(interaction, event["organizer"]):
-                raise ValueError("Изменять лимит может его коллер или руководство.")
-            await interaction.response.send_modal(SlotsForm(bot, number))
-        elif key in ("kick", "add", "remove", "late"):
+        elif key in ("slots", "reserve_limit"):
+            await interaction.response.send_modal(SlotsForm(bot, number, reserve=key == "reserve_limit"))
+        elif key in ("add", "remove", "to_main", "to_reserve", "remind"):
+            if key in ("add", "remove") and not await bot.can_manage(interaction,event["organizer"]):
+                raise ValueError("Модераторов назначают и снимают создатель и руководство.")
+            await interaction.response.send_modal(MemberSearch(bot, number, key))
+        elif key in ("kick", "late"):
             await reply(interaction, "Выберите участника.", MemberActionView(bot, number, key))
         else:
             async def commit(confirmed):
                 async with bot.event_lock(number):
                     row = await bot.checked_event(confirmed, number, manage=True)
-                    if key in ("completed", "cancelled", "tag", "remind") and not await bot.can_manage(confirmed, row["organizer"]):
+                    if key in ("completed", "cancelled") and not await bot.can_manage(confirmed, row["organizer"]):
                         raise ValueError("Действие доступно коллеру сбора или руководству.")
                     if key in ("tag", "quiet", "open"):
                         changed = await bot.call("registration_state", number, confirmed.user.id, key)
-                    elif key == "remind":
-                        now = int(time.time())
-                        changed = await bot.call("claim", number, row["revision"], f"dm:{now // 1800}", now)
-                        if changed:
-                            await bot.call("notify", number, key)
                     else:
                         changed = await bot.call("transition", number, key)
                     if changed:
@@ -347,30 +350,97 @@ class EventControl(SafeView):
 
 
 class SlotsForm(SafeModal, title="Количество слотов"):
-    capacity = discord.ui.TextInput(label="Новый лимит (1–500)", max_length=3)
+    capacity = discord.ui.TextInput(label="Новый лимит", max_length=3)
 
-    def __init__(self, bot, event):
+    def __init__(self, bot, event, *, reserve=False):
         super().__init__()
-        self.bot, self.event = bot, event
+        self.bot, self.event, self.reserve = bot, event, reserve
+        self.capacity.placeholder = "0–500, -1 без ограничения" if reserve else "1–500"
 
     async def on_submit(self, interaction):
-        if not self.capacity.value.isdecimal():
-            raise ValueError("Укажите целое число.")
-        limit = int(self.capacity.value)
+        try:
+            limit = int(self.capacity.value)
+        except ValueError:
+            raise ValueError("Укажите целое число.") from None
+        if not (-1 if self.reserve else 1) <= limit <= 500:
+            raise ValueError("Лимит за пределами допустимого диапазона.")
 
         async def commit(confirmed):
-            row = await self.bot.checked_event(confirmed, self.event, manage=True)
-            if not await self.bot.can_manage(confirmed, row["organizer"]):
-                raise ValueError("Изменять лимит может его коллер или руководство.")
-            config = await self.bot.call("registration", self.event)
-            keys = ("roles", "voice", "check_before", "check_after", "closes")
-            values = {key: config[key] for key in keys}
-            await self.bot.call("set_registration", self.event, confirmed.user.id,
-                                capacity=limit, confirm=True, **values)
-            self.bot.dirty.add(self.event)
+            async with self.bot.event_lock(self.event):
+                await self.bot.checked_event(confirmed, self.event, manage=True)
+                config = await self.bot.call("registration", self.event)
+                keys = ("roles", "voice", "check_before", "check_after", "closes")
+                values = {key: config[key] for key in keys}
+                if self.reserve:
+                    rows = await self.bot.call("lineup", self.event)
+                    if limit >= 0 and sum(row["reserved"] for row in rows) > limit:
+                        raise ValueError("Сначала освободите нужное число мест резерва.")
+                    extras = {key: config[key] for key in ("intervals", "embed_color", "image", "auto_check_close") if key in config}
+                    values["extras"] = extras | {"reserve_limit": limit if limit >= 0 else None}
+                await self.bot.call("set_registration", self.event, confirmed.user.id,
+                                    capacity=config["capacity"] if self.reserve else limit, confirm=True, **values)
+                self.bot.dirty.add(self.event)
             await reply(confirmed, "Лимит сохранён.")
-        await reply(interaction, "Игроки сверх нового лимита будут переведены в резерв. Подтвердить?",
+        await reply(interaction, "Подтвердить изменение лимита резерва?" if self.reserve else
+                    "Игроки сверх нового лимита будут переведены в резерв. Подтвердить?",
                     ConfirmView(interaction.user.id, commit))
+
+
+class MemberSearch(SafeModal, title="Участники сбора"):
+    query = discord.ui.TextInput(label="Ник или Static ID", required=False, max_length=80)
+
+    def __init__(self, bot, event, action):
+        super().__init__()
+        self.bot, self.event, self.action = bot, event, action
+
+    async def on_submit(self, interaction):
+        bot, number, action = self.bot, self.event, self.action
+        event = await bot.checked_event(interaction, number, manage=True)
+        if action in ("add", "remove") and not await bot.can_manage(interaction, event["organizer"]):
+            raise ValueError("Модераторов назначают и снимают создатель и руководство.")
+        assigned = set(await bot.call("moderators", number)) if action == "remove" else set()
+        players = await bot.call("lineup", number)
+        query = self.query.value.strip().casefold()
+        matches = [row for row in players if query in f"{row['name']} {row['static_id']}".casefold()
+                   and (action != "remove" or row["member"] in assigned)
+                   and (action != "to_main" or row["reserved"])
+                   and (action != "to_reserve" or not row["reserved"])]
+        if not matches:
+            return await reply(interaction, "Участники по этому запросу не найдены.")
+        view = SafeView(timeout=120)
+        owner = interaction.user.id
+        picker = discord.ui.Select(options=[discord.SelectOption(
+            label=f"{row['name']} · {row['static_id'] or 'без Static ID'}"[:100], value=str(row["member"]))
+            for row in matches[:25]], max_values=min(len(matches),25) if action in ("add","remove") else 1)
+
+        async def selected(choose):
+            if choose.user.id != owner:
+                raise ValueError("Это меню открыто другим пользователем.")
+            chosen = [int(value) for value in picker.values]
+
+            async def commit(confirmed):
+                async with bot.event_lock(number):
+                    latest = await bot.checked_event(confirmed, number, manage=True)
+                    if action in ("add","remove"):
+                        if not await bot.can_manage(confirmed, latest["organizer"]):
+                            raise ValueError("Назначение модераторов запрещено.")
+                        await bot.call("assign_moderators", number, confirmed.user.id, chosen, action == "add")
+                    elif action in ("to_main","to_reserve"):
+                        await bot.call("move_player", number,chosen[0],confirmed.user.id,reserve=action == "to_reserve")
+                    else:
+                        if chosen[0] not in {row["member"] for row in await bot.call("lineup",number)}:
+                            raise ValueError("Участник покинул сбор.")
+                        recipient = confirmed.guild.get_member(chosen[0]) or await confirmed.guild.fetch_member(chosen[0])
+                        await recipient.send(f"Напоминание о сборе «{latest['title']}» · <t:{latest['starts']}:F>",
+                                             allowed_mentions=QUIET)
+                        await bot.call("audit", latest["guild"], number, confirmed.user.id, f"Личное напоминание · {chosen[0]}")
+                    bot.dirty.add(number)
+                await reply(confirmed, "Действие выполнено.")
+            await reply(choose, "Подтвердить действие для выбранных участников?", ConfirmView(owner,commit))
+
+        picker.callback = selected
+        view.add_item(picker)
+        await reply(interaction, "Выберите участников." + (" Уточните поиск для остальных результатов." if len(matches)>25 else ""), view)
 
 
 class MemberActionView(SafeView):
@@ -382,22 +452,23 @@ class MemberActionView(SafeView):
             member = select.values[0]
 
             async def commit(confirmed):
-                row = await bot.checked_event(confirmed, number, manage=True)
-                if action == "kick":
-                    await bot.call("leave", number, member.id, confirmed.user.id)
-                    bot.dirty.add(number)
-                elif action == "late":
-                    if not isinstance(member, discord.Member) or member.bot or member.pending or member.guild.id != row["guild"]:
-                        raise ValueError("Выберите участника этого Discord-сервера.")
-                    await bot.call("signup", number, member.id, member.display_name,
-                                   [role.id for role in member.roles], added_by=confirmed.user.id)
-                    bot.dirty.add(number)
-                else:
-                    if not await bot.can_manage(confirmed, row["organizer"]):
-                        raise ValueError("Назначать модераторов может коллер сбора или руководство.")
-                    if not isinstance(member, discord.Member) or member.bot:
-                        raise ValueError("Выберите участника сервера.")
-                    await bot.call("assign", number, confirmed.user.id, member.id, action == "add")
+                async with bot.event_lock(number):
+                    row = await bot.checked_event(confirmed, number, manage=True)
+                    if action == "kick":
+                        await bot.call("leave", number, member.id, confirmed.user.id)
+                        bot.dirty.add(number)
+                    elif action == "late":
+                        if not isinstance(member, discord.Member) or member.bot or member.pending or member.guild.id != row["guild"]:
+                            raise ValueError("Выберите участника этого Discord-сервера.")
+                        await bot.call("signup", number, member.id, member.display_name,
+                                       [role.id for role in member.roles], added_by=confirmed.user.id)
+                        bot.dirty.add(number)
+                    else:
+                        if not await bot.can_manage(confirmed, row["organizer"]):
+                            raise ValueError("Назначать модераторов может коллер сбора или руководство.")
+                        if not isinstance(member, discord.Member) or member.bot:
+                            raise ValueError("Выберите участника сервера.")
+                        await bot.call("assign", number, confirmed.user.id, member.id, action == "add")
                 await reply(confirmed, "Действие выполнено.")
             await reply(interaction, f"Подтвердите действие для <@{member.id}>.",
                         ConfirmView(interaction.user.id, commit))
@@ -509,10 +580,10 @@ async def maintenance(bot, now):
                 if not event or not await bot.call("guild_enabled", event["guild"]):
                     continue
                 settings = await bot.call("settings", event["guild"])
-                if event["state"] != "active" or not settings.get("private_reminders_enabled", False):
+                kind = item["kind"]
+                if event["state"] != "active" or (kind != "closed" and not settings.get("private_reminders_enabled", False)):
                     continue
                 user = bot.get_user(item["member"]) or await bot.fetch_user(item["member"])
-                kind = item["kind"]
                 if kind.startswith("private:"):
                     text = f"Начало сбора · <t:{event['starts']}:R>."
                 elif kind in NOTICES:
@@ -532,7 +603,6 @@ async def maintenance(bot, now):
                 if not await bot.call("guild_enabled", guild.id):
                     continue
                 try:
-                    await update_panel(bot, guild)
                     settings = await bot.call("settings", guild.id)
                     local = datetime.fromtimestamp(now, ZoneInfo(settings["zone"]))
                     weekly = settings["channels"].get("stats")
@@ -550,15 +620,12 @@ async def maintenance(bot, now):
 def register_control(bot):
     tree = bot.tree
 
-    @tree.command(name="центр_управления", description="Установить или обновить закрытую панель")
+    @tree.command(name="центр_управления", description="Показать настройки владельца")
     @app_commands.guild_only()
     async def panel(interaction: discord.Interaction):
-        await guard(bot, interaction, 3)
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        lock = bot.event_lock(("panel", interaction.guild_id))
-        async with lock:
-            await update_panel(bot, interaction.guild, install=True)
-        await reply(interaction, "Панель управления готова.")
+        await bot.require_owner(interaction.user.id)
+        await reply(interaction, "Глобальные настройки доступны через /настройки и Windows. "
+                    "Управление отдельным сбором открывается из его карточки.")
 
     @tree.command(name="управление", description="Открыть управление конкретным сбором")
     @app_commands.guild_only()
@@ -584,7 +651,7 @@ def register_control(bot):
                         {"title": название, "kind": название})
             await interaction.response.send_modal(CreateEventForm(bot, defaults=data))
         elif действие.value == "save":
-            event = await bot.checked_event(interaction, номер, manage=True)
+            event = await bot.checked_event(interaction, номер, manage=True, active_only=False)
             data = dict(event) | await bot.call("registration", номер)
             await bot.call("edit_template", guild, название, data)
             await reply(interaction, "Шаблон сохранён.")

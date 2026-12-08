@@ -31,7 +31,7 @@ PAGES = ("Главная", "Сборы", "Календарь", "Состав с�
          "Настройки", "Журнал действий", "История")
 MONTHS = ("Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август",
           "Сентябрь", "Октябрь", "Ноябрь", "Декабрь")
-CHANNEL_KEYS = {"public": "Канал игроков", "control": "Канал коллеров", "history": "История",
+CHANNEL_KEYS = {"public": "Канал обычных сборов", "capt": "Канал каптов", "control": "Канал коллеров", "history": "История",
                 "stats": "Статистика", "audit": "Журнал", "voice": "Голосовой канал"}
 ROLE_KEYS = {"family": "Участники семьи", "notify": "Роли уведомлений", "statistics": "Роли статистики", "caller": "Коллеры", "lead": "Руководство", "admin": "Администраторы"}
 STYLE = """
@@ -174,6 +174,7 @@ class Bars(QWidget):
 class GarpiWindow(BaseWindow):
     def __init__(self, store, directory, *, smoke=False):
         QMainWindow.__init__(self)
+        self.smoke = smoke
         self.store, self.directory = store, directory
         self.worker = self.job = None
         self.restart = self.exit_requested = False
@@ -287,8 +288,16 @@ class GarpiWindow(BaseWindow):
     def local_date(self, stamp):
         return datetime.fromtimestamp(stamp, self.zone())
 
+    def owner_access(self):
+        return self.smoke or bool(self.status == "Подключён" and
+                                  self.inventory.get(self.current_guild(), {}).get("owner_access"))
+
     def navigate(self, index):
         if index >= 0:
+            if PAGES[index] in ("Каналы и права", "Оформление", "Настройки", "Журнал действий") and not self.owner_access():
+                self.nav.setCurrentRow(PAGES.index("Подключения"))
+                self.connection_status["Discord"].setText("Глобальные настройки доступны владельцу Cramer после подключения.")
+                return
             self.stack.setCurrentIndex(index)
             self.refresh()
 
@@ -321,6 +330,10 @@ class GarpiWindow(BaseWindow):
             self.family_sync_note.setText(f"Discord · {state}. Показан последний сохранённый состав.")
 
     def refresh(self):
+        current = PAGES[self.stack.currentIndex()]
+        if current in ("Каналы и права", "Оформление", "Настройки", "Журнал действий") and not self.owner_access():
+            self.go("Подключения")
+            return
         self.discord_badge.setText(f"● Discord · {self.status}")
         self.telegram_badge.setText(f"● Telegram · {self.telegram_status}")
         self.discord_badge.setStyleSheet("color:#4ee38a" if self.status == "Подключён" else "")
@@ -512,7 +525,6 @@ class GarpiWindow(BaseWindow):
         if page != "Коллеры":
             bar.addWidget(self.button("Фильтры", lambda: self.list_filter_dialog(page), True))
         if page == "Сборы":
-            bar.addWidget(self.button("Опубликовать панель", self.publish_panel))
             bar.addWidget(self.button("+ Создать сбор", lambda: self.event_form(), True))
         elif page == "Состав семьи":
             bar.addWidget(self.button("Обновить", self.refresh_family))
@@ -681,7 +693,8 @@ class GarpiWindow(BaseWindow):
         dialog, form = self.form_dialog("Фильтры")
         if page in ("Сборы", "История"):
             status = self.combo([("Все", ""), ("Открыт", "active"), ("Завершён", "completed"), ("Отменён", "cancelled")])
-            kind = QLineEdit(current.get("kind", ""))
+            kind = self.combo([("Все типы",""),("Обычные сборы","regular"),("Капты","capt")])
+            kind.setCurrentIndex(max(0,kind.findData(current.get("event_type",""))))
             organizer = QLineEdit(current.get("organizer", ""))
             days = PageSpinBox()
             days.setRange(0, 3650)
@@ -691,7 +704,7 @@ class GarpiWindow(BaseWindow):
             for name, field in (("Статус", status), ("Тип", kind), ("Организатор", organizer), ("Последние дни", days)):
                 form.addRow(name, field)
             if self.accept(dialog, form):
-                current.update(status=status.currentData(), kind=kind.text(), organizer=organizer.text(), days=days.value())
+                current.update(status=status.currentData(), event_type=kind.currentData(), organizer=organizer.text(), days=days.value())
         else:
             rank = QLineEdit(current.get("rank", ""))
             form.addRow("Ранг", rank)
@@ -728,7 +741,7 @@ class GarpiWindow(BaseWindow):
                     continue
                 if cfg.get("status") and cfg["status"] != row["state"]:
                     continue
-                if cfg.get("kind", "").casefold() not in row["kind"].casefold():
+                if cfg.get("event_type") and cfg["event_type"] != row["event_type"]:
                     continue
                 if cfg.get("organizer", "").casefold() not in row["organizer_name"].casefold():
                     continue
@@ -764,6 +777,9 @@ class GarpiWindow(BaseWindow):
             content.addWidget(label("Нет данных по выбранным условиям.", "muted"))
 
     def clear_history_dialog(self):
+        if not self.owner_access():
+            self.warn("Очистка истории доступна владельцу Cramer.")
+            return
         guild = self.current_guild()
         if not guild:
             self.warn("Выберите сервер Discord.")
@@ -1064,11 +1080,13 @@ class GarpiWindow(BaseWindow):
         tools = horizontal(body)
         self.stats_kind = QLineEdit()
         self.stats_kind.setPlaceholderText("Название сбора")
+        self.stats_event_type = self.combo([("Все типы",None),("Обычные сборы","regular"),("Капты","capt")])
         self.stats_caller = QLineEdit()
         self.stats_caller.setPlaceholderText("Имя коллера")
         tools.addWidget(self.stats_kind)
         tools.addWidget(self.stats_caller)
         tools.addWidget(self.stats_role)
+        tools.addWidget(self.stats_event_type)
         self.stats_metrics = horizontal(body)
         card, box = frame()
         box.addWidget(label("Активность по дням", "title"))
@@ -1088,6 +1106,7 @@ class GarpiWindow(BaseWindow):
             widget.textChanged.connect(self.draw_stats)
         self.stats_member.currentTextChanged.connect(self.draw_stats)
         self.stats_role.currentIndexChanged.connect(self.draw_stats)
+        self.stats_event_type.currentIndexChanged.connect(self.draw_stats)
         self.change_period()
 
     def change_period(self):
@@ -1113,7 +1132,9 @@ class GarpiWindow(BaseWindow):
         begin, end = date_bounds(first, last, zone.key)
         guild = self.current_guild()
         kind, caller = self.stats_kind.text().casefold(), self.stats_caller.text().casefold()
+        category = self.stats_event_type.currentData()
         rows = [row for row in self.store.analytics(guild, begin, end, role=self.stats_role.currentData()) if row["state"] == "completed"
+                and (not category or row["event_type"] == category)
                 and kind in row["title"].casefold() and caller in row["organizer_name"].casefold()]
         member = self.stats_member.currentData()
         if self.stats_member.findText(self.stats_member.currentText()) < 0:
@@ -1319,6 +1340,11 @@ class GarpiWindow(BaseWindow):
         selected_roles = data.get("roles", settings.get("family_roles", []))
         values["roles"] = self.role_picker(choices, selected_roles)
         form.addRow("Допустимые роли", values["roles"])
+        event_type = self.combo([("Обычный сбор", "regular"), ("Капт", "capt")])
+        event_type.setCurrentIndex(max(0,event_type.findData(data.get("event_type","regular"))))
+        event_type.setEnabled(not data.get("id"))
+        values["event_type"] = event_type
+        form.addRow("Тип публикации", event_type)
         cutoff = PageSpinBox()
         cutoff.setRange(-1, 1440)
         cutoff.setSpecialValueText("Вручную")
@@ -1430,10 +1456,11 @@ class GarpiWindow(BaseWindow):
                 continue
             if not self.event_preview(guild, fields, event):
                 continue
+            target = "capt" if fields["event_type"] == "capt" else "public"
             def publish():
                 self.network(lambda worker: worker.desktop_event(guild, fields, event), lambda _: self.refresh(),
-                             lambda error: self.route_error("public", error), operation="Публикация сбора")
-            if event or self.ready_to_publish(guild, "public", publish):
+                             lambda error: self.route_error(target, error), operation="Публикация сбора")
+            if event or self.ready_to_publish(guild, target, publish):
                 publish()
             return
 
@@ -1572,9 +1599,9 @@ class GarpiWindow(BaseWindow):
         extra = QWidget()
         extra_box = QVBoxLayout(extra)
         extra_box.setContentsMargins(0,0,0,0)
-        for key in ("public", "control", "voice", "history", "stats", "audit"):
-            title = {"public": "Публикация сборов", "control": "Управление сборами"}.get(key, CHANNEL_KEYS[key])
-            box = channel_box if key in ("public", "control", "voice") else extra_box
+        for key in ("public", "capt", "control", "voice", "history", "stats", "audit"):
+            title = {"public": "Канал обычных сборов", "capt": "Канал каптов", "control": "Прежний канал / файлы оформления"}.get(key, CHANNEL_KEYS[key])
+            box = channel_box if key in ("public", "capt", "voice") else extra_box
             box.addWidget(label(title))
             picker = self.channels[key] = self.combo([])
             picker.setEditable(True)
@@ -1825,8 +1852,8 @@ class GarpiWindow(BaseWindow):
             selected = settings.get(settings_keys[key], []) if key in settings_keys else settings["access"].get(key, [])
             if key == "caller" and settings["organizer_role"]:
                 selected = [*selected, settings["organizer_role"]]
-            selected = draft_roles.get(key, selected)
-            options = inventory.get("roles", [])
+            selected = [role for role in draft_roles.get(key, selected) if role != guild]
+            options = [(role,name) for role,name in inventory.get("roles", []) if role != guild]
             colors = inventory.get("role_colors", {})
             valid_ids = {role for role, _ in options}
             item = self.role_picker(options, selected)
@@ -1941,8 +1968,8 @@ class GarpiWindow(BaseWindow):
         if not guild or not self.inventory.get(guild, {}).get("available", guild in self.inventory):
             self.warn("Загрузите данные выбранного сервера Discord.")
             return
-        if not values["public"] or not values["control"]:
-            self.channel_feedback("Выберите канал публикации и закрытый канал коллеров.", failed=True)
+        if not (values["public"] or values["capt"]):
+            self.channel_feedback("Выберите канал обычных сборов или каптов.", failed=True)
             return
         unique = [value for value in values.values() if value]
         if len(set(unique)) != len(unique):
@@ -1998,6 +2025,11 @@ class GarpiWindow(BaseWindow):
             self.guided_warning("Discord-бот не подключён.", "Подключения", lambda: self.go("Подключения"))
             return False
         saved_routes = self.store.settings(guild)["channels"]
+        if not self.owner_access():
+            if saved_routes.get(key):
+                return True
+            self.warn("Канал публикации должен настроить владелец системы.")
+            return False
         try:
             pending = self.channel_values()
         except ValueError as error:
@@ -2016,7 +2048,7 @@ class GarpiWindow(BaseWindow):
             return False
         saved = pending[key]
         if not saved:
-            target = "канал управления сборами" if key == "control" else "канал публикации сборов"
+            target = {"control":"канал управления", "capt":"канал каптов"}.get(key,"канал обычных сборов")
             self.route_error(key, f"Не выбран {target}.")
             return False
         return True
@@ -2504,6 +2536,7 @@ class GarpiWindow(BaseWindow):
 
     def setup_settings(self):
         body = self.bodies["Настройки"]
+        self.settings_card(body, "Владелец системы", "Discord User ID", self.system_owner_dialog)
         self.settings_card(body, "Профиль Discord-бота", "Имя Cramer и аватар Discord", self.discord_identity)
         self.in_tray = QCheckBox()
         self.in_tray.setChecked(self.preferences.value("tray", True, type=bool))
@@ -2518,6 +2551,25 @@ class GarpiWindow(BaseWindow):
             self.settings_card(body, title, text, callback)
         self.settings_status = label("", "muted")
         body.addWidget(self.settings_status)
+
+    def system_owner_dialog(self):
+        if not self.owner_access():
+            return
+        guild = self.current_guild()
+        dialog, form = self.form_dialog("Владелец системы")
+        current = self.store.owner_id()
+        identifier = QLineEdit(str(current) if current else "")
+        form.addRow("Discord User ID", identifier)
+        form.addRow(label("Пока ID не задан, владельцем является владелец приложения Discord. "
+                          "При переносе доступа Windows требует запуск от учётных данных приложения нового владельца.", "muted"))
+        if self.accept(dialog, form):
+            value = identifier.text().strip()
+            if not value.isascii() or not value.isdecimal() or not 0 < int(value) < 2**63:
+                self.warn("Введите корректный Discord User ID.")
+                return
+            if self.confirm_dialog("Доступ владельца", "Сохранить указанный Discord User ID как владельца системы?"):
+                self.network(lambda worker: worker.set_system_owner(guild, int(value)),
+                             lambda _: self.load_inventory(), self.warn, operation="Назначение владельца")
 
     def startup_settings(self):
         dialog, form = self.form_dialog("Запуск")
@@ -2562,12 +2614,22 @@ class GarpiWindow(BaseWindow):
             self.settings_status.setText("Параметры резервного копирования сохранены.")
 
     def restore_database(self):
-        if self.worker or self.job:
+        if not self.owner_access():
+            self.warn("Восстановление доступно владельцу Cramer.")
+            return
+        if self.job:
             self.warn("Перед восстановлением остановите ботов и дождитесь текущих операций.")
             return
         path, _ = QFileDialog.getOpenFileName(self, "Выберите копию", "", "SQLite (*.sqlite3)")
         if path and self.confirm_dialog("Восстановление", "Заменить базу после сохранения копии текущих данных?"):
-            self.submit(lambda: self.store.restore(path), lambda _: self.settings_status.setText("База восстановлена."))
+            def restore_stopped():
+                if self.worker:
+                    QTimer.singleShot(250, self, restore_stopped)
+                elif not self.exit_requested:
+                    self.submit(lambda: self.store.restore(path), lambda _: self.settings_status.setText("База восстановлена."))
+            if self.worker:
+                self.stop_bot()
+            restore_stopped()
 
     def reminder_settings(self):
         guild = self.current_guild()

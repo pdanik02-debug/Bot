@@ -19,19 +19,24 @@ QUIET = discord.AllowedMentions.none()
 
 
 class EventView(discord.ui.View):
-    def __init__(self, bot, event, kind="public", style=None, *, check_available=True, offer=False):
+    def __init__(self, bot, event, kind="public", style=None, *, check_available=True):
         super().__init__(timeout=None)
         from .render import button_specs, defaults
         self.bot = bot
         self.event = event
         buttons = list(button_specs(kind, style or defaults(kind)))
-        if offer and kind in ("public", "closed"):
-            buttons.append(("offer", "Занять предложенное место", 3, None))
         for action, label, color, emoji in buttons:
             button = discord.ui.Button(label=label, style=discord.ButtonStyle(color), emoji=emoji,
-                                       custom_id=f"garpi:{event}:{action}", disabled=action == "check" and not check_available)
+                                       custom_id=f"garpi:{event}:{action}", disabled=(action == "check" and not check_available) or (action == "join" and kind == "closed"))
 
             async def callback(interaction, action=action):
+                if action == "manage":
+                    from .control import show_event
+                    try:
+                        await show_event(bot, interaction, event)
+                    except ValueError as error:
+                        await feedback(interaction, str(error))
+                    return
                 await interaction.response.defer(ephemeral=True, thinking=True)
                 try:
                     message = await bot.player_action(interaction.guild, event, interaction.user, action)
@@ -86,10 +91,8 @@ class FamilyBot(commands.Bot):
         for event in await self.call("events"):
             if event["message"]:
                 if event["state"] == "active":
-                    self.add_view(EventView(self, event["id"], offer=True), message_id=event["message"])
+                    self.add_view(EventView(self, event["id"]), message_id=event["message"])
                 self.dirty.add(event["id"])
-        from .control import ControlView
-        self.add_view(ControlView(self))
         self.reminders.start()
 
     async def on_guild_join(self, guild):
@@ -179,7 +182,7 @@ class FamilyBot(commands.Bot):
         self.reminders.cancel()
         await super().close()
 
-    async def checked_event(self, interaction, number, *, manage=False):
+    async def checked_event(self, interaction, number, *, manage=False, active_only=True):
         if interaction.guild_id is None:
             raise ValueError("Действие доступно только на сервере.")
         await self.require_guild(interaction.guild_id)
@@ -187,17 +190,33 @@ class FamilyBot(commands.Bot):
         if not event:
             raise ValueError("Сбор не найден на этом сервере.")
         if manage:
-            if await self.tier(interaction) >= 2:
-                return event
-            if not (await self.tier(interaction) >= 1 and interaction.user.id == event["organizer"]
-                    or await self.call("manager", number, interaction.user.id)):
+            if active_only and event["state"] != "active":
+                raise ValueError("Управление доступно только для активного сбора.")
+            if not (await self.can_manage(interaction, event["organizer"])
+                    or event["state"] == "active" and await self.call("manager", number, interaction.user.id)):
                 raise ValueError("У вас нет полномочий для управления этим сбором.")
         return event
+
+    async def system_owner_id(self):
+        configured = await self.call("owner_id")
+        if configured:
+            return configured
+        application = self.application or await self.application_info()
+        return application.owner.id if application.owner else 0
+
+    async def require_owner(self, member):
+        if not member or member != await self.system_owner_id():
+            raise ValueError("Глобальные настройки доступны только владельцу Cramer.")
 
     async def tier(self, interaction):
         await self.require_guild(interaction.guild_id)
         settings = await self.call("settings", interaction.guild_id)
-        roles = {role.id for role in interaction.user.roles}
+        owner = await self.call("owner_id")
+        if not owner and self.application and self.application.owner:
+            owner = self.application.owner.id
+        if owner and interaction.user.id == owner:
+            return 3
+        roles = {role.id for role in interaction.user.roles} - {interaction.guild_id}
         access = settings["access"]
         if interaction.user.guild_permissions.manage_guild or roles.intersection(access.get("admin", [])):
             return 3
@@ -209,7 +228,7 @@ class FamilyBot(commands.Bot):
 
     async def can_manage(self, interaction, organizer=None):
         tier = await self.tier(interaction)
-        return tier >= 2 or tier == 1 and (organizer is None or organizer == interaction.user.id)
+        return tier >= 2 or (organizer is None and tier >= 1) or organizer == interaction.user.id
 
     async def player_action(self, guild, number, member, action):
         if not guild or not await self.call("guild_enabled", guild.id) or not await self.call("event", number, guild.id):
@@ -218,8 +237,8 @@ class FamilyBot(commands.Bot):
             raise ValueError("Регистрация доступна участникам сервера.")
         async with self.event_lock(number):
             settings = await self.call("settings", guild.id)
-            family = settings.get("family_roles", [])
-            if family and action == "join" and not {role.id for role in member.roles}.intersection(family):
+            family = set(settings.get("family_roles", [])) - {guild.id}
+            if action == "join" and not {role.id for role in member.roles}.intersection(family):
                 raise ValueError("Требуется роль участника семьи.")
             if action == "join":
                 reserve = await self.call("signup", number, member.id, member.display_name,
@@ -229,8 +248,12 @@ class FamilyBot(commands.Bot):
                 left = await self.call("leave", number, member.id)
                 message = "Вы покинули сбор." if left else "Вы не записаны на этот сбор."
             elif action == "ready":
-                ready = await self.call("ready", number, member.id)
-                message = "Готовность подтверждена." if ready else "Вы уже подтвердили готовность."
+                if await self.call("has_replacement_offer", number, member.id):
+                    await self.call("accept_replacement", number, member.id)
+                    message = "Предложенное место занято. Теперь можно отметиться."
+                else:
+                    ready = await self.call("ready", number, member.id)
+                    message = "Готовность подтверждена." if ready else "Вы уже подтвердили готовность."
             elif action == "offer":
                 await self.call("accept_replacement", number, member.id)
                 message = "Предложенное место занято. Теперь можно отметиться."
@@ -258,8 +281,7 @@ class FamilyBot(commands.Bot):
             await self.resolve_local_images(event["guild"], style)
         view = None
         if event["state"] == "active":
-            offer = await self.call("has_replacement_offer", event["id"])
-            view = EventView(self, event["id"], kind, style, offer=offer)
+            view = EventView(self, event["id"], kind, style)
         return {"embed": event_embed(event, config, [dict(row) for row in players], style),
                 "view": view, "content": status_text(style, kind)}
 
@@ -384,7 +406,7 @@ class FamilyBot(commands.Bot):
             try:
                 user = self.get_user(member) or await self.fetch_user(member)
                 await user.send(f"Освободилось место в сборе «{title}». Примите предложение до <t:{expires}:T> "
-                                f"кнопкой в карточке: https://discord.com/channels/{guild}/{channel}/{message}",
+                                f"кнопкой «Подтвердить готовность» в карточке: https://discord.com/channels/{guild}/{channel}/{message}",
                                 allowed_mentions=QUIET)
             except (discord.HTTPException, OSError):
                 LOG.warning("Личное предложение для сбора %s недоступно", number)
@@ -396,7 +418,7 @@ class FamilyBot(commands.Bot):
             try:
                 async with self.event_lock(number):
                     await self.refresh(number)
-            except discord.NotFound:
+            except (discord.NotFound, discord.Forbidden):
                 self.dirty.discard(number)
                 LOG.warning("Сообщение сбора №%s недоступно", number)
             except (discord.HTTPException, OSError):
@@ -450,6 +472,42 @@ def register(bot):
             raise ValueError("Укажите название и время сбора.")
         await interaction.response.defer(ephemeral=True, thinking=True)
         await submit_event(bot, interaction, название, время, мест, описание, defaults)
+
+    @tree.command(name="капт", description="Создать капт в отдельном канале")
+    @app_commands.guild_only()
+    async def create_capt(interaction: discord.Interaction):
+        from .control import CreateEventForm, guard
+        await guard(bot, interaction)
+        await interaction.response.send_modal(CreateEventForm(bot, defaults={"title": "Капт", "event_type": "capt"}))
+
+    @tree.command(name="выплата", description="Получить приватный файл выплаты за завершённый сбор")
+    @app_commands.guild_only()
+    async def contract(interaction: discord.Interaction, номер: int):
+        event = await bot.checked_event(interaction, номер)
+        if event["state"] != "completed" or not await bot.can_manage(interaction, event["organizer"]):
+            raise ValueError("Выплата доступна создателю завершённого сбора и руководству.")
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        from .discord_profiles import sync_directory
+        async with bot.event_lock(("directory",interaction.guild_id)):
+            if not interaction.guild.chunked:
+                await interaction.guild.chunk()
+            await sync_directory(bot, interaction.guild)
+        data, _ = await bot.call("contract_payout", interaction.guild_id, номер, interaction.user.id)
+        await interaction.followup.send(file=discord.File(io.BytesIO(data.encode("utf-8")),filename=f"contract-{номер}.txt"),
+                                       ephemeral=True, allowed_mentions=QUIET)
+
+    @contract.autocomplete("номер")
+    async def finished_contracts(interaction: discord.Interaction, current: str):
+        if not interaction.guild_id or not await bot.call("guild_enabled", interaction.guild_id):
+            return []
+        tier = await bot.tier(interaction)
+        rows = await bot.call("events", interaction.guild_id, False)
+        query = str(current).casefold()
+        choices = [app_commands.Choice(name=f"{row['title']} · №{row['id']}"[:100], value=row["id"])
+                   for row in reversed(rows) if row["state"] == "completed"
+                   and (tier >= 2 or row["organizer"] == interaction.user.id)
+                   and query in f"{row['title']} {row['id']}".casefold()]
+        return choices[:25]
 
     @tree.command(name="опубликовать_сбор", description="Восстановить публикацию сохранённого сбора")
     @app_commands.guild_only()
@@ -553,8 +611,7 @@ def register(bot):
     async def settings(interaction: discord.Interaction, пояс: str | None = None,
                        интервалы: str | None = None, тема: str | None = None, логотип: str | None = None,
                        организаторы: discord.Role | None = None, тест: bool | None = None):
-        if await bot.tier(interaction) < 3:
-            raise ValueError("Требуются права администратора Cramer.")
+        await bot.require_owner(interaction.user.id)
         updates = {}
         if пояс is not None:
             try:

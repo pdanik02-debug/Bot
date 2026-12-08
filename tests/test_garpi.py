@@ -114,8 +114,7 @@ class GarpiTests(unittest.TestCase):
             interaction = SimpleNamespace(user=user, guild_id=11)
             await bot.checked_event(interaction, self.event, manage=True)
             user.roles = []
-            with self.assertRaises(ValueError):
-                await bot.checked_event(interaction, self.event, manage=True)
+            await bot.checked_event(interaction, self.event, manage=True)
             user.roles = [SimpleNamespace(id=9)]
             await bot.checked_event(interaction, self.event, manage=True)
             await bot.close()
@@ -130,7 +129,8 @@ class GarpiTests(unittest.TestCase):
             self.store.message(self.event, 123)
             self.store.cards(self.event, 777, 456)
             guild = SimpleNamespace(id=11)
-            member = SimpleNamespace(id=55, display_name="Игрок", roles=[], bot=False, pending=False)
+            self.store.update_settings(11, family_roles=[8])
+            member = SimpleNamespace(id=55, display_name="Игрок", roles=[SimpleNamespace(id=8)], bot=False, pending=False)
             query = SimpleNamespace(data=f"gp:{self.event}:join", from_user=SimpleNamespace(id=777),
                                     answer=AsyncMock())
             channel = SimpleNamespace(get_partial_message=lambda _: SimpleNamespace(edit=discord_edit))

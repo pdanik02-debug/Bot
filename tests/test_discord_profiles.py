@@ -45,6 +45,7 @@ class DiscordProfileTests(unittest.TestCase):
             guild = gateway.guilds[0]
             member = guild.get_member(92)
             self.store.update_settings(100, family_roles=[101])
+            self.store.update_settings(200, family_roles=[201])
             self.store.save_rank_priorities(100, True, [102, 101])
             self.store.notes(100, 92, "Заметка администратора")
             event = self.event("Капт")
@@ -93,7 +94,7 @@ class DiscordProfileTests(unittest.TestCase):
             db.execute("PRAGMA user_version=9")
         migrated = Store(self.path)
         self.assertEqual({row["id"] for row in migrated.events(100)}, {first, second, third})
-        self.assertEqual(migrated.directory(100, member=92)[0]["static_id"], "001")
+        self.assertEqual(migrated.profile(100,92)["static_id"], "001")
         self.assertEqual(len(list(self.path.parent.glob("*.pre-2.2-*.sqlite3"))), 1)
 
     def test_windows_keeps_authored_numbers_and_selects_by_event_id(self):

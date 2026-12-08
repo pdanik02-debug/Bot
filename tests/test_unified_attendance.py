@@ -32,7 +32,7 @@ class UnifiedAttendanceTests(unittest.TestCase):
         for member in (12,13):
             self.store.checkin(event, member, now=self.start)
         self.store.transition(event, "completed")
-        self.store.update_settings(1, statistics_roles=[101])
+        self.store.update_settings(1, statistics_roles=[101], family_roles=[101,102])
         self.assertEqual(self.store.analytics(1)[0]["eligible"], 1)
         self.assertEqual(self.store.analytics(1)[0]["present"], 1)
         self.assertEqual(self.store.report(1, member=13)[0]["present"], 1)

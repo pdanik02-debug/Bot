@@ -17,6 +17,7 @@ class AcceptanceTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.store = Store(Path(folder.name) / "release.sqlite")
         self.starts = int(time.time())+1800
+        self.store.update_settings(10,family_roles=[8,9])
 
     def event(self, title="ТЕСТ 01"):
         event = self.store.create(guild=10, channel=11, organizer=1, role=0, title=title, description="",

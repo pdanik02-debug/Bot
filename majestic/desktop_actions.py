@@ -33,15 +33,28 @@ class DesktopActions:
             member = await guild.fetch_member(user.id)
         except discord.HTTPException:
             raise ValueError("Владелец приложения не найден на сервере Discord.") from None
-        if allow_disabled and not await self.bot.call("guild_enabled", guild.id):
-            settings = await self.bot.call("settings", guild.id)
-            admin = set(settings["access"].get("admin", []))
-            tier = 3 if member.guild_permissions.manage_guild or admin.intersection(role.id for role in member.roles) else 0
-        else:
-            tier = await self.bot.tier(SimpleNamespace(guild_id=guild.id, user=member))
-        if tier < (3 if administrator else 1):
-            raise ValueError("Владельцу приложения нужны соответствующие права в Cramer.")
+        owner = user.id == await self.bot.system_owner_id()
+        if administrator and not owner:
+            raise ValueError("Глобальные настройки доступны только владельцу Cramer.")
+        if owner:
+            if not allow_disabled:
+                await self.bot.require_guild(guild.id)
+            return member, 3
+        tier = await self.bot.tier(SimpleNamespace(guild_id=guild.id, user=member))
+        if tier < 1:
+            raise ValueError("Владельцу приложения Discord нужна роль коллера или руководителя.")
         return member, tier
+
+    async def set_system_owner(self, guild_id, member):
+        guild = self.resolve_guild(guild_id)
+        await self.operator(guild, administrator=True, allow_disabled=True)
+        try:
+            candidate = await guild.fetch_member(member)
+        except discord.HTTPException as error:
+            raise ValueError("Указанный пользователь не найден на выбранном сервере Discord.") from error
+        if candidate.bot:
+            raise ValueError("Владельцем системы должен быть пользователь Discord.")
+        await self.bot.call("save_owner_id", member)
 
     async def toggle_guild(self, guild_id, enabled):
         guild = self.resolve_guild(guild_id)
@@ -112,16 +125,16 @@ class DesktopActions:
         if missing:
             raise ValueError("Выбранные роли больше недоступны в Discord: " + ", ".join(missing) +
                              ". Снимите недействительные привязки.")
-        if not routes.get("public") or not routes.get("control"):
-            raise ValueError("Выберите канал публикации и закрытый канал коллеров.")
+        if not (routes.get("public") or routes.get("capt")):
+            raise ValueError("Выберите канал обычных сборов или каптов.")
+        prior = await self.bot.call("settings", guild_id)
         for key, identifier in routes.items():
-            if not identifier:
+            if not identifier or identifier == prior["channels"].get(key):
                 continue
             channel = guild.get_channel(identifier)
             types = (discord.VoiceChannel, discord.StageChannel) if key == "voice" else (discord.TextChannel,)
             if not isinstance(channel, types):
                 raise ValueError(f"Канал {identifier} отсутствует на выбранном сервере или имеет неподходящий тип.")
-        prior = await self.bot.call("settings", guild_id)
         access = {key: values for key, values in roles.items() if key in ("caller", "lead", "admin")}
         role_settings = {"family_roles": roles["family"], "notification_roles": roles.get("notify", []),
                          "statistics_roles": roles.get("statistics", [])}
@@ -162,7 +175,7 @@ class DesktopActions:
             if settings["organizer_role"]:
                 leaders.add(settings["organizer_role"])
         players = set(choices["family"] if choices is not None else settings.get("family_roles", []))
-        purposes = {"public": "Публикация сборов", "control": "Управление сборами", "voice": "Голосовой канал",
+        purposes = {"public": "Канал обычных сборов", "capt": "Канал каптов", "control": "Управление сборами", "voice": "Голосовой канал",
                     "history": "История", "stats": "Статистика", "audit": "Журнал"}
         for key, value in routes.items():
             if not value:
@@ -197,6 +210,8 @@ class DesktopActions:
     async def save_rank_priorities(self, guild_id, enabled, roles):
         guild = self.resolve_guild(guild_id)
         member, _ = await self.operator(guild, administrator=True)
+        if guild.id in roles:
+            raise ValueError("Роль @everyone не участвует в приоритетах.")
         changed = await self.bot.call("save_rank_priorities", guild.id, enabled, roles, member.id)
         self.bot.dirty.update(changed)
 
@@ -289,8 +304,10 @@ class DesktopActions:
         member, tier = await self.operator(guild)
         settings = await bot.call("settings", guild_id)
         channel = None
+        event_type = fields.get("event_type", "regular")
         if not number:
-            channel = await configured_text_channel(bot, guild, settings["channels"].get("public"), "public")
+            target = "capt" if event_type == "capt" else "public"
+            channel = await configured_text_channel(bot, guild, settings["channels"].get(target), target)
         if fields["voice"] and not isinstance(guild.get_channel(fields["voice"]),
                                                (discord.VoiceChannel, discord.StageChannel)):
             raise ValueError("Выбранный голосовой канал недоступен.")
@@ -307,7 +324,8 @@ class DesktopActions:
                 raise ValueError(f"Канал #{channel.name} · бот не может упомянуть роль «{chosen_role.name}».")
             if not guild.chunked:
                 await guild.chunk()
-            restrictions = [set(value) for value in (fields["roles"], settings.get("family_roles", [])) if value]
+            family = set(settings.get("family_roles", [])) - {guild.id}
+            restrictions = [family] + ([set(fields["roles"])] if fields["roles"] else [])
             members = [(item.id, item.display_name) for item in guild.members
                        if not item.bot and not item.pending
                        and all(roles.intersection(role.id for role in item.roles) for roles in restrictions)]
@@ -320,7 +338,7 @@ class DesktopActions:
                 config["closes"] = fields["starts"] - minutes*60 if minutes >= 0 else None
             number = await bot.call("create", guild=guild_id, channel=channel.id, organizer=member.id,
                                     role=fields["role"], emergency=False, mandatory=False, members=members,
-                                    member_roles=member_roles, registration=config, **data)
+                                    member_roles=member_roles, registration=config, event_type=event_type, **data)
             await bot.call("audit", guild_id, number, member.id, "Создан сбор из Windows")
             try:
                 await publish(bot, number, channel, chosen_role, settings)

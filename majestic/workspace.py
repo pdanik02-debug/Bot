@@ -52,7 +52,7 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 12:
+            if version == 13:
                 return
             path = Path(self.path)
             if version >= 9 or db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
@@ -134,9 +134,12 @@ class WorkspaceData:
                 SELECT p.* FROM participation p JOIN events e ON e.id=p.event
                 LEFT JOIN settings s ON s.guild=e.guild
                 LEFT JOIN event_member_roles m ON m.event=p.event AND m.member=p.member
-                WHERE COALESCE(json_array_length(s.data,'$.statistics_roles'),0)=0 OR EXISTS(
+                WHERE (m.event IS NULL OR json_array_length(m.roles)=0 OR EXISTS(SELECT 1 FROM json_each(s.data,'$.family_roles') family
+                    JOIN json_each(m.roles) actual ON actual.value=family.value
+                    WHERE family.value<>e.guild))
+                AND (COALESCE(json_array_length(s.data,'$.statistics_roles'),0)=0 OR EXISTS(
                     SELECT 1 FROM json_each(s.data,'$.statistics_roles') wanted
-                    JOIN json_each(m.roles) actual ON actual.value=wanted.value)""")
+                    JOIN json_each(m.roles) actual ON actual.value=wanted.value AND wanted.value<>e.guild))""")
             db.execute("""CREATE TABLE IF NOT EXISTS replacement_runs(event INTEGER PRIMARY KEY REFERENCES events,
                 stamp INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS replacement_offers(event INTEGER REFERENCES events,
@@ -151,7 +154,19 @@ class WorkspaceData:
                 nickname, static, _ = parse_nickname(row["server_nickname"])
                 db.execute("UPDATE discord_profiles SET nickname=?,static_id=? WHERE guild=? AND member=?",
                            (nickname, static, row["guild"], row["member"]))
-            db.execute("PRAGMA user_version=12")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(events)")}
+            if "event_type" not in columns:
+                db.execute("ALTER TABLE events ADD COLUMN event_type TEXT NOT NULL DEFAULT 'regular'")
+                db.execute("UPDATE events SET event_type='capt' WHERE kind='Капт' COLLATE NOCASE")
+            db.execute("""CREATE TABLE IF NOT EXISTS system_owner(
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), member INTEGER NOT NULL)""")
+            db.execute("""UPDATE directory_members AS d SET family=EXISTS(
+                SELECT 1 FROM discord_profiles p JOIN settings s ON s.guild=p.guild
+                JOIN json_each(p.roles) actual JOIN json_each(s.data,'$.family_roles') allowed
+                WHERE p.guild=d.guild AND p.member=d.member AND allowed.value<>d.guild
+                      AND CAST(actual.key AS INTEGER)=allowed.value)""")
+            db.execute("PRAGMA user_version=13")
+
 
 
     def restore(self, source):
@@ -188,9 +203,7 @@ class WorkspaceData:
             return db.execute("""
                 WITH players AS (
                   SELECT guild,member,name,rank,avatar,caller,family FROM directory_members
-                  UNION ALL
-                  SELECT m.guild,m.member,m.name,'','',0,1 FROM members m
-                  WHERE NOT EXISTS(SELECT 1 FROM directory_snapshots d WHERE d.guild=m.guild)
+
                 )
                 SELECT d.guild,d.member,d.name,d.avatar,d.caller,d.family,
                     COALESCE((SELECT json_extract(role.value, '$[0]')
@@ -210,7 +223,8 @@ class WorkspaceData:
                 LEFT JOIN discord_profiles dp USING(guild,member)
                 LEFT JOIN profile_overrides o USING(guild,member)
                 LEFT JOIN settings ON settings.guild=d.guild
-                WHERE (? IS NULL OR d.guild=?) AND CASE WHEN ? THEN d.caller=1 ELSE d.family=1 END
+                WHERE (? IS NULL OR d.guild=?) AND CASE WHEN ? THEN d.caller=1 ELSE d.family=1 AND EXISTS(
+                    SELECT 1 FROM json_each(settings.data,'$.family_roles') roles WHERE roles.value<>d.guild) END
                   AND (? IS NULL OR d.member=?)
                 ORDER BY COALESCE(dp.nickname,NULLIF(p.nickname,''),d.name) COLLATE NOCASE
             """, (guild, guild, callers, member, member)).fetchall()
@@ -338,12 +352,24 @@ class WorkspaceData:
             return dict(db.execute("SELECT page,message FROM event_pages WHERE event=?", (event,)))
 
     def templates(self, guild):
-        defaults = {name: {"title": name, "kind": name, "place": "Штаб", "capacity": slots}
+        defaults = {name: {"title": name, "kind": name, "place": "Штаб", "capacity": slots,
+                           "event_type": "capt" if name == "Капт" else "regular"}
                     for name, slots in STANDARD_TEMPLATES.items()}
         with self.db() as db:
             for row in db.execute("SELECT name FROM template_tombstones WHERE guild=?", (guild,)):
                 defaults.pop(row[0], None)
         return defaults | self.template(guild)
+
+    def owner_id(self):
+        with self.db() as db:
+            row = db.execute("SELECT member FROM system_owner WHERE singleton=1").fetchone()
+            return row[0] if row else 0
+
+    def save_owner_id(self, member):
+        if not 0 < member < 2**63:
+            raise ValueError("Введите корректный Discord User ID.")
+        with self.db() as db:
+            db.execute("INSERT OR REPLACE INTO system_owner VALUES(1,?)", (member,))
 
     def edit_template(self, guild, name, data=None, *, previous=None, delete=False):
         with self.db() as db:
