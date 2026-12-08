@@ -1,7 +1,11 @@
 """Shared mouse-wheel and popup behavior for the Windows interface."""
-from PySide6.QtCore import QCoreApplication, QPoint, Qt
-from PySide6.QtGui import QWheelEvent
-from PySide6.QtWidgets import QAbstractScrollArea, QComboBox, QDateEdit, QDateTimeEdit, QListView, QSpinBox
+from PySide6.QtCore import QCoreApplication, QPoint, QSize, Qt
+from PySide6.QtGui import QColor, QFontMetrics, QWheelEvent
+from PySide6.QtWidgets import (
+    QAbstractScrollArea, QCheckBox, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
+    QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QPushButton,
+    QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
+)
 
 
 def scroll_page(widget, event):
@@ -111,3 +115,142 @@ def fitted_dialog(parent, title, preferences, key, size=None):
     dialog.setWindowTitle(title)
     dialog.finished.connect(lambda _: preferences.setValue("dialogs/" + key, dialog.size()))
     return dialog
+
+
+class MultiChoice(QWidget):
+    """Compact selection field with an isolated, searchable editing dialog."""
+
+    def __init__(self, names, selected=(), *, colors=None, details=None, avatars=None,
+                 avatar_loader=None, title="Выбор ролей", noun="роли"):
+        super().__init__()
+        self.names = dict(names)
+        self.selected = list(dict.fromkeys(selected))
+        self.colors = colors or {}
+        self.details = details or {}
+        self.avatars = avatars or {}
+        self.avatar_loader = avatar_loader
+        self.title, self.noun = title, noun
+        self.names.update({key: f"Недоступно · ID {key}" for key in self.selected if key not in self.names})
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.chips = QHBoxLayout()
+        layout.addLayout(self.chips)
+        button = QPushButton(f"Выбрать {noun} ▾")
+        button.clicked.connect(self.edit)
+        layout.addWidget(button)
+        self.update_chips()
+
+    def add_selection(self, key):
+        self.names.setdefault(key, f"Discord ID {key}")
+        if key not in self.selected:
+            self.selected.append(key)
+            self.update_chips()
+
+    def update_chips(self):
+        while self.chips.count():
+            item = self.chips.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for key in self.selected[:2]:
+            name = self.names[key]
+            button = QPushButton(self.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 105) + " ×")
+            button.setToolTip(name)
+            button.setAccessibleName("Убрать " + name)
+            button.clicked.connect(lambda _checked=False, identifier=key: self.remove_selection(identifier))
+            self.chips.addWidget(button)
+        if len(self.selected) > 2:
+            counter = QPushButton(f"+{len(self.selected)-2}")
+            counter.clicked.connect(self.edit)
+            self.chips.addWidget(counter)
+        self.chips.addStretch()
+
+    def remove_selection(self, key):
+        self.selected.remove(key)
+        self.update_chips()
+
+    def edit(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(self.title)
+        screen = self.screen().availableGeometry()
+        width = min(680, screen.width()-32)
+        row_height = max(30, QFontMetrics(self.font()).height()+10)
+        dialog.resize(width, min(row_height*12+147, screen.height()-48))
+        layout = QVBoxLayout(dialog)
+        heading = QLabel(self.title, objectName="title")
+        layout.addWidget(heading)
+        search = QLineEdit()
+        search.setPlaceholderText(f"Поиск · {self.noun}")
+        layout.addWidget(search)
+        count = QLabel()
+        layout.addWidget(count)
+        items = QListWidget()
+        items.setStyleSheet(LIST_STYLE)
+        items.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        layout.addWidget(items, 1)
+        checks = {}
+        for key, name in self.names.items():
+            item = QListWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, name)
+            items.addItem(item)
+            row = QWidget()
+            cells = QHBoxLayout(row)
+            cells.setContentsMargins(7, 1, 4, 1)
+            check = checks[key] = QCheckBox()
+            check.setAccessibleName(name)
+            check.setStyleSheet("""
+                QCheckBox::indicator { width: 13px; height: 13px; border: 1px solid #777783; border-radius: 3px; }
+                QCheckBox::indicator:checked { background: #e7485d; border: 1px solid #fb7c8c; }
+            """)
+            check.setChecked(key in self.selected)
+            cells.addWidget(check)
+            if self.avatar_loader:
+                avatar = QLabel(name[:1], objectName="avatar")
+                avatar.setFixedSize(32, 32)
+                avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                cells.addWidget(avatar)
+                self.avatar_loader(avatar, self.avatars.get(key, ""))
+            text = QLabel(name + (f" · {self.details[key]}" if key in self.details else ""))
+            text.setTextFormat(Qt.TextFormat.PlainText)
+            text.setWordWrap(True)
+            text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            if key in self.colors and QColor(self.colors[key]).isValid():
+                text.setStyleSheet(f"color: {QColor(self.colors[key]).name()};")
+            cells.addWidget(text, 1)
+            item.setSizeHint(QSize(1, max(row_height, text.heightForWidth(max(90,width-105))+4)))
+            items.setItemWidget(item, row)
+
+        def checked():
+            return [key for key, check in checks.items() if check.isChecked()]
+
+        def filter_rows(term):
+            query = term.strip().casefold()
+            for index in range(items.count()):
+                item = items.item(index)
+                key = item.data(Qt.ItemDataRole.UserRole)
+                item.setHidden(query not in f"{self.names[key]} {self.details.get(key, '')} {key}".casefold())
+
+        def update_count():
+            count.setText(f"Выбрано: {len(checked())}")
+
+        def clear_all():
+            for check in checks.values():
+                check.setChecked(False)
+
+        controls = QDialogButtonBox()
+        controls.addButton("Очистить", QDialogButtonBox.ButtonRole.ResetRole).clicked.connect(clear_all)
+        controls.addButton("Отмена", QDialogButtonBox.ButtonRole.RejectRole)
+        apply = controls.addButton("Применить", QDialogButtonBox.ButtonRole.AcceptRole)
+        apply.setObjectName("primary")
+        controls.accepted.connect(dialog.accept)
+        controls.rejected.connect(dialog.reject)
+        layout.addWidget(controls)
+        search.textChanged.connect(filter_rows)
+        for check in checks.values():
+            check.toggled.connect(update_count)
+        items.itemClicked.connect(lambda item: checks[item.data(Qt.ItemDataRole.UserRole)].toggle())
+        update_count()
+        search.setFocus()
+        if dialog.exec():
+            self.selected = checked()
+            self.update_chips()

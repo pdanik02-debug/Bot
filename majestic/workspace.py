@@ -62,13 +62,21 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 14:
+            if version == 15:
                 return
             path = Path(self.path)
             if version >= 9 or db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
                     "SELECT 1 FROM settings LIMIT 1").fetchone():
-                release = "2.5" if version >= 13 else "2.2"
+                release = "2.6" if version >= 14 else "2.5" if version >= 13 else "2.2"
                 self.backup(path.with_name(f"{path.name}.pre-{release}-{time.time_ns()}.sqlite3"))
+            if version == 14:
+                db.execute("""UPDATE replacement_offers SET state='expired'
+                    WHERE state IN ('pending','released') AND event IN (SELECT id FROM events WHERE state='active')""")
+                for event in db.execute("SELECT * FROM events WHERE state='active' AND NOT EXISTS "
+                                        "(SELECT 1 FROM guild_registry g WHERE g.guild=events.guild AND g.disabled=1)").fetchall():
+                    self._rebalance(db, event)
+                db.execute("PRAGMA user_version=15")
+                return
             for statement in (*DDL, *GUILD_SCHEMA):
                 db.execute(statement)
             if version < 7:
@@ -200,7 +208,7 @@ class WorkspaceData:
                 db.execute(statement)
             for (event,) in db.execute("SELECT id FROM events WHERE state='completed'").fetchall():
                 self.freeze_finance(db,event)
-            db.execute("PRAGMA user_version=14")
+            db.execute("PRAGMA user_version=15")
 
 
 
@@ -333,7 +341,7 @@ class WorkspaceData:
     def event_detail(self, event):
         with self.db() as db:
             return db.execute("""
-                SELECT s.member,s.reserved,COALESCE(dp.nickname,m.name,CAST(s.member AS TEXT)) name,
+                SELECT s.member,s.reserved,dp.server_nickname,COALESCE(dp.nickname,m.name,CAST(s.member AS TEXT)) name,
                     COALESCE(dp.static_id,'') AS static_id,
                     EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member
                            AND method IN ('self','ready')) AS ready,

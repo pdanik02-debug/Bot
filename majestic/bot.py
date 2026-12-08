@@ -415,16 +415,8 @@ class FamilyBot(commands.Bot):
                     LOG.warning("Заявка %s ожидает отправки рекрутерам",number)
         from .control import maintenance
         await maintenance(self, now)
-        changes, offers = await self.call("process_replacements", now)
+        changes, _ = await self.call("process_replacements", now)
         self.dirty.update(changes)
-        for number, guild, channel, message, member, title, expires in offers:
-            try:
-                user = self.get_user(member) or await self.fetch_user(member)
-                await user.send(f"Освободилось место в сборе «{title}». Примите предложение до <t:{expires}:T> "
-                                f"кнопкой «Подтвердить готовность» в карточке: https://discord.com/channels/{guild}/{channel}/{message}",
-                                allowed_mentions=QUIET)
-            except (discord.HTTPException, OSError):
-                LOG.warning("Личное предложение для сбора %s недоступно", number)
         for event, slot in await asyncio.to_thread(lambda: list(self.store.pending(now, private=True))):
             async with self.event_lock(event["id"]):
                 if await self.call("claim", event["id"], event["revision"], f"private:{slot}", now):
@@ -466,34 +458,15 @@ def register(bot):
 
     @tree.command(name="сбор", description="Создать и опубликовать сбор")
     @app_commands.guild_only()
-    async def create(interaction: discord.Interaction, название: str | None = None,
-                     время: str | None = None, описание: str = "",
-                     мест: app_commands.Range[int, 1, 500] = 30, допуск: discord.Role | None = None,
-                     уведомление: discord.Role | None = None, голос: discord.VoiceChannel | None = None):
-        from .control import CreateEventForm, guard, submit_event
-        await guard(bot, interaction)
-        defaults = {}
-        if допуск:
-            defaults["roles"] = [допуск.id]
-        if уведомление:
-            defaults["role"] = уведомление.id
-        if голос:
-            defaults["voice"] = голос.id
-        if название is None and время is None:
-            await interaction.response.send_modal(CreateEventForm(
-                bot, defaults=defaults | {"capacity": мест, "description": описание}))
-            return
-        if not название or not время:
-            raise ValueError("Укажите название и время сбора.")
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        await submit_event(bot, interaction, название, время, мест, описание, defaults)
+    async def create(interaction: discord.Interaction):
+        from .event_wizard import open_event_wizard
+        await open_event_wizard(bot, interaction, "regular")
 
     @tree.command(name="капт", description="Создать капт в отдельном канале")
     @app_commands.guild_only()
     async def create_capt(interaction: discord.Interaction):
-        from .control import CreateEventForm, guard
-        await guard(bot, interaction)
-        await interaction.response.send_modal(CreateEventForm(bot, defaults={"title": "Капт", "event_type": "capt"}))
+        from .event_wizard import open_event_wizard
+        await open_event_wizard(bot, interaction, "capt")
 
     @tree.command(name="выплата", description="Получить приватный файл выплаты за завершённый сбор")
     @app_commands.guild_only()

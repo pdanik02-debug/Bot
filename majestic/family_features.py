@@ -69,24 +69,34 @@ class FamilyFeatures:
             LEFT JOIN discord_profiles p ON p.guild=e.guild AND p.member=f.member
             LEFT JOIN members m ON m.guild=e.guild AND m.member=f.member WHERE e.id=?""",(event,))
 
-    def finance_events(self,guild,search=""):
+    def payout_candidates(self, guild):
+        with self.db() as db:
+            return db.execute("""SELECT member,nickname,static_id,roles,server_nickname,avatar
+                FROM discord_profiles WHERE guild=? ORDER BY nickname COLLATE NOCASE,member""", (guild,)).fetchall()
+
+    def finance_events(self, guild, search="", *, kind=None, page=0):
         with self.db() as db:
             rows = db.execute("""SELECT e.*,COALESCE(p.nickname,m.name,CAST(e.organizer AS TEXT)) organizer_name,
                 (SELECT count(*) FROM finance_lineup f WHERE f.event=e.id) players,
-                EXISTS(SELECT 1 FROM bonus_exports b WHERE b.event=e.id) paid
+                EXISTS(SELECT 1 FROM bonus_exports b WHERE b.event=e.id) paid,
+                EXISTS(SELECT 1 FROM finalized_rosters f WHERE f.event=e.id) frozen
                 FROM events e LEFT JOIN discord_profiles p ON p.guild=e.guild AND p.member=e.organizer
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=e.organizer
-                WHERE e.guild=? AND e.state='completed' 
+                WHERE e.guild=? AND e.state='completed'
                 AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
-                ORDER BY e.completed_at DESC,e.id DESC""",(guild,)).fetchall()
-            return [row for row in rows if search.casefold() in row["title"].casefold()][:25]
+                ORDER BY COALESCE(e.completed_at,e.starts) DESC,e.id DESC""",(guild,)).fetchall()
+            matches = [row for row in rows if (kind is None or row["event_type"] == kind)
+                       and search.casefold() in row["title"].casefold()]
+            return matches[page*25:(page+1)*25], max(1, (len(matches)+24)//25)
 
     @staticmethod
     def _finance_rows(db,guild,event):
-        row=db.execute("""SELECT title FROM events WHERE guild=? AND id=? AND state='completed'
+        row=db.execute("""SELECT title,EXISTS(SELECT 1 FROM finalized_rosters f WHERE f.event=events.id) frozen FROM events WHERE guild=? AND id=? AND state='completed'
               AND NOT EXISTS(SELECT 1 FROM hidden_events WHERE event=events.id)""",(guild,event)).fetchone()
         if not row:
             raise ValueError("Выберите завершённое мероприятие этого сервера.")
+        if not row["frozen"]:
+            raise ValueError("В этой версии базы не сохранён достоверный итоговый состав мероприятия.")
         return row["title"],db.execute("SELECT * FROM finance_lineup WHERE event=? ORDER BY position,member",(event,)).fetchall()
 
     def finance_lineup(self,guild,event):

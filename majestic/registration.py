@@ -38,7 +38,7 @@ class Registration:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14):
+            if version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15):
                 return
             if version != 0:
                 raise RuntimeError("Неподдерживаемая версия базы данных.")
@@ -81,7 +81,6 @@ class Registration:
             row = self._active(db, event)
             if closes is not None and closes > row["starts"]:
                 raise ValueError("Закрытие записи должно быть не позже начала сбора.")
-            previous_capacity = db.execute("SELECT capacity FROM registration_config WHERE event=?", (event,)).fetchone()[0]
             slots = db.execute("SELECT member FROM signups WHERE event=? AND reserved=0 ORDER BY id",
                                (event,)).fetchall()
             if len(slots) > capacity and not confirm:
@@ -100,8 +99,7 @@ class Registration:
             if extras is not None:
                 db.execute("INSERT OR REPLACE INTO registration_extras VALUES(?,?)",
                            (event, json.dumps(extras)))
-            if capacity != previous_capacity:
-                self._rebalance(db, row, actor)
+            self._rebalance(db, row, actor)
             self._log(db, row["guild"], event, actor, f"Изменены параметры регистрации · мест: {capacity}")
 
     @staticmethod
@@ -134,6 +132,8 @@ class Registration:
             db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (guild, json.dumps(data)))
             self._log(db, guild, None, actor, "Изменены приоритеты рангов")
             events = db.execute("SELECT * FROM events WHERE guild=? AND state='active'", (guild,)).fetchall()
+            for event in events:
+                self._rebalance(db, event, actor)
             return [event["id"] for event in events]
 
     def sync_signup_roles(self, guild, members, removed_role=None):
@@ -152,10 +152,11 @@ class Registration:
                         updates.append((current, row["id"]))
                 if updates:
                     db.executemany("UPDATE signups SET role_ids=? WHERE id=?", updates)
+                    self._rebalance(db, event)
                     changed.append(event["id"])
             return changed
 
-    def _rebalance(self, db, event, actor=None):
+    def _rebalance(self, db, event, actor=None, *, replace=False, now=None):
         number, guild = event["id"], event["guild"]
         capacity = db.execute("SELECT capacity FROM registration_config WHERE event=?", (number,)).fetchone()[0]
         row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
@@ -170,26 +171,44 @@ class Registration:
                                WHERE a.event=s.event AND a.member=s.member)) AS marked
                              FROM signups s WHERE event=? ORDER BY id""", (number,)).fetchall()
         main = [player for player in players if not player["reserved"]]
-        reserve = [player for player in players if player["reserved"] and player["ready"]]
+        released = {item[0] for item in db.execute(
+            "SELECT member FROM replacement_offers WHERE event=? AND state='released'", (number,))}
+        reserve = [player for player in players if player["reserved"] and player["ready"]
+                   and player["member"] not in released]
 
         def key(player):
             priority = min((order.get(role, len(order)) for role in json.loads(player["role_ids"])),
                            default=len(order))
             return priority, player["registered_at"] or 0, player["id"]
 
-        timed = db.execute("SELECT 1 FROM replacement_runs WHERE event=?", (number,)).fetchone()
-        promoted = [] if timed else sorted(reserve, key=key)[:max(0, capacity - len(main))]
-        demoted = sorted(main,key=lambda player: not player["marked"])[capacity:]
+        demoted = sorted(main, key=lambda player: not player["marked"])[capacity:]
+        main = [player for player in main if player not in demoted]
+        vacancies = capacity - len(main)
+        swapped = []
+        if replace:
+            unmarked = sorted((player for player in main if not player["marked"]), key=key, reverse=True)
+            swapped = unmarked[:max(0, len(reserve) - vacancies)]
+            db.executemany("DELETE FROM checkins WHERE event=? AND member=? AND method IN ('ready','self')",
+                           ((number, player["member"]) for player in swapped))
+            db.executemany("INSERT OR REPLACE INTO replacement_offers VALUES(?,?,?,'released')",
+                           ((number, player["member"], now) for player in swapped))
+        demoted.extend(swapped)
+        promoted = sorted(reserve, key=key)[:vacancies + len(swapped)]
         for player in (*promoted, *demoted):
             reserved = player in demoted
             db.execute("UPDATE signups SET reserved=? WHERE id=?", (reserved, player["id"]))
             self._queue(db, number, player["member"], "reserve" if reserved else "promoted")
-            reason = "уменьшение лимита" if reserved else "готовность, ранг и порядок записи"
+            if not reserved:
+                db.execute("UPDATE replacement_offers SET state='accepted' WHERE event=? AND member=? AND state='pending'",
+                           (number, player["member"]))
+            reason = ("проверка за пять минут" if player in swapped else "уменьшение лимита"
+                      if reserved else "готовность, ранг и порядок записи")
             target = "в резерв" if reserved else "в основной состав"
             name = db.execute("SELECT name FROM members WHERE guild=? AND member=?",
                               (guild, player["member"])).fetchone()
             who = name[0] if name else str(player["member"])
             self._log(db, guild, number, actor, f"{who} перемещён {target} · {reason}")
+        return bool(promoted or demoted)
 
     def signup(self, event, member, name, roles, now=None, *, added_by=None):
         now = int(time.time()) if now is None else now
@@ -203,17 +222,13 @@ class Registration:
             previous = db.execute("SELECT reserved FROM signups WHERE event=? AND member=?",
                                   (event, member)).fetchone()
             if previous:
-                return bool(previous[0])
-            if added_by is None and (config["closed"] or (config["closes"] is not None and now >= config["closes"])):
+                self._rebalance(db, row, member)
+                return bool(db.execute("SELECT reserved FROM signups WHERE event=? AND member=?", (event, member)).fetchone()[0])
+            if added_by is None and (config["closed"] or now >= min(row["starts"], config["closes"] or row["starts"])):
                 raise ValueError("Регистрация закрыта.")
             reserved = db.execute("SELECT count(*) FROM signups WHERE event=? AND reserved=0",
                                   (event,)).fetchone()[0] >= config["capacity"]
             main_full = reserved
-            if added_by is None and db.execute("SELECT 1 FROM replacement_runs WHERE event=?", (event,)).fetchone():
-                reserved = True
-            elif added_by is not None and db.execute("""SELECT 1 FROM replacement_offers
-                    WHERE event=? AND state='pending' AND expires>?""", (event,now)).fetchone():
-                reserved = True
             displaced = None
             if main_full and row["event_type"] == "capt":
                 record = db.execute("SELECT data FROM settings WHERE guild=?",(row["guild"],)).fetchone()
@@ -247,7 +262,8 @@ class Registration:
             action = "Запись в резерв" if reserved else "Запись на сбор"
             self._log(db, row["guild"], event, added_by or member,
                       f"{action} вручную · {member}" if added_by is not None else action)
-            return reserved
+            self._rebalance(db, row, added_by or member)
+            return bool(db.execute("SELECT reserved FROM signups WHERE event=? AND member=?", (event, member)).fetchone()[0])
 
     def leave(self, event, member, actor=None):
         with self.db() as db:
@@ -273,10 +289,12 @@ class Registration:
             if not db.execute("SELECT 1 FROM signups WHERE event=? AND member=? AND reserved=1",
                               (event, member)).fetchone():
                 raise ValueError("Готовность подтверждают участники резерва.")
+            db.execute("UPDATE replacement_offers SET state='expired' WHERE event=? AND member=? AND state='released'", (event,member))
             saved = db.execute("INSERT OR IGNORE INTO checkins VALUES(?,?,'ready',?)",
                                (event, member, now)).rowcount
             if saved:
                 self._log(db, row["guild"], event, member, "Участник резерва подтвердил готовность")
+            self._rebalance(db, row, member)
             return bool(saved)
 
     def checkin(self, event, member, method="self", now=None, roles=None):
@@ -321,6 +339,9 @@ class Registration:
                        (event,member))
             target = "резерв" if reserve else "основной состав"
             self._log(db,row["guild"],event,actor,f"Участник {member} переведён в {target}")
+            if reserve:
+                db.execute("DELETE FROM checkins WHERE event=? AND member=? AND method IN ('ready','self')", (event,member))
+            self._rebalance(db, row, actor)
 
     def registration_state(self, event, actor, state):
         with self.db() as db:
@@ -349,11 +370,11 @@ class Registration:
     def auto_close(self, now):
         with self.db() as db:
             rows = db.execute("""
-                UPDATE registration_config SET closed=1 WHERE closed=0 AND closes<=?
-                AND event IN (SELECT id FROM events WHERE state='active'
+                UPDATE registration_config SET closed=1 WHERE closed=0
+                AND event IN (SELECT id FROM events WHERE state='active' AND (starts<=? OR closes<=?)
                 AND NOT EXISTS(SELECT 1 FROM guild_registry g WHERE g.guild=events.guild AND g.disabled=1))
                 RETURNING event
-            """, (now,)).fetchall()
+            """, (now,now)).fetchall()
             for (event,) in rows:
                 guild = db.execute("SELECT guild FROM events WHERE id=?", (event,)).fetchone()[0]
                 self._log(db, guild, event, None, "Регистрация закрыта по таймеру")

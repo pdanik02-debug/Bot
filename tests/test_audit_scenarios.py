@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import discord
 
 from majestic.bot import EventView, FamilyBot
-from majestic.control import ControlView, EventControl
+from majestic.control import ControlView, EventControl, submit_event
 from majestic.store import Store
 from test_discord_inventory import Gateway, guild_payload
 
@@ -63,7 +63,8 @@ class AuditScenarios(unittest.TestCase):
                     await bot.tree.get_command(name).callback(interaction, *args, **kwargs)
                     return interaction
                 modal = await command("сбор")
-                self.assertEqual(len(modal.response.send_modal.call_args.args[0].children), 4)
+                self.assertEqual(len(bot.tree.get_command("сбор").parameters), 0)
+                self.assertIn("+5 мин", [button.label for button in modal.response_view().children])
                 edit = AsyncMock()
                 async def history(**kwargs):
                     for item in ():
@@ -71,8 +72,9 @@ class AuditScenarios(unittest.TestCase):
                 channel = Obj(get_partial_message=lambda _: Obj(edit=edit), history=history,
                               guild=self.guild, send=AsyncMock(return_value=Obj(id=701)))
                 with patch.object(discord.TextChannel, "send", new=AsyncMock(return_value=Obj(id=700))) as send:
-                    draft = await command("сбор", название="Публикация", время="Через 15")
-                    await draft.followup.send.call_args.kwargs["view"].children[0].callback(Interaction(self.guild,self.admin))
+                    draft = Interaction(self.guild, self.admin)
+                    await submit_event(bot, draft, "Публикация", "Через 15", 30, "")
+                    await draft.response_view().children[0].callback(Interaction(self.guild,self.admin))
                     send.assert_awaited_once()
                 await command("капт")
                 with self.assertRaisesRegex(ValueError,"завершённого"):
@@ -169,9 +171,9 @@ class AuditScenarios(unittest.TestCase):
                 command = bot.tree.get_command("сбор")
                 interaction = Interaction(self.guild, self.admin)
                 with patch.object(discord.TextChannel, "send", new=AsyncMock(side_effect=OSError("offline"))):
-                    await command.callback(interaction, название="Сохранённый сбор", время="Через 15")
+                    await submit_event(bot, interaction, "Сохранённый сбор", "Через 15", 30, "")
                     confirmed = Interaction(self.guild,self.admin)
-                    await interaction.followup.send.call_args.kwargs["view"].children[0].callback(confirmed)
+                    await interaction.response_view().children[0].callback(confirmed)
                 event, = self.store.events(100)
                 self.assertFalse(event["message"])
                 self.assertIn("сохранён", confirmed.followup.send.call_args.args[0])

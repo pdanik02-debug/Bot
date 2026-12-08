@@ -2,7 +2,6 @@ import asyncio
 import tempfile
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace as Obj
 from unittest.mock import AsyncMock
@@ -27,7 +26,7 @@ class AcceptanceTests(unittest.TestCase):
         self.store.message(event, 900)
         return event
 
-    def test_timer_offer_expiry_manual_add_and_restart(self):
+    def test_timer_replaces_only_when_ready_and_does_not_repeat_after_restart(self):
         event = self.event()
         self.store.save_rank_priorities(10, True, [9,8])
         for member, roles in ((1,[]),(2,[]),(3,[8]),(4,[9]),(5,[9])):
@@ -39,31 +38,17 @@ class AcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "закрыта"):
             self.store.signup(event, 6, "Поздний", [], now=self.starts-399)
         now = self.starts-300
-        changes, first = self.store.process_replacements(now)
-        self.assertEqual(changes, [event])
-        self.assertEqual(first[0][4], 4)
-        self.assertEqual([row["member"] for row in self.store.lineup(event) if not row["reserved"]], [1])
+        self.assertEqual(self.store.process_replacements(now), ([event], []))
         reopened = Store(self.store.path)
-        self.assertEqual(reopened.process_replacements(now+59), ([], []))
-        _, second = reopened.process_replacements(now+60)
-        self.assertEqual(second[0][4], 3)
-        with self.assertRaises(ValueError):
-            reopened.accept_replacement(event, 4, now+60)
-
-        def accept(_):
-            try:
-                reopened.accept_replacement(event, 3, now+61)
-                return True
-            except ValueError:
-                return False
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            self.assertEqual(sum(pool.map(accept, range(12))), 1)
-        self.assertTrue(reopened.checkin(event,3,now=now+62))
+        self.assertEqual(reopened.process_replacements(now+60), ([], []))
+        self.assertEqual([row["member"] for row in reopened.lineup(event) if not row["reserved"]], [1,4])
+        self.assertTrue(reopened.checkin(event,4,now=now+62))
         self.assertEqual(reopened.event(event)["state"], "active")
-        reopened.set_registration(event, 1, capacity=3, closes=self.starts-400)
+        reopened.set_registration(event, 1, capacity=4, closes=self.starts-400)
         self.assertFalse(reopened.signup(event,6,"Поздний",[],now=now+62,added_by=1))
+        self.assertEqual([row["member"] for row in reopened.lineup(event) if not row["reserved"]], [1,3,4,6])
         self.assertTrue(any("по таймеру" in row["action"] for row in reopened.audit(10)))
-        self.assertTrue(any("предложенное место" in row["action"] for row in reopened.audit(10)))
+        self.assertTrue(any("проверка за пять минут" in row["action"] for row in reopened.audit(10)))
 
     def test_payout_rejects_invalid_and_is_idempotent_for_final_lineup(self):
         event = self.event()

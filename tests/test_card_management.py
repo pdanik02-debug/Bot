@@ -135,10 +135,10 @@ class CardManagementTests(unittest.TestCase):
             async with FamilyBot(self.store) as bot:
                 with patch.object(discord.TextChannel,"send",new=AsyncMock(return_value=SimpleNamespace(id=777))) as send:
                     normal = Interaction(self.guild,self.creator)
-                    await bot.tree.get_command("сбор").callback(normal,название="Надпись Капт",время="Через 15")
-                    send.assert_not_awaited()
-                    await normal.followup.send.call_args.kwargs["view"].children[0].callback(Interaction(self.guild,self.creator))
                     from majestic.control import submit_event
+                    await submit_event(bot, normal, "Надпись Капт", "Через 15", 30, "")
+                    send.assert_not_awaited()
+                    await normal.response_view().children[0].callback(Interaction(self.guild,self.creator))
                     capt = Interaction(self.guild,self.creator)
                     await submit_event(bot,capt,"Независимое название","Через 15",30,"",{"event_type":"capt"})
                     await capt.response_view().children[0].callback(Interaction(self.guild,self.creator))

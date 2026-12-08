@@ -134,7 +134,8 @@ def event_embed(event, config, players, style=None):
     badges = attendance_badges(event, players, style)
     reserve = [row["member"] for row in players if row["reserved"]]
     statics = {row["member"]: value for row in players
-               if (value := row.get("static_id", "")) and value.isascii() and value.isdecimal()}
+               if (value := row.get("static_id", "")) and value.isascii() and value.isdecimal()
+               and (row.get("server_nickname") or "").rpartition("|")[2].strip() != value}
     lines = []
     values = {
         "organizer": f"<@{event['organizer']}>",

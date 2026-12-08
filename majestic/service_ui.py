@@ -7,10 +7,11 @@ from zoneinfo import ZoneInfo
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (QHeaderView, QLineEdit, QMessageBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QHeaderView, QInputDialog, QLineEdit, QMessageBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from .family_features import QUESTIONS, validate_questions
 from .workspace import month_window
+from .widgets import MultiChoice
 
 STATUS = {"pending": "На рассмотрении", "processing": "Принятие начато", "interview": "Собеседование",
           "accepted": "Принят", "rejected": "Отказано"}
@@ -196,8 +197,9 @@ class ServicePages:
             return self.warn("Настройки доступны владельцу Cramer.")
         options = self.store.settings(guild).get(kind, {})
         inventory = self.inventory.get(guild, {})
-        dialog, form = self.form_dialog("Финансы Discord" if kind == "finance" else "Настройки рекрутинга", size=(760, 720))
+        dialog, form = self.form_dialog("Финансы Discord" if kind == "finance" else "Настройки рекрутинга", size=(690, 440) if kind == "finance" else (760, 720))
         if kind == "finance":
+            form.addRow(label("Финансы Discord", "title"))
             channels = (("channel", "Закрытый канал выплат"),)
             roles = (("roles", "Доступ к выплатам"), ("exclude_roles", "Исключаемые роли"))
         else:
@@ -222,8 +224,27 @@ class ServicePages:
             role_lists[key] = self.role_picker(inventory.get("roles", []), options.get(key, []))
             form.addRow(title, role_lists[key])
         if kind == "finance":
-            excluded = QLineEdit(", ".join(map(str, options.get("exclude_users", []))))
-            form.addRow("Исключаемые Discord ID", excluded)
+            people = self.store.payout_candidates(guild)
+            names = {row["member"]: row["server_nickname"] or row["nickname"] for row in people}
+            details = {row["member"]: " · ".join(value for value in (
+                row["static_id"], " / ".join(role[0] for role in json.loads(row["roles"]).values()))
+                if value) for row in people}
+            avatars = {row["member"]: row["avatar"] for row in people}
+            excluded = MultiChoice(names, options.get("exclude_users", []), details=details,
+                                   avatars=avatars, avatar_loader=self.show_avatar,
+                                   title="Исключаемые участники", noun="участников")
+            form.addRow("Исключаемые участники", excluded)
+
+            def manual_id():
+                value, confirmed = QInputDialog.getText(dialog, "Добавить Discord ID",
+                    "Discord User ID · только цифры, без упоминания")
+                value = value.strip()
+                if confirmed:
+                    if not value.isascii() or not value.isdecimal() or not 0 < int(value) < 2**63:
+                        return self.warn("Введите числовой Discord User ID.")
+                    excluded.add_selection(int(value))
+
+            form.addRow(self.button("Добавить Discord ID вручную", manual_id))
         else:
             description = QLineEdit(options.get("description",""))
             description.setMaxLength(1500)
@@ -245,10 +266,7 @@ class ServicePages:
                 data = {key: picker.currentData() for key, picker in pickers.items()}
                 data.update({key: self.checked_roles(widget) for key, widget in role_lists.items()})
                 if kind == "finance":
-                    ids = excluded.text().replace(",", " ").split()
-                    if any(not value.isascii() or not value.isdecimal() or not 0 < int(value) < 2**63 for value in ids):
-                        raise ValueError("Введите числовые Discord ID через пробел или запятую.")
-                    data["exclude_users"] = sorted(set(map(int, ids)))
+                    data["exclude_users"] = list(excluded.selected)
                 else:
                     if not re.fullmatch(r"#[0-9A-Fa-f]{6}", accent.text().strip()):
                         raise ValueError("Укажите цвет в формате #RRGGBB.")

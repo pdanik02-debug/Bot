@@ -59,7 +59,7 @@ class FamilyFeaturesTests(unittest.TestCase):
         preview = self.store.bonus_preview(11,number,101,"33.5")
         self.assertEqual(preview["rest"],68)
         self.assertEqual(preview["text"],"001;33;БАНК\r\n")
-        self.assertEqual(len(self.store.finance_events(11,"банк")),1)
+        self.assertEqual(len(self.store.finance_events(11,"банк")[0]),1)
         with self.assertRaisesRegex(ValueError,"этого сервера"):
             self.store.bonus_preview(12,number,101,33,[])
         with self.assertRaisesRegex(ValueError,"получателя"):

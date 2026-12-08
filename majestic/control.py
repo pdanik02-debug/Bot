@@ -251,6 +251,8 @@ async def create_event(bot, interaction, data, config):
     target = "capt" if data.get("event_type") == "capt" else "public"
     public = await configured_text_channel(bot, guild, settings["channels"].get(target), target)
     notification_roles(guild, config.get("extras", {}).get("notification_roles", []), public, bot, settings)
+    if config.get("voice") and not isinstance(guild.get_channel(config["voice"]), (discord.VoiceChannel, discord.StageChannel)):
+        raise ValueError("Выбранный голосовой канал недоступен этому серверу.")
     role = guild.get_role(config.get("role", 0))
     if config.get("role") and (not role or role.is_default() or role.is_bot_managed()):
         raise ValueError("Выбранная роль уведомлений недоступна.")

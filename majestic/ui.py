@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from .app import SERVICE, VERSION, Window as BaseWindow
-from .widgets import ChoiceBox, LIST_STYLE, PageDateEdit, PageDateTimeEdit, PageSpinBox, fitted_dialog
+from .widgets import ChoiceBox, MultiChoice, LIST_STYLE, PageDateEdit, PageDateTimeEdit, PageSpinBox, fitted_dialog
 from .bot import STATES
 from .workspace import attendance_rate, date_bounds, month_window, percentage
 from .service_ui import ServicePages
@@ -1359,7 +1359,7 @@ class GarpiWindow(ServicePages, BaseWindow):
         settings = self.store.settings(guild)
         choices = inventory.get("roles", [])
         selected_roles = data.get("roles", settings.get("family_roles", []))
-        values["roles"] = self.role_picker(choices, selected_roles)
+        values["roles"] = self.role_picker(choices, selected_roles, guild=guild)
         form.addRow("Допустимые роли", values["roles"])
         event_type = self.combo([("Обычный сбор", "regular"), ("Капт", "capt")])
         event_type.setCurrentIndex(max(0,event_type.findData(data.get("event_type","regular"))))
@@ -1416,7 +1416,7 @@ class GarpiWindow(ServicePages, BaseWindow):
                 values[key] = widget.value()
             elif isinstance(widget, QComboBox):
                 values[key] = widget.currentData()
-            elif isinstance(widget, QListWidget):
+            elif isinstance(widget, MultiChoice):
                 values[key] = GarpiWindow.checked_roles(widget)
             else:
                 values[key] = widget.isChecked()
@@ -1599,23 +1599,15 @@ class GarpiWindow(ServicePages, BaseWindow):
             self.store.edit_template(self.current_guild(), name, delete=True)
             self.draw_templates()
 
-    @staticmethod
-    def role_picker(options, selected=()):
-        widget = QListWidget()
-        widget.setMaximumHeight(66)
-        values = dict(options)
-        values.update({value: "Сохранённая роль" for value in selected if value not in values})
-        for value, title in values.items():
-            item = QListWidgetItem(title)
-            item.setData(Qt.ItemDataRole.UserRole, value)
-            item.setCheckState(Qt.CheckState.Checked if value in selected else Qt.CheckState.Unchecked)
-            widget.addItem(item)
-        return widget
+    def role_picker(self, options, selected=(), *, guild=None):
+        guild = guild or self.current_guild()
+        return MultiChoice(((key, name) for key, name in options if key != guild),
+                           [key for key in selected if key != guild],
+                           colors=self.inventory.get(guild, {}).get("role_colors"))
 
     @staticmethod
     def checked_roles(widget):
-        return [item.data(Qt.ItemDataRole.UserRole) for i in range(widget.count())
-                if (item := widget.item(i)).checkState() == Qt.CheckState.Checked]
+        return list(widget.selected)
 
     def setup_channels(self):
         body = self.bodies["Каналы и права"]
@@ -1659,7 +1651,10 @@ class GarpiWindow(ServicePages, BaseWindow):
         rank_box.addWidget(label("Для каптов более высокий ранг может вытеснить участника. Для обычных сборов приоритет действует при продвижении готового резерва.", "muted"))
         rank_box.addWidget(self.button("Приоритеты обычных сборов", self.rank_priorities))
         rank_box.addWidget(self.button("Приоритеты каптов", lambda: self.rank_priorities(capt=True)))
-        rank_box.addWidget(self.button("Финансы Discord", lambda: self.service_settings("finance")))
+        finance_card, finance_box = frame()
+        finance_box.addWidget(label("Финансы Discord", "title"))
+        finance_box.addWidget(self.button("Настроить калькулятор выплат", lambda: self.service_settings("finance")))
+        body.addWidget(finance_card)
         row = horizontal(body)
         row.addWidget(self.button("Проверить права", self.check_permissions), 1)
         row.addWidget(self.button("Сохранить", self.save_channels, True), 1)
@@ -1891,77 +1886,10 @@ class GarpiWindow(ServicePages, BaseWindow):
                 selected = [*selected, settings["organizer_role"]]
             selected = [role for role in draft_roles.get(key, selected) if role != guild]
             options = [(role,name) for role,name in inventory.get("roles", []) if role != guild]
-            colors = inventory.get("role_colors", {})
-            valid_ids = {role for role, _ in options}
-            item = self.role_picker(options, selected)
-            item.setStyleSheet(LIST_STYLE)
+            item = self.role_picker(options, selected, guild=guild)
             item.setAccessibleName(title)
-            for index in range(item.count()):
-                entry = item.item(index)
-                identifier = entry.data(Qt.ItemDataRole.UserRole)
-                if color := colors.get(identifier):
-                    entry.setForeground(QColor(color))
-                if identifier not in valid_ids and inventory.get("available", False):
-                    entry.setText(f"Недействительная роль · ID {identifier}")
-                    entry.setForeground(QColor("#ff5365"))
-            wrapper = QWidget()
-            listing = QVBoxLayout(wrapper)
-            listing.setContentsMargins(0,0,0,0)
-            search = QLineEdit()
-            search.setPlaceholderText("Поиск роли…")
-            summary = QPushButton("Выбрать роли ▾")
-            summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            details = QWidget()
-            box = QVBoxLayout(details)
-            box.setContentsMargins(0,0,0,0)
-            box.addWidget(search)
-            box.addWidget(item)
-            footer = horizontal(box)
-            count = label("", "muted")
-            footer.addWidget(count)
-            footer.addStretch()
-            done = QPushButton("Готово")
-            footer.addWidget(done)
-            listing.addWidget(summary)
-            listing.addWidget(details)
-            details.hide()
-
-            def summary_text(picker=item, button=summary, detail=details, total=count):
-                names = [picker.item(i).text() for i in range(picker.count())
-                         if picker.item(i).checkState() == Qt.CheckState.Checked]
-                display = ", ".join(names[:3]) or "Выбрать роли"
-                if len(names) > 3:
-                    display += f" +{len(names)-3}"
-                display = button.fontMetrics().elidedText(display, Qt.TextElideMode.ElideRight, max(140,button.width()-28))
-                button.setText(display + (" ▾" if detail.isHidden() else " ▴"))
-                button.setToolTip("\n".join(names))
-                total.setText(f"Выбрано ролей: {len(names)}")
-
-            def match(term, picker=item):
-                visible = 0
-                for index in range(picker.count()):
-                    option = picker.item(index)
-                    option.setHidden(term.casefold() not in option.text().casefold())
-                    visible += not option.isHidden()
-                screen = picker.screen().availableGeometry()
-                picker.setFixedHeight(min(380, max(100, screen.height()-240), max(36, visible*31+4)))
-
-            def toggle(detail=details, update=summary_text, edit=search):
-                detail.setVisible(detail.isHidden())
-                update()
-                if not detail.isHidden():
-                    edit.setFocus()
-
-            summary.clicked.connect(lambda _flag=False, action=toggle: action())
-            # Bind callbacks per group so expanding one group cannot change another.
-            done.clicked.connect(lambda _flag=False, action=toggle: action())
-            search.textChanged.connect(match)
-            item.itemChanged.connect(lambda _entry, update=summary_text: update())
-            summary.setEnabled(bool(item.count()))
-            match("")
-            summary_text()
             self.role_pickers[key] = item
-            self.role_forms.addRow(title, wrapper)
+            self.role_forms.addRow(title, item)
 
     def channel_values(self):
         if any(item.currentText() != item.itemText(item.currentIndex()) for item in self.channels.values()):

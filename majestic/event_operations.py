@@ -1,10 +1,7 @@
-"""Durable replacement offers and completed contract exports."""
-import json
+"""Scheduled roster reconciliation and completed contract exports."""
 import time
 
 from .discord_profiles import parse_nickname
-
-OFFER_SECONDS = 60
 
 
 class EventOperations:
@@ -12,66 +9,21 @@ class EventOperations:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             rows = db.execute("""
-                SELECT e.*,run.stamp, c.capacity FROM events e
-                JOIN registration_config c ON c.event=e.id
-                LEFT JOIN replacement_runs run ON run.event=e.id
+                SELECT e.*,r.stamp FROM events e LEFT JOIN replacement_runs r ON r.event=e.id
                 LEFT JOIN guild_registry g ON g.guild=e.guild
-                WHERE e.state='active' AND e.message>0 AND e.starts<=?+300 AND COALESCE(g.disabled,0)=0
-                    AND (run.stamp IS NOT NULL OR e.starts>=?)
-            """, (now, now)).fetchall()
-            changed, offers = [], []
+                WHERE e.state='active' AND e.message>0 AND COALESCE(g.disabled,0)=0
+            """).fetchall()
+            changed = []
             for event in rows:
-                number, guild = event["id"], event["guild"]
-                if event["stamp"] is None:
-                    db.execute("INSERT INTO replacement_runs VALUES(?,?)", (number,now))
-                    demoted = db.execute("""UPDATE signups SET reserved=1
-                        WHERE event=? AND reserved=0 AND NOT EXISTS(
-                            SELECT 1 FROM checkins c WHERE c.event=signups.event AND c.member=signups.member
-                            AND c.method='attendance' AND NOT EXISTS(SELECT 1 FROM attendance_removals a
-                                WHERE a.event=c.event AND a.member=c.member))
-                        RETURNING member""", (number,)).fetchall()
-                    db.executemany("INSERT OR IGNORE INTO replacement_offers VALUES(?,?,?,'released')",
-                                   ((number, member, now) for (member,) in demoted))
-                    for (member,) in demoted:
-                        self._log(db, guild, number, None, f"Место освобождено · {member} не отметился")
-                    if demoted:
-                        changed.append(number)
-                expired = db.execute("""UPDATE replacement_offers SET state='expired'
-                    WHERE event=? AND state='pending' AND (expires<=? OR NOT EXISTS(
-                        SELECT 1 FROM signups s WHERE s.event=replacement_offers.event
-                            AND s.member=replacement_offers.member AND s.reserved=1))
-                    RETURNING member""", (number, now)).fetchall()
-                for (member,) in expired:
-                    self._log(db, guild, number, None, f"Предложение места истекло · {member}")
-                if expired:
+                number = event["id"]
+                replace = event["stamp"] is None and now <= event["starts"] <= now + 300
+                if replace:
+                    db.execute("INSERT INTO replacement_runs VALUES(?,?)", (number, now))
+                if self._rebalance(db, event, replace=replace, now=now):
                     changed.append(number)
-                if db.execute("SELECT 1 FROM replacement_offers WHERE event=? AND state='pending'", (number,)).fetchone():
-                    continue
-                if db.execute("SELECT count(*) FROM signups WHERE event=? AND reserved=0",
-                              (number,)).fetchone()[0] >= event["capacity"]:
-                    continue
-                settings = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
-                data = json.loads(settings[0]) if settings else {}
-                key = "capt_priorities" if event["event_type"]=="capt" else "rank_priorities"
-                order = {role:i for i,role in enumerate(data.get(key, []))} if data.get(key+"_enabled") else {}
-                candidates = db.execute("""SELECT s.* FROM signups s WHERE s.event=? AND s.reserved=1
-                    AND EXISTS(SELECT 1 FROM checkins c WHERE c.event=s.event AND c.member=s.member
-                                   AND c.method IN ('ready','self'))
-                    AND NOT EXISTS(SELECT 1 FROM replacement_offers o WHERE o.event=s.event AND o.member=s.member)
-                    """, (number,)).fetchall()
-                if not candidates:
-                    continue
-                def rank(player):
-                    return (min((order.get(role,len(order)) for role in json.loads(player["role_ids"])),
-                                default=len(order)), player["registered_at"] or 0, player["id"])
-                member = min(candidates,key=rank)["member"]
-                db.execute("INSERT INTO replacement_offers VALUES(?,?,?,'pending')",
-                           (number,member,now+OFFER_SECONDS))
-                self._log(db, guild, number, None, f"Место предложено резервисту · {member}")
-                offers.append((number, guild, event["channel"], event["message"], member,
-                               event["title"], now+OFFER_SECONDS))
-                changed.append(number)
-            return list(dict.fromkeys(changed)), offers
+                db.execute("UPDATE replacement_offers SET state='expired' WHERE event=? AND state='pending' AND expires<=?",
+                           (number, now))
+            return changed, []
 
     def accept_replacement(self, event, member, now=None):
         now = int(time.time()) if now is None else now
@@ -103,6 +55,8 @@ class EventOperations:
                              (event,guild)).fetchone()
             if not row:
                 raise ValueError("Выплата доступна только после завершения сбора.")
+            if not db.execute("SELECT 1 FROM finalized_rosters WHERE event=?", (event,)).fetchone():
+                raise ValueError("В этой версии базы не сохранён достоверный итоговый состав мероприятия.")
             saved = db.execute("SELECT file_text FROM contract_payouts WHERE event=?", (event,)).fetchone()
             if saved:
                 return saved["file_text"], False

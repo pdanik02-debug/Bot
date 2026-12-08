@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QTimer, Qt
 from PySide6.QtWidgets import QApplication
 
 from majestic.app import configure_fonts
@@ -46,6 +46,30 @@ def capture(folder):
             image = window.grab()
             if image.isNull() or not image.save(str(folder / f"{name}.png")):
                 raise RuntimeError(f"Не удалось снять {page}")
+        roles = [(100+i, f"{i} | Роль тестового сервера") for i in range(1, 16)]
+        store.update_settings(11, family_roles=[101,102], finance={"channel": 220, "roles": [101], "exclude_roles": [103]})
+        window._channel_guild = None
+        window.receive_inventory([{"id": 11, "name": "Тестовый сервер", "available": True,
+                                   "channels": [(220, "выплаты", True, [])], "voice": [], "roles": roles,
+                                   "channel_groups": {220: "Финансы"}, "role_colors": {101: "#ff5365", 102: "#72dba0"}}])
+        window.go("Каналы и права")
+
+        def modal(fn, filename):
+            output = []
+            def take():
+                dialog = app.activeModalWidget()
+                if dialog is None:
+                    output.append(False)
+                    return
+                output.append(dialog.grab().save(str(folder / filename)))
+                dialog.reject()
+            QTimer.singleShot(50, take)
+            fn()
+            if output != [True]:
+                raise RuntimeError(f"Не удалось снять {filename}")
+
+        modal(window.role_pickers["family"].edit, "18-role-selector.png")
+        modal(lambda: window.service_settings("finance"), "19-finance-settings.png")
         window.hide()
 
 

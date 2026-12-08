@@ -51,48 +51,86 @@ async def send_private_file(interaction,text,filename):
     await sender(file=discord.File(io.BytesIO(text.encode("utf-8")),filename=filename),ephemeral=True,allowed_mentions=QUIET)
 
 
-class FinanceSearch(SafeModal,title="Выбор мероприятия"):
+class FinanceSearch(SafeModal,title="Поиск мероприятия"):
     query=discord.ui.TextInput(label="Название мероприятия",required=False,max_length=80)
 
-    def __init__(self,bot,action):
+    def __init__(self, bot, action, kind=None):
         super().__init__()
-        self.bot,self.action=bot,action
+        self.bot, self.action, self.kind = bot, action, kind
 
-    async def on_submit(self,interaction):
-        bot,action=self.bot,self.action
-        await permission(bot,interaction,"finance")
-        guild,owner=interaction.guild_id,interaction.user.id
-        rows=await bot.call("finance_events",guild,self.query.value)
-        if not rows:
-            return await reply(interaction,"Завершённые мероприятия не найдены.")
-        settings=await bot.call("settings",guild)
-        zone=ZoneInfo(settings["zone"])
-        view=SafeView(timeout=180)
-        picker=discord.ui.Select(placeholder="Завершённое мероприятие",options=[
-            discord.SelectOption(label=row["title"][:100],value=str(row["id"]),
-                description=(f"{'Капт' if row['event_type']=='capt' else 'Сбор'} · "
+    async def on_submit(self, interaction):
+        await finance_events_menu(self.bot, interaction, self.action, kind=self.kind, query=self.query.value.strip())
+
+
+async def finance_events_menu(bot, interaction, action, *, kind=None, query="", page=0, context=None):
+    await permission(bot, interaction, "finance")
+    guild, owner = interaction.guild_id, interaction.user.id
+    if context is not None and context != (guild, owner):
+        raise ValueError("Откройте собственное меню.")
+    if action == "correct":
+        await bot.require_owner(owner)
+    rows, pages = await bot.call("finance_events", guild, query, kind=kind, page=page)
+    if page >= pages:
+        return await finance_events_menu(bot, interaction, action, kind=kind, query=query, page=pages-1, context=(guild,owner))
+    zone = ZoneInfo((await bot.call("settings", guild))["zone"])
+    view = SafeView(timeout=180)
+    types = discord.ui.Select(placeholder="Тип мероприятия", options=[
+        discord.SelectOption(label=label, value=key, default=key == (kind or "all"))
+        for key, label in (("all","Все типы"),("regular","Обычные сборы"),("capt","Капты"))])
+
+    async def check(choose):
+        await permission(bot, choose, "finance")
+        if (choose.guild_id, choose.user.id) != (guild, owner):
+            raise ValueError("Откройте собственное меню.")
+
+    async def filter_type(choose):
+        value = types.values[0]
+        await finance_events_menu(bot, choose, action, kind=None if value=="all" else value, query=query, context=(guild,owner))
+
+    types.callback = filter_type
+    view.add_item(types)
+    if rows:
+        picker = discord.ui.Select(placeholder="Завершённое мероприятие",options=[
+            discord.SelectOption(label=row["title"][:100], value=str(row["id"]),
+                description=(f"№{row['id']} · {'Капт' if row['event_type']=='capt' else 'Сбор'} · "
                     f"{datetime.fromtimestamp(row['completed_at'] or row['starts'],zone):%d.%m.%Y} · "
-                    f"{row['organizer_name']} · {row['players']} чел. · {'TXT готов' if row['paid'] else 'без премии'}")[:100])
+                    f"{'состав неизвестен' if not row['frozen'] else str(row['players'])+' чел.'} · "
+                    f"{'TXT готов' if row['paid'] else 'без премии'}")[:100])
             for row in rows])
 
         async def selected(choose):
-            await permission(bot,choose,"finance")
-            if choose.user.id!=owner or choose.guild_id!=guild:
-                raise ValueError("Откройте собственное меню.")
-            event=int(picker.values[0])
-            if action=="contract":
-                data,_=await bot.call("contract_payout",guild,event,owner)
-                return await send_private_file(choose,data,f"contract-{event}.txt")
-            _, roster=await bot.call("finance_lineup",guild,event)
-            config=(await bot.call("settings",guild)).get("finance",{})
-            state={"excluded":[p["member"] for p in roster if p["member"] in config.get("exclude_users",[])
-                               or set(json.loads(p["roles"])).intersection(config.get("exclude_roles",[]))]}
+            await check(choose)
+            event = int(picker.values[0])
+            _, roster = await bot.call("finance_lineup", guild, event)
+            if action == "contract":
+                data, _ = await bot.call("contract_payout", guild, event, owner)
+                return await send_private_file(choose, data, f"contract-{event}.txt")
+            config = (await bot.call("settings",guild)).get("finance",{})
+            state = {"excluded":[p["member"] for p in roster if p["member"] in config.get("exclude_users",[])
+                                 or set(json.loads(p["roles"])).intersection(config.get("exclude_roles",[]))]}
             if action == "correct":
                 state["revision"] = await bot.call("bonus_revision", guild, event)
-            await finance_menu(bot,choose,guild,event,owner,action,state)
-        picker.callback=selected
+            await finance_menu(bot, choose, guild, event, owner, action, state)
+
+        picker.callback = selected
         view.add_item(picker)
-        await reply(interaction,"Выберите мероприятие. Для остальных результатов уточните название.",view)
+
+    def navigate(target):
+        async def go(choose):
+            await finance_events_menu(bot, choose, action, kind=kind, query=query, page=target, context=(guild,owner))
+        return go
+
+    async def search(choose):
+        await check(choose)
+        await choose.response.send_modal(FinanceSearch(bot, action, kind))
+
+    if page:
+        add_button(view,"Назад",navigate(page-1))
+    if page+1 < pages:
+        add_button(view,"Далее",navigate(page+1))
+    add_button(view,"Поиск",search)
+    text = f"**Выбор мероприятия** · страница {page+1} из {pages}" if rows else "Завершённые мероприятия не найдены."
+    await reply(interaction,text,view)
 
 
 async def finance_menu(bot,interaction,guild,event,owner,action,state):
@@ -237,7 +275,7 @@ class ServicePanel(SafeView):
                 async def open_search(interaction,key=key):
                     await validate_panel(bot,interaction,"finance")
                     await permission(bot,interaction,"finance")
-                    await interaction.response.send_modal(FinanceSearch(bot,key))
+                    await finance_events_menu(bot, interaction, key)
                 add_button(self,label,open_search,custom_id=f"cramer:finance:{key}")
         else:
             async def apply(interaction):
@@ -270,7 +308,8 @@ async def install_panel(bot,guild,kind):
                            "Хочешь стать частью семьи? Заполни анкету. Фотография игрового персонажа обязательна.")
     embed=discord.Embed(title=title, description=description, colour=int(config.get("color", "#ff5365")[1:], 16))
     marker=f"cramer:{kind}:panel"
-    embed.set_footer(text=marker)
+    if kind != "finance":
+        embed.set_footer(text=marker)
     async with bot.event_lock(("service",guild.id,kind)):
         await upsert_message(bot,channel,embed,ServicePanel(bot,kind),marker,
                              await bot.call("service_panel",guild.id,kind),
@@ -287,7 +326,10 @@ async def upsert_message(bot, channel, embed, view, marker, existing, save, *, f
             except discord.NotFound:
                 pass
         async for candidate in channel.history(limit=100):
-            if candidate.author.id==bot.user.id and any(e.footer.text==marker for e in candidate.embeds):
+            components = (child for row in getattr(candidate, "components", ()) for child in row.children)
+            same_panel = marker == "cramer:finance:panel" and any(
+                getattr(child, "custom_id", "") == "cramer:finance:find" for child in components)
+            if candidate.author.id==bot.user.id and (same_panel or any(e.footer.text==marker for e in candidate.embeds)):
                 await candidate.edit(embed=embed,view=view,allowed_mentions=QUIET)
                 await save(candidate.id)
                 break
