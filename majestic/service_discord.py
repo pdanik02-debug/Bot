@@ -220,7 +220,7 @@ async def install_panel(bot,guild,kind):
         await review_channel(bot,guild,config)
         title,description=("CRAMER | RECRUITMENT",config.get("description") or
                            "Хочешь стать частью семьи? Заполни анкету. Фотография игрового персонажа обязательна.")
-    embed=discord.Embed(title=title,description=description,colour=0xff5365)
+    embed=discord.Embed(title=title, description=description, colour=int(config.get("color", "#ff5365")[1:], 16))
     marker=f"cramer:{kind}:panel"
     embed.set_footer(text=marker)
     async with bot.event_lock(("service",guild.id,kind)):
@@ -380,7 +380,7 @@ async def locate_application(bot,interaction):
 
 async def decide(bot,interaction,action,reason=""):
     await interaction.response.defer(ephemeral=True,thinking=True)
-    config,row=await locate_application(bot,interaction)
+    _,row=await locate_application(bot,interaction)
     guild,number,actor=interaction.guild,row["id"],interaction.user.id
     async with bot.event_lock(("application",guild.id,number)):
         config,row=await locate_application(bot,interaction)
@@ -408,9 +408,14 @@ async def decide(bot,interaction,action,reason=""):
             if member:
                 await bot.update_member_profiles(guild,members=[member])
         else:
-            if action == "interview" and not isinstance(guild.get_channel(config.get("voice", 0)),
-                                                         (discord.VoiceChannel, discord.StageChannel)):
-                raise ValueError("Настройте голосовой канал собеседований.")
+            if action == "interview":
+                voice = guild.get_channel(config.get("voice", 0))
+                if not isinstance(voice, (discord.VoiceChannel, discord.StageChannel)):
+                    raise ValueError("Настройте голосовой канал собеседований.")
+                candidate = guild.get_member(row["member"]) or await guild.fetch_member(row["member"])
+                permissions = voice.permissions_for(candidate)
+                if not permissions.view_channel or not permissions.connect:
+                    raise ValueError("Предоставьте кандидату доступ к голосовому каналу собеседований.")
             await bot.call("recruitment_action",guild.id,number,actor,action,reason)
         try:
             target=guild.get_member(row["member"]) or await bot.fetch_user(row["member"])

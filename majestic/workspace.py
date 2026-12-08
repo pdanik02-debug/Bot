@@ -365,13 +365,16 @@ class WorkspaceData:
                 raise ValueError("Фактическая отметка отсутствует или уже удалена.")
             self._log(db, guild, event, actor, f"Удалена отметка участника Discord ID {member}" + (f" · {reason[:500]}" if reason else ""))
 
-    def clear_event_history(self, guild, actor, *, statistics_only):
+    def clear_event_history(self, guild, actor, *, statistics_only, period=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             if statistics_only:
                 count = db.execute("""INSERT OR IGNORE INTO statistics_reset SELECT id FROM events
-                    WHERE guild=? AND state='completed'""", (guild,)).rowcount
+                    WHERE guild=? AND state='completed' AND COALESCE(completed_at,starts)>=?
+                    AND COALESCE(completed_at,starts)<?""", (guild, *(period or (0,2**62)))).rowcount
                 self._log(db, guild, None, actor, "Начат новый период статистики")
+                if period is not None:
+                    self._log(db, guild, None, actor, f"Рекрутинг · сброс статистики · {period[0]}")
             else:
                 rows = db.execute("""SELECT id FROM events e WHERE guild=? AND state<>'active'
                     AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)""", (guild,)).fetchall()

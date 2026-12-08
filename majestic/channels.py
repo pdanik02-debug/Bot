@@ -10,7 +10,9 @@ async def configured_text_channel(bot, guild, channel_id, purpose):
     from .bot import missing_permissions
 
     if not channel_id:
-        target = {"control": "канал управления сборами", "capt": "канал каптов"}.get(purpose, "канал обычных сборов")
+        target = {"control": "канал управления сборами", "capt": "канал каптов",
+                  "finance": "канал выплат", "recruitment": "канал подачи заявок",
+                  "recruitment_review": "канал рассмотрения заявок"}.get(purpose, "канал обычных сборов")
         raise ChannelProblem(f"Не выбран {target}.")
     channel = guild.get_channel(channel_id)
     if channel is None:

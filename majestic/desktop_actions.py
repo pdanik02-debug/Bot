@@ -229,10 +229,34 @@ class DesktopActions:
                     raise ValueError(f"Роль {identifier} недоступна для этой настройки.")
         if options.get("voice") and not isinstance(guild.get_channel(options["voice"]), (discord.VoiceChannel, discord.StageChannel)):
             raise ValueError("Выберите доступный голосовой канал собеседований.")
+        if publish:
+            await self.check_service(guild_id, kind, options)
         await self.bot.call("update_settings", guild_id, **{kind: options})
         await self.bot.call("audit", guild_id, None, actor.id, f"Обновлены настройки {kind}")
         if publish:
             await install_panel(self.bot, guild, kind)
+
+    async def check_service(self, guild_id, kind, options):
+        from .service_discord import private_channel, review_channel
+        guild = self.resolve_guild(guild_id)
+        await self.operator(guild, administrator=True)
+        if kind == "finance":
+            channel = await configured_text_channel(self.bot, guild, options["channel"], "finance")
+            private_channel(channel, guild, set(options.get("roles", [])), "выплат")
+        else:
+            await configured_text_channel(self.bot, guild, options["public"], "recruitment")
+            channel = await review_channel(self.bot, guild, options)
+            voice = guild.get_channel(options.get("voice", 0))
+            if not isinstance(voice, (discord.VoiceChannel, discord.StageChannel)) or not voice.permissions_for(guild.me).view_channel:
+                raise ValueError("Боту нужен доступ к голосовому каналу собеседований.")
+            if not guild.me.guild_permissions.manage_roles or not guild.me.guild_permissions.manage_nicknames:
+                raise ValueError("Боту нужны права управления ролями и никнеймами.")
+            for identifier in options.get("grant_roles", []):
+                role = guild.get_role(identifier)
+                if not role or role.is_default() or role.managed or role >= guild.me.top_role:
+                    raise ValueError(f"Бот не может выдавать роль {identifier}.")
+        if not channel.permissions_for(guild.me).attach_files:
+            raise ValueError(f"#{channel.name}: боту необходимо право прикреплять файлы.")
 
     async def publish_control(self, guild_id):
         guild = self.resolve_guild(guild_id)
@@ -266,8 +290,11 @@ class DesktopActions:
                 await self.bot.call("remove_visit", guild.id, event, member, operator.id, reason)
                 self.bot.dirty.add(event)
                 return 1
+        from .workspace import month_window
+        reset = operation == "reset"
+        period = month_window((await self.bot.call("settings", guild.id))["zone"]) if reset else None
         return await self.bot.call("clear_event_history", guild.id, operator.id,
-                                   statistics_only=operation == "reset")
+                                   statistics_only=reset, period=period)
 
     async def update_bot_identity(self, guild_id, name, avatar=None):
         guild = self.resolve_guild(guild_id)

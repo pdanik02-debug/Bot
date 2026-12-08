@@ -1,9 +1,13 @@
 """Desktop settings and reporting for recruitment and finance."""
 import json
+from collections import Counter
+import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QLineEdit, QTabWidget, QTextEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QHeaderView, QLineEdit, QMessageBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from .family_features import QUESTIONS, validate_questions
 from .workspace import month_window
@@ -101,19 +105,89 @@ class ServicePages:
         dialog.exec()
 
     def recruiter_profile(self, guild, item, start, end):
-        from .ui import label
+        from .ui import Bars, label
         if guild != self.current_guild() or not self.owner_access():
             return
-        dialog, form = self.form_dialog(item["name"], size=(650, 540))
-        for title, key in (("Принял", "accepted"), ("Отказал", "rejected"),
-                           ("Собеседования", "interviews"), ("Принятые остаются в семье", "retained")):
-            form.addRow(title, label(str(item[key])))
+        dialog, form = self.form_dialog(item["name"], size=(650, 590))
+        decided = item["accepted"] + item["rejected"]
+        for title, value in (
+            ("Рассмотрено", decided), ("Принято", item["accepted"]), ("Отказано", item["rejected"]),
+            ("Собеседования", item["interviews"]), ("Остались в семье", item["retained"]),
+            ("Покинули семью", item["accepted"] - item["retained"]),
+            ("Процент принятия", f"{item['accepted']/decided:.1%}" if decided else "Нет статистики"),
+        ):
+            form.addRow(title, label(str(value)))
+        zone = ZoneInfo(self.store.settings(guild)["zone"])
+        activity = Counter()
+        history = []
         for row in self.store.recruitment_rows(guild):
             decision = row["actor"] == item["member"] and row["decided"] and start <= row["decided"] < end
             interview = row["interviewer"] == item["member"] and row["interview_at"] and start <= row["interview_at"] < end
+            if decision:
+                activity[datetime.fromtimestamp(row["decided"], zone).date()] += 1
             if decision or interview:
-                form.addRow(self.button(f"№{row['id']} · {row['nick']}", lambda number=row["id"]: self.recruit_application(guild, number)))
+                history.append(row)
+        chart = Bars()
+        chart.set_data([(day.strftime("%d.%m"), count) for day, count in sorted(activity.items())], counts=True)
+        form.addRow(chart)
+        for row in history:
+            form.addRow(self.button(f"№{row['id']} · {row['nick']}", lambda number=row["id"]: self.recruit_application(guild, number)))
         dialog.exec()
+
+    def question_editor(self, options, form):
+        from .widgets import ChoiceBox
+        fields = ("id", "label", "type", "required", "hint")
+        table = QTableWidget(0, len(fields))
+        table.setHorizontalHeaderLabels(("Ключ", "Вопрос", "Тип", "Обязательно", "Подсказка"))
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        table.setMinimumHeight(235)
+        form.addRow(table)
+
+        def insert(question, row):
+            table.insertRow(row)
+            for column, key in enumerate(fields):
+                if key == "type":
+                    picker = ChoiceBox()
+                    for value, name in (("text", "Короткий текст"), ("long", "Длинный текст"), ("number", "Число")):
+                        picker.addItem(name, value)
+                    picker.setCurrentIndex(max(0, picker.findData(question.get(key))))
+                    table.setCellWidget(row, column, picker)
+                elif key == "required":
+                    cell = QTableWidgetItem()
+                    cell.setCheckState(Qt.CheckState.Checked if question.get(key) else Qt.CheckState.Unchecked)
+                    table.setItem(row, column, cell)
+                else:
+                    table.setItem(row, column, QTableWidgetItem(question.get(key, "")))
+
+        def read(row):
+            return {"id": table.item(row,0).text().strip(), "label": table.item(row,1).text().strip(),
+                    "type": table.cellWidget(row,2).currentData(),
+                    "required": table.item(row,3).checkState() == Qt.CheckState.Checked,
+                    "hint": table.item(row,4).text().strip()}
+
+        def move(delta):
+            row = table.currentRow()
+            target = row + delta
+            if row >= 0 and 0 <= target < table.rowCount():
+                data = read(row)
+                table.removeRow(row)
+                insert(data, target)
+                table.setCurrentCell(target, 0)
+
+        tools = QWidget()
+        from PySide6.QtWidgets import QHBoxLayout
+        buttons = QHBoxLayout(tools)
+        buttons.setContentsMargins(0,0,0,0)
+        for title, callback in (
+            ("Добавить", lambda: insert({"id": "question", "type": "text"}, table.rowCount())),
+            ("Удалить", lambda: table.removeRow(table.currentRow())),
+            ("Выше", lambda: move(-1)), ("Ниже", lambda: move(1)),
+        ):
+            buttons.addWidget(self.button(title, callback))
+        form.addRow(tools)
+        for row, item in enumerate(options.get("questions", QUESTIONS)):
+            insert(item, row)
+        return lambda: validate_questions([read(row) for row in range(table.rowCount())])
 
     def service_settings(self, kind):
         from .ui import label
@@ -154,14 +228,17 @@ class ServicePages:
             description = QLineEdit(options.get("description",""))
             description.setMaxLength(1500)
             form.addRow("Текст карточки", description)
-            questions = QTextEdit(json.dumps(options.get("questions", QUESTIONS), ensure_ascii=False, indent=2))
-            form.addRow("Вопросы", questions)
+            accent = QLineEdit(options.get("color", "#ff5365"))
+            accent.setMaxLength(7)
+            form.addRow("Акцент карточки", accent)
+            read_questions = self.question_editor(options, form)
             form.addRow(label("Порядок вопросов соответствует списку. Фото запрашивается после всех вопросов.", "muted"))
         publish = self.button("Сохранить и опубликовать", lambda: apply(True), True)
         action = self.button("Сохранить настройки", lambda: apply(False))
+        form.addRow(self.button("Проверить права бота", lambda: apply(False, check=True)))
         form.addRow(action, publish)
 
-        def apply(post):
+        def apply(post, *, check=False):
             try:
                 if any(picker.currentText() != picker.itemText(picker.currentIndex()) for picker in pickers.values()):
                     raise ValueError("Выберите канал из результатов поиска.")
@@ -173,13 +250,20 @@ class ServicePages:
                         raise ValueError("Введите числовые Discord ID через пробел или запятую.")
                     data["exclude_users"] = sorted(set(map(int, ids)))
                 else:
-                    data.update(description=description.text().strip(),
-                                questions=validate_questions(json.loads(questions.toPlainText())))
+                    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", accent.text().strip()):
+                        raise ValueError("Укажите цвет в формате #RRGGBB.")
+                    data.update(description=description.text().strip(), color=accent.text().strip(),
+                                questions=read_questions())
             except ValueError as error:
                 return self.warn(error)
             def saved(_):
                 dialog.accept()
                 self.refresh()
+            if check:
+                self.network(lambda worker: worker.check_service(guild, kind, data),
+                             lambda _: QMessageBox.information(dialog, "Права Discord", "Права Discord проверены."), self.warn,
+                             operation="Проверка прав Discord")
+                return
             self.network(lambda worker: worker.configure_service(guild, kind, data, post), saved, self.warn,
                          operation="Настройки Discord")
 

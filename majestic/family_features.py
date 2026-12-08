@@ -235,6 +235,10 @@ class FamilyFeatures:
                  JOIN json_each(s.data,'$.recruitment.recruiter_roles') wanted
                  LEFT JOIN recruitment_departed x ON x.guild=p.guild AND x.member=p.member
                  WHERE p.guild=? AND x.member IS NULL AND CAST(actual.key AS INTEGER)=wanted.value""",(guild,))}
+            reset = db.execute("SELECT MAX(stamp) FROM action_log WHERE guild=? AND action=?",
+                               (guild, f"Рекрутинг · сброс статистики · {start}")).fetchone()[0]
+            if reset is not None:
+                start = reset + 1
             residents={r[0] for r in db.execute("SELECT member FROM directory_members WHERE guild=? AND family=1",(guild,))}
             totals={member:dict(member=member,name=name,accepted=0,rejected=0,interviews=0,retained=0) for member,name in active.items()}
             for row in self.recruitment_rows(guild):

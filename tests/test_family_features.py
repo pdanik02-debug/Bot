@@ -113,3 +113,37 @@ class FamilyFeaturesTests(unittest.TestCase):
         with self.store.db() as db:
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(),[])
+
+    def test_current_period_reset_keeps_previous_month(self):
+        current = self.event()
+        earlier = self.event()
+        start, end = month_window("Asia/Jerusalem")
+        with patch("majestic.store.time.time", return_value=start-1):
+            self.store.transition(earlier,"completed")
+        self.store.transition(current,"completed")
+        count = self.store.clear_event_history(11,1,statistics_only=True,period=(start,end))
+        self.assertEqual(count,1)
+        self.assertEqual([row["id"] for row in self.store.analytics(11)],[earlier])
+        self.assertIsNotNone(self.store.event(current))
+        self.assertIsNotNone(self.store.finance_lineup(11,current))
+
+    def test_schema_13_backup_and_upgrade(self):
+        number = self.event()
+        self.store.update_settings(11, zone="Asia/Jerusalem", channels={"public":100})
+        self.store.signup(number,1,"Player",[])
+        self.store.transition(number,"completed")
+        with self.store.db() as db:
+            for table in ("finance_lineup", "bonus_exports", "service_panels", "recruitment",
+                          "recruitment_drafts", "recruitment_departed"):
+                db.execute(f"DROP TABLE {table}")
+            db.execute("ALTER TABLE events DROP COLUMN completed_at")
+            db.execute("PRAGMA user_version=13")
+        upgraded = Store(self.path)
+        self.assertEqual(upgraded.settings(11)["channels"], {"public":100})
+        self.assertEqual(len(upgraded.finance_lineup(11,number)[1]),1)
+        backups = list(self.path.parent.glob("*.pre-2.5-*.sqlite3"))
+        self.assertEqual(len(backups),1)
+        import sqlite3
+        with sqlite3.connect(backups[0]) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (13,))
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))

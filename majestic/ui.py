@@ -146,11 +146,14 @@ class Bars(QWidget):
     def __init__(self):
         super().__init__()
         self.data = []
+        self.counts = False
         self.setMinimumHeight(195)
 
-    def set_data(self, data):
+    def set_data(self, data, *, counts=False):
         self.data = data[-14:]
-        self.setAccessibleName("График: " + ", ".join(f"{key} {value:.0%}" for key, value in self.data))
+        self.counts = counts
+        fmt = "d" if counts else ".0%"
+        self.setAccessibleName("График: " + ", ".join(f"{key} {value:{fmt}}" for key, value in self.data))
         self.update()
 
     def paintEvent(self, _event):
@@ -162,9 +165,10 @@ class Bars(QWidget):
                 return
             column = (self.width() - 12) // len(self.data)
             height = self.height() - 34
+            scale = max(1, max(value for _, value in self.data)) if self.counts else 1
             for i, (key, value) in enumerate(self.data):
                 x = 6 + i * column + column // 5
-                bar = max(2, round(height * value))
+                bar = max(2, round(height * value / scale))
                 painter.setBrush(QColor("#e6344e"))
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.drawRoundedRect(x, height - bar, max(4, column * 3 // 5), bar, 4, 4)
@@ -794,7 +798,7 @@ class GarpiWindow(ServicePages, BaseWindow):
             return
         dialog, form = self.form_dialog("Очистить историю сборов")
         operation = self.combo([("Переместить завершённые сборы в корзину", "history"),
-                                ("Начать новый период статистики", "reset")])
+                                ("Сбросить статистику текущего месяца", "reset")])
         form.addRow(operation)
         form.addRow(label("Действие применяется к выбранному серверу. Сообщения Discord не удаляются.", "muted"))
         form.addRow(self.button("Создать резервную копию", self.backup))
@@ -1088,6 +1092,7 @@ class GarpiWindow(ServicePages, BaseWindow):
         box.addWidget(self.stats_chart)
         body.addWidget(card)
         tools = horizontal(body)
+        tools.addWidget(self.button("Выбрать месяц", self.pick_stats_month))
         tools.addWidget(self.button("Экспорт CSV", self.export_stats, True))
         tools.addWidget(self.button("Детализация", self.stats_detail))
         tools.addStretch()
@@ -1116,6 +1121,21 @@ class GarpiWindow(ServicePages, BaseWindow):
                 widget.setDate(QDate(value.year, value.month, value.day))
                 widget.blockSignals(False)
         self.draw_stats()
+
+    def pick_stats_month(self):
+        today = datetime.now(self.zone()).date()
+        value, accepted = QInputDialog.getText(self, "Выбор месяца", "Месяц и год (ММ.ГГГГ)", text=today.strftime("%m.%Y"))
+        if not accepted:
+            return
+        try:
+            first = datetime.strptime(value.strip(), "%m.%Y").date()
+        except ValueError:
+            return self.warn("Введите месяц и год в формате ММ.ГГГГ.")
+        last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
+        for widget, value in ((self.first_date, first), (self.last_date, last)):
+            with QSignalBlocker(widget):
+                widget.setDate(QDate(value.year, value.month, value.day))
+        self.change_dates()
 
     def change_dates(self):
         self.period.blockSignals(True)

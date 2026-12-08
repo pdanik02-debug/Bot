@@ -208,14 +208,14 @@ class Registration:
                 raise ValueError("Регистрация закрыта.")
             reserved = db.execute("SELECT count(*) FROM signups WHERE event=? AND reserved=0",
                                   (event,)).fetchone()[0] >= config["capacity"]
+            main_full = reserved
             if added_by is None and db.execute("SELECT 1 FROM replacement_runs WHERE event=?", (event,)).fetchone():
                 reserved = True
             elif added_by is not None and db.execute("""SELECT 1 FROM replacement_offers
                     WHERE event=? AND state='pending' AND expires>?""", (event,now)).fetchone():
                 reserved = True
             displaced = None
-            if reserved and row["event_type"] == "capt" and not db.execute(
-                    "SELECT 1 FROM replacement_runs WHERE event=?",(event,)).fetchone():
+            if main_full and row["event_type"] == "capt":
                 record = db.execute("SELECT data FROM settings WHERE guild=?",(row["guild"],)).fetchone()
                 settings = json.loads(record[0]) if record else {}
                 if settings.get("capt_priorities_enabled"):
