@@ -3,6 +3,7 @@ import concurrent.futures
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -146,7 +147,7 @@ class FamilyFeaturesTests(unittest.TestCase):
         backups = list(self.path.parent.glob("*.pre-2.5-*.sqlite3"))
         self.assertEqual(len(backups),1)
         import sqlite3
-        with sqlite3.connect(backups[0]) as db:
+        with closing(sqlite3.connect(backups[0])) as db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (13,))
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
 
