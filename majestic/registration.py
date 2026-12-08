@@ -38,7 +38,7 @@ class Registration:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
+            if version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14):
                 return
             if version != 0:
                 raise RuntimeError("Неподдерживаемая версия базы данных.")
@@ -123,13 +123,14 @@ class Registration:
         db.execute("INSERT INTO action_log(guild,event,actor,action,stamp) VALUES(?,?,?,?,?)",
                    (guild, event, actor, action, int(time.time())))
 
-    def save_rank_priorities(self, guild, enabled, roles, actor=None):
+    def save_rank_priorities(self, guild, enabled, roles, actor=None, *, capt=False):
         roles = list(dict.fromkeys(int(role) for role in roles if int(role) > 0))
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
             data = json.loads(row[0]) if row else {}
-            data.update(rank_priorities=roles, rank_priorities_enabled=bool(enabled))
+            key = "capt_priorities" if capt else "rank_priorities"
+            data.update({key: roles,key+"_enabled": bool(enabled)})
             db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (guild, json.dumps(data)))
             self._log(db, guild, None, actor, "Изменены приоритеты рангов")
             events = db.execute("SELECT * FROM events WHERE guild=? AND state='active'", (guild,)).fetchall()
@@ -159,7 +160,8 @@ class Registration:
         capacity = db.execute("SELECT capacity FROM registration_config WHERE event=?", (number,)).fetchone()[0]
         row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
         settings = json.loads(row[0]) if row else {}
-        ordered = settings.get("rank_priorities", []) if settings.get("rank_priorities_enabled") else []
+        key_name = "capt_priorities" if event["event_type"]=="capt" else "rank_priorities"
+        ordered = settings.get(key_name, []) if settings.get(key_name+"_enabled") else []
         order = {role: position for position, role in enumerate(ordered)}
         players = db.execute("""SELECT s.*, EXISTS(SELECT 1 FROM checkins c WHERE c.event=s.event
                              AND c.member=s.member AND c.method IN ('ready','self')) AS ready,
@@ -211,12 +213,31 @@ class Registration:
             elif added_by is not None and db.execute("""SELECT 1 FROM replacement_offers
                     WHERE event=? AND state='pending' AND expires>?""", (event,now)).fetchone():
                 reserved = True
+            displaced = None
+            if reserved and row["event_type"] == "capt" and not db.execute(
+                    "SELECT 1 FROM replacement_runs WHERE event=?",(event,)).fetchone():
+                record = db.execute("SELECT data FROM settings WHERE guild=?",(row["guild"],)).fetchone()
+                settings = json.loads(record[0]) if record else {}
+                if settings.get("capt_priorities_enabled"):
+                    order={role:i for i,role in enumerate(settings.get("capt_priorities",[]))}
+                    def rank(ids):
+                        return min((order.get(role,len(order)) for role in ids),default=len(order))
+                    main=db.execute("SELECT * FROM signups WHERE event=? AND reserved=0",(event,)).fetchall()
+                    if main:
+                        lowest=max(main,key=lambda player:(rank(json.loads(player["role_ids"])),player["id"]))
+                        if rank(roles)<rank(json.loads(lowest["role_ids"])):
+                            displaced=lowest
+                            reserved=False
             if reserved:
                 entry = db.execute("SELECT options FROM registration_extras WHERE event=?", (event,)).fetchone()
                 limit = json.loads(entry[0]).get("reserve_limit") if entry else None
                 if limit is not None and db.execute(
                         "SELECT count(*) FROM signups WHERE event=? AND reserved=1", (event,)).fetchone()[0] >= limit:
                     raise ValueError("Основной состав и резерв заполнены.")
+            if displaced:
+                db.execute("UPDATE signups SET reserved=1 WHERE id=?",(displaced["id"],))
+                self._queue(db, event, displaced["member"], "reserve")
+                self._log(db,row["guild"],event,member,f"Капт · по приоритету в резерв переведён {displaced['member']}")
             db.execute("INSERT INTO signups(event,member,reserved,priority,role_ids,registered_at) VALUES(?,?,?,0,?,?)",
                        (event, member, reserved, json.dumps(sorted(set(roles))), now))
             db.execute("INSERT OR REPLACE INTO members VALUES(?,?,?)", (row["guild"], member, name))
@@ -307,10 +328,14 @@ class Registration:
             row = self._active(db, event)
             closing = state != "open"
             config = db.execute("SELECT closed,closes FROM registration_config WHERE event=?", (event,)).fetchone()
-            if bool(config["closed"]) == closing and (closing or config["closes"] is None):
+            extras = db.execute("SELECT options FROM registration_extras WHERE event=?", (event,)).fetchone()
+            start_cap = row["starts"] if extras and json.loads(extras[0]).get("at_start") else None
+            if not closing and start_cap is not None and start_cap <= int(time.time()):
+                raise ValueError("Сбор уже начался.")
+            if bool(config["closed"]) == closing and (closing or config["closes"] == start_cap):
                 return False
-            db.execute("UPDATE registration_config SET closed=?,closes=CASE WHEN ? THEN closes ELSE NULL END WHERE event=?",
-                       (closing, closing, event))
+            db.execute("UPDATE registration_config SET closed=?,closes=CASE WHEN ? THEN closes ELSE ? END WHERE event=?",
+                       (closing, closing, start_cap, event))
             if state == "tag":
                 db.execute("""
                     INSERT INTO notification_queue(event,member,kind)
@@ -453,14 +478,14 @@ class Registration:
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=r.member
                 WHERE e.state='completed' AND (? IS NULL OR e.guild=?)
                     AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
-                    AND (? IS NULL OR e.starts>=?) AND (? IS NULL OR e.starts<=?)
+                    AND (? IS NULL OR COALESCE(e.completed_at,e.starts)>=?) AND (? IS NULL OR COALESCE(e.completed_at,e.starts)<=?)
                 GROUP BY r.member ORDER BY rate DESC,present DESC,r.member
             """, (guild, guild, since, since, until, until)).fetchall()
 
     def analytics(self, guild=None, since=None, until=None, *, role=None):
         return [row for row in reversed(self.event_cards(guild, role=role))
-                if not row["statistics_reset"] and (since is None or row["starts"] >= since)
-                and (until is None or row["starts"] <= until)]
+                if not row["statistics_reset"] and (since is None or (row["completed_at"] or row["starts"]) >= since)
+                and (until is None or (row["completed_at"] or row["starts"]) <= until)]
 
     def weekly_claim(self, guild, week):
         with self.db() as db:

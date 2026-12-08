@@ -66,7 +66,7 @@ class MultiGuild:
                         for table in ("registration_extras", "registration_config", "event_pages", "finalized_rosters", "completed_lineup",
                                       "signups", "checkins", "event_moderators", "notification_queue", "telegram_cards",
                                       "event_member_roles", "attendance_removals", "statistics_reset", "replacement_offers",
-                                      "replacement_runs", "contract_payouts",
+                                      "replacement_runs", "contract_payouts", "finance_lineup", "bonus_exports",
                                       "replies", "reply_history", "attendance", "attendance_absences", "roster", "deliveries"):
                             db.execute(f"DELETE FROM {table} WHERE event=?", (event,))
                         db.execute("DELETE FROM events WHERE id=?", (event,))

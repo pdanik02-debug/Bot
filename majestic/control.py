@@ -191,11 +191,14 @@ async def submit_event(bot, interaction, title, when, capacity, description, def
     data = dict(title=title, starts=starts, description=description, emergency=emergency,
                 event_type=defaults.get("event_type","regular"),
                 kind=title[:80], place=defaults.get("place", ""), mandatory=False)
+    capt = data["event_type"] == "capt"
+    notify = settings.get("capt_notification_roles" if capt else "notification_roles", [])
     config = dict(capacity=capacity, roles=defaults.get("roles", settings.get("family_roles", [])),
-                  role=defaults.get("role", (settings.get("notification_roles") or [0])[0]),
-                  voice=defaults.get("voice", settings["channels"].get("voice", 0)))
+                  role=defaults.get("role", (notify or [0])[0]),
+                  voice=defaults.get("voice", settings["channels"].get("capt_voice" if capt else "voice", 0)))
     config.update(registration_defaults(settings, starts))
-    config["extras"] = {"auto_check_close": settings["auto_check_close"]} | {
+    config["extras"] = config.get("extras", {}) | {"auto_check_close": settings["auto_check_close"],
+                          "notification_roles": notify if "role" not in defaults else []} | {
         key: defaults[key] for key in ("reserve_limit", "embed_color", "image") if key in defaults}
     channel = "каптов" if data["event_type"] == "capt" else "обычных сборов"
     async def publish_confirmed(confirmed):
@@ -228,6 +231,18 @@ class ConfirmView(SafeView):
             await feedback(interaction, "Подтверждение недоступно.")
 
 
+def notification_roles(guild, identifiers, channel, bot, settings):
+    roles = []
+    for identifier in dict.fromkeys(identifiers):
+        role = guild.get_role(identifier)
+        if not role or role.is_default() or role.is_bot_managed():
+            raise ValueError(f"Роль уведомлений {identifier} недоступна.")
+        if not settings["test"] and not bot.role_mention(channel, role, True):
+            raise ValueError(f"Канал #{channel.name} · бот не может упомянуть роль «{role.name}».")
+        roles.append(role)
+    return roles
+
+
 async def create_event(bot, interaction, data, config):
     await guard(bot, interaction)
     guild = interaction.guild
@@ -235,6 +250,7 @@ async def create_event(bot, interaction, data, config):
     from .channels import configured_text_channel
     target = "capt" if data.get("event_type") == "capt" else "public"
     public = await configured_text_channel(bot, guild, settings["channels"].get(target), target)
+    notification_roles(guild, config.get("extras", {}).get("notification_roles", []), public, bot, settings)
     role = guild.get_role(config.get("role", 0))
     if config.get("role") and (not role or role.is_default() or role.is_bot_managed()):
         raise ValueError("Выбранная роль уведомлений недоступна.")

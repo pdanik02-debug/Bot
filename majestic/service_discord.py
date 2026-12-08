@@ -1,0 +1,499 @@
+"""Persistent Discord entry points for finance and recruitment."""
+import asyncio
+import io
+import json
+import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import discord
+from discord import app_commands
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+from PySide6.QtGui import QImageReader
+
+from .bot import QUIET
+from .channels import configured_text_channel
+from .control import SafeModal, SafeView, ConfirmView, add_button, reply
+from .family_features import QUESTIONS
+
+LIMIT = 8 * 1024 * 1024
+LOG = logging.getLogger(__name__)
+STATES = {"pending":"На рассмотрении","processing":"Принятие начато","accepted":"Принят",
+          "rejected":"Отказано","interview":"Собеседование"}
+
+
+async def permission(bot, interaction, area, *, reconcile=False):
+    guild=interaction.guild
+    if guild is None:
+        raise ValueError("Действие доступно на сервере Discord.")
+    await bot.require_guild(guild.id)
+    settings=await bot.call("settings",guild.id)
+    options=settings.get(area,{})
+    roles={r.id for r in interaction.user.roles}-{guild.id}
+    if area=="finance":
+        valid=bool(roles.intersection(options.get("roles",[])))
+    else:
+        valid=bool(roles.intersection(options.get("recruiter_roles",[])+options.get("lead_roles",[])+settings["access"].get("lead",[])))
+    if not valid and not (reconcile and interaction.user.id==await bot.system_owner_id()):
+        raise ValueError("У вас нет доступа к этой функции.")
+    return options
+
+
+def finance_text(data):
+    return (f"**{data['title']}**\nПрибыль: {data['profit']:,} · Процент: {data['percent']}%\n"
+            f"Фонд: {data['fund']} · Состав: {data['players']} · Исключено: {len(data['excluded'])}\n"
+            f"Получателей: {len(data['recipients'])} · Каждому: {data['each']:,}\n"
+            f"Общая выплата: {data['total']:,} · Остаток семье: {data['rest']:,}")
+
+
+async def send_private_file(interaction,text,filename):
+    sender=interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
+    await sender(file=discord.File(io.BytesIO(text.encode("utf-8")),filename=filename),ephemeral=True,allowed_mentions=QUIET)
+
+
+class FinanceSearch(SafeModal,title="Выбор мероприятия"):
+    query=discord.ui.TextInput(label="Название мероприятия",required=False,max_length=80)
+
+    def __init__(self,bot,action):
+        super().__init__()
+        self.bot,self.action=bot,action
+
+    async def on_submit(self,interaction):
+        bot,action=self.bot,self.action
+        await permission(bot,interaction,"finance")
+        guild,owner=interaction.guild_id,interaction.user.id
+        rows=await bot.call("finance_events",guild,self.query.value)
+        if not rows:
+            return await reply(interaction,"Завершённые мероприятия не найдены.")
+        settings=await bot.call("settings",guild)
+        zone=ZoneInfo(settings["zone"])
+        view=SafeView(timeout=180)
+        picker=discord.ui.Select(placeholder="Завершённое мероприятие",options=[
+            discord.SelectOption(label=row["title"][:100],value=str(row["id"]),
+                description=(f"{'Капт' if row['event_type']=='capt' else 'Сбор'} · "
+                    f"{datetime.fromtimestamp(row['completed_at'] or row['starts'],zone):%d.%m.%Y} · "
+                    f"{row['organizer_name']} · {row['players']} чел. · {'TXT готов' if row['paid'] else 'без премии'}")[:100])
+            for row in rows])
+
+        async def selected(choose):
+            await permission(bot,choose,"finance")
+            if choose.user.id!=owner or choose.guild_id!=guild:
+                raise ValueError("Откройте собственное меню.")
+            event=int(picker.values[0])
+            if action=="contract":
+                data,_=await bot.call("contract_payout",guild,event,owner)
+                return await send_private_file(choose,data,f"contract-{event}.txt")
+            _, roster=await bot.call("finance_lineup",guild,event)
+            config=(await bot.call("settings",guild)).get("finance",{})
+            state={"excluded":[p["member"] for p in roster if p["member"] in config.get("exclude_users",[])
+                               or set(json.loads(p["roles"])).intersection(config.get("exclude_roles",[]))]}
+            if action == "correct":
+                state["revision"] = await bot.call("bonus_revision", guild, event)
+            await finance_menu(bot,choose,guild,event,owner,action,state)
+        picker.callback=selected
+        view.add_item(picker)
+        await reply(interaction,"Выберите мероприятие. Для остальных результатов уточните название.",view)
+
+
+async def finance_menu(bot,interaction,guild,event,owner,action,state):
+    await permission(bot,interaction,"finance")
+    if interaction.user.id!=owner or interaction.guild_id!=guild:
+        raise ValueError("Откройте собственное меню расчёта.")
+    if action=="correct":
+        await bot.require_owner(owner)
+    title, players=await bot.call("finance_lineup",guild,event)
+    view=SafeView(timeout=240)
+    if "profit" in state:
+        try:
+            result=await bot.call("bonus_preview",guild,event,state["profit"],state["percent"],state["excluded"])
+        except ValueError as error:
+            text=str(error)
+        else:
+            text=finance_text(result)
+            async def export(confirmed):
+                await permission(bot,confirmed,"finance")
+                if action=="correct":
+                    await bot.require_owner(confirmed.user.id)
+                data,_=await bot.call("bonus_export",guild,event,owner,state["profit"],state["percent"],
+                                     state["excluded"],correct=action=="correct",expected=state.get("revision"))
+                await send_private_file(confirmed,data["text"],f"bonus-{event}.txt")
+            async def confirm(choose):
+                await permission(bot,choose,"finance")
+                if choose.user.id!=owner:
+                    raise ValueError("Это меню принадлежит другому пользователю.")
+                await reply(choose,"Подтвердить формирование файла премии?",ConfirmView(owner,export))
+            add_button(view,"Подтвердить и сформировать TXT",confirm,discord.ButtonStyle.success)
+    else:
+        text=f"**{title}** · итоговый состав: {len(players)}\nВведите прибыль и процент."
+    async def parameters(choose):
+        await permission(bot,choose,"finance")
+        if choose.user.id!=owner:
+            raise ValueError("Это меню принадлежит другому пользователю.")
+        await choose.response.send_modal(BonusParameters(bot,guild,event,owner,action,state))
+    async def exclusions(choose):
+        await permission(bot,choose,"finance")
+        if choose.user.id!=owner:
+            raise ValueError("Это меню принадлежит другому пользователю.")
+        await choose.response.send_modal(BonusExclusions(bot,guild,event,owner,action,state,players))
+    async def download(choose):
+        await permission(bot,choose,"finance")
+        data,_=await bot.call("bonus_export",guild,event,choose.user.id)
+        await send_private_file(choose,data["text"],f"bonus-{event}.txt")
+    add_button(view,"Изменить параметры",parameters)
+    add_button(view,"Изменить получателей",exclusions)
+    add_button(view,"Скачать ранее сформированный TXT",download)
+    listing="\n".join(f"{'☐' if p['member'] in state['excluded'] else '☑'} {p['nickname']} · {p['static_id'] or 'нет статика'}"
+                      for p in players[:15])
+    await reply(interaction,(text+"\n"+listing)[:1800],view)
+
+
+class BonusParameters(SafeModal,title="Расчёт премии"):
+    profit=discord.ui.TextInput(label="Общая прибыль",max_length=16)
+    percent=discord.ui.TextInput(label="Процент участникам (0–100)",max_length=10)
+
+    def __init__(self,bot,guild,event,owner,action,state):
+        super().__init__()
+        self.context=(bot,guild,event,owner,action,state)
+
+    async def on_submit(self,interaction):
+        bot,guild,event,owner,action,state=self.context
+        await finance_menu(bot,interaction,guild,event,owner,action,state|{"profit":self.profit.value.strip(),
+                           "percent":self.percent.value.strip().replace(",",".")})
+
+
+class BonusExclusions(SafeModal,title="Получатели премии"):
+    excluded=discord.ui.TextInput(label="Исключённые Static ID или Discord ID",required=False,
+                                  style=discord.TextStyle.paragraph,max_length=3900)
+
+    def __init__(self,bot,guild,event,owner,action,state,players):
+        super().__init__()
+        self.context=(bot,guild,event,owner,action,state)
+        self.players=players
+        self.excluded.default=", ".join(p["static_id"] or str(p["member"]) for p in players if p["member"] in state["excluded"])[:3900]
+
+    async def on_submit(self,interaction):
+        bot,guild,event,owner,action,state=self.context
+        lookup={str(p["member"]):p["member"] for p in self.players}
+        lookup.update({p["static_id"]:p["member"] for p in self.players if p["static_id"]})
+        values=self.excluded.value.replace(","," ").split()
+        if any(value not in lookup for value in values):
+            raise ValueError("Указан ID вне итогового состава.")
+        await finance_menu(bot,interaction,guild,event,owner,action,state|{"excluded":[lookup[v] for v in values]})
+
+
+class ServicePanel(SafeView):
+    def __init__(self,bot,kind):
+        super().__init__(timeout=None)
+        if kind=="finance":
+            for key,label in (("find","Выбрать мероприятие"),("bonus","Рассчитать премию"),("contract","Выплата за контракт")):
+                async def open_search(interaction,key=key):
+                    await validate_panel(bot,interaction,"finance")
+                    await permission(bot,interaction,"finance")
+                    await interaction.response.send_modal(FinanceSearch(bot,key))
+                add_button(self,label,open_search,custom_id=f"cramer:finance:{key}")
+        else:
+            async def apply(interaction):
+                await validate_panel(bot,interaction,"recruitment")
+                settings=await bot.call("settings",interaction.guild_id)
+                draft=await bot.call("recruitment_draft",interaction.guild_id,interaction.user.id,
+                                     settings.get("recruitment",{}).get("questions",QUESTIONS))
+                await interaction.response.send_modal(ApplicationStep(bot,*draft))
+            add_button(self,"Подать заявку",apply,discord.ButtonStyle.success,custom_id="cramer:recruitment:apply")
+
+
+async def validate_panel(bot,interaction,kind):
+    await bot.require_guild(interaction.guild_id)
+    panel=await bot.call("service_panel",interaction.guild_id,kind)
+    if not panel or not interaction.message or panel["message"]!=interaction.message.id:
+        raise ValueError("Откройте действующую карточку сервера.")
+
+
+async def install_panel(bot,guild,kind):
+    await bot.require_guild(guild.id)
+    config=(await bot.call("settings",guild.id)).get(kind,{})
+    identifier=config.get("channel" if kind=="finance" else "public")
+    channel=await configured_text_channel(bot,guild,identifier,kind)
+    if kind=="finance":
+        private_channel(channel, guild, set(config.get("roles", [])), "выплат")
+    title,description=("CRAMER | FINANCE","💰 **Калькулятор выплат**\nВыберите завершённое мероприятие.")
+    if kind=="recruitment":
+        await review_channel(bot,guild,config)
+        title,description=("CRAMER | RECRUITMENT",config.get("description") or
+                           "Хочешь стать частью семьи? Заполни анкету. Фотография игрового персонажа обязательна.")
+    embed=discord.Embed(title=title,description=description,colour=0xff5365)
+    marker=f"cramer:{kind}:panel"
+    embed.set_footer(text=marker)
+    async with bot.event_lock(("service",guild.id,kind)):
+        await upsert_message(bot,channel,embed,ServicePanel(bot,kind),marker,
+                             await bot.call("service_panel",guild.id,kind),
+                             lambda msg: bot.call("service_panel",guild.id,kind,channel.id,msg))
+
+
+async def upsert_message(bot, channel, embed, view, marker, existing, save, *, file=None):
+    try:
+        if existing and existing.get("channel")==channel.id and existing.get("message"):
+            try:
+                await channel.get_partial_message(existing["message"]).edit(embed=embed,view=view,allowed_mentions=QUIET)
+                await save(existing["message"])
+                return
+            except discord.NotFound:
+                pass
+        async for candidate in channel.history(limit=100):
+            if candidate.author.id==bot.user.id and any(e.footer.text==marker for e in candidate.embeds):
+                await candidate.edit(embed=embed,view=view,allowed_mentions=QUIET)
+                await save(candidate.id)
+                break
+        else:
+            kwargs={"file":file} if file else {}
+            msg=await channel.send(embed=embed,view=view,allowed_mentions=QUIET,**kwargs)
+            await save(msg.id)
+        if existing and existing.get("message") and existing.get("channel")!=channel.id:
+            old = channel.guild.get_channel(existing["channel"])
+            if old:
+                try:
+                    await old.get_partial_message(existing["message"]).edit(view=None, allowed_mentions=QUIET)
+                except discord.HTTPException:
+                    LOG.warning("Не удалось отключить предыдущую карточку %s", marker)
+    finally:
+        if file:
+            file.close()
+
+
+class ApplicationStep(SafeModal,title="Анкета кандидата"):
+    def __init__(self,bot,questions,answers):
+        super().__init__()
+        self.bot,self.questions,self.answers=bot,questions,answers
+        missing=[i for i,q in enumerate(questions) if q["id"] not in answers]
+        self.step=(missing or list(range(len(questions))))[:5]
+        for i in self.step:
+            q=questions[i]
+            self.add_item(discord.ui.TextInput(label=q["label"],placeholder=q.get("hint") or None,required=q["required"],
+                 max_length=1000 if q["type"]=="long" else 100,
+                 style=discord.TextStyle.paragraph if q["type"]=="long" else discord.TextStyle.short,
+                 default=answers.get(q["id"]) or None))
+
+    async def on_submit(self,interaction):
+        await self.bot.require_guild(interaction.guild_id)
+        data=dict(self.answers)
+        for index,item in zip(self.step,self.children):
+            q=self.questions[index]
+            value=item.value.strip()
+            if q["required"] and not value:
+                raise ValueError(f"Заполните «{q['label']}».")
+            if q["type"]=="number" and value and (not value.isascii() or not value.isdecimal()):
+                raise ValueError(f"«{q['label']}» должно содержать цифры.")
+            if q["id"]=="nick" and ("|" in value or len(value)>28):
+                raise ValueError("Ник должен быть без разделителя | и не длиннее 28 символов.")
+            data[q["id"]]=value
+        await self.bot.call("recruitment_draft",interaction.guild_id,interaction.user.id,answers=data)
+        if all(q["id"] in data for q in self.questions):
+            return await reply(interaction,"Финальный этап. Введите /анкета_фото и прикрепите PNG, JPG, JPEG или WEBP персонажа.")
+        owner=interaction.user.id
+        view=SafeView(timeout=300)
+        async def next_step(choose):
+            if choose.user.id!=owner or choose.guild_id!=interaction.guild_id:
+                raise ValueError("Откройте собственную анкету.")
+            draft=await self.bot.call("recruitment_draft",choose.guild_id,owner)
+            if not draft:
+                raise ValueError("Черновик уже отправлен.")
+            await choose.response.send_modal(ApplicationStep(self.bot,*draft))
+        add_button(view,"Продолжить анкету",next_step,discord.ButtonStyle.primary)
+        await reply(interaction,"Ответы сохранены.",view)
+
+
+def photo_format(data,filename):
+    suffix=filename.rsplit(".",1)[-1].lower()
+    if len(data)>LIMIT or suffix not in ("jpg","jpeg","png","webp"):
+        raise ValueError("Допустимы PNG, JPG, JPEG, WEBP до 8 МиБ.")
+    source=QBuffer()
+    source.setData(QByteArray(data))
+    source.open(QIODevice.OpenModeFlag.ReadOnly)
+    reader=QImageReader(source)
+    size=reader.size()
+    expected="jpeg" if suffix=="jpg" else suffix
+    if (not size.isValid() or size.width()*size.height()>20_000_000
+            or bytes(reader.format()).decode("ascii","ignore").replace("jpg","jpeg")!=expected or reader.read().isNull()):
+        raise ValueError("Файл не является допустимым изображением персонажа.")
+    return "character."+expected
+
+
+def private_channel(channel, guild, roles, purpose):
+    if channel.permissions_for(guild.default_role).view_channel:
+        raise ValueError(f"Канал {purpose} должен быть закрыт для @everyone.")
+    for target, overwrite in channel.overwrites.items():
+        if not overwrite.view_channel or target == guild.me:
+            continue
+        if isinstance(target, discord.Role) and target.id in roles:
+            continue
+        if isinstance(target, discord.Member) and (target.id == guild.owner_id or any(role.id in roles for role in target.roles)):
+            continue
+        raise ValueError(f"Канал {purpose} доступен по лишней привязке: {target}.")
+
+
+async def review_channel(bot,guild,config):
+    channel=await configured_text_channel(bot,guild,config.get("review"),"recruitment_review")
+    settings = await bot.call("settings", guild.id)
+    roles = set(config.get("recruiter_roles", []) + config.get("lead_roles", []) + settings["access"].get("lead", []))
+    private_channel(channel, guild, roles, "рассмотрения заявок")
+    if not channel.permissions_for(guild.me).attach_files:
+        raise ValueError(f"#{channel.name}: боту необходимо право прикреплять файлы.")
+    return channel
+
+
+def review_embed(row):
+    answers=json.loads(row["answers"])
+    body=[f"**{STATES[row['status']]}** · <@{row['member']}>"]
+    body.extend(f"**{q['label']}:** {answers[q['id']][:300]}" for q in json.loads(row["questions"]) if answers.get(q["id"]))
+    if row["reason"]:
+        body.append(f"**Причина:** {row['reason']}")
+    embed=discord.Embed(title=f"CRAMER | Заявка №{row['id']}",description="\n".join(body)[:4096],colour=0xff5365)
+    embed.set_image(url="attachment://"+row["filename"])
+    embed.set_footer(text=f"cramer:application:{row['id']}")
+    return embed
+
+
+async def publish_review(bot,guild,number):
+    row=await bot.call("recruitment_row",guild.id,number)
+    if not row:
+        raise ValueError("Заявка недоступна.")
+    config=(await bot.call("settings",guild.id)).get("recruitment",{})
+    channel=await review_channel(bot,guild,config)
+    view=ReviewPanel(bot) if row["status"] in ("pending","interview","processing") else None
+    attachment=discord.File(io.BytesIO(row["photo"]),filename=row["filename"])
+    await upsert_message(bot,channel,review_embed(row),view,f"cramer:application:{number}",row,
+                         lambda msg:bot.call("recruitment_message",guild.id,number,channel.id,msg),file=attachment)
+
+
+async def locate_application(bot,interaction):
+    config=await permission(bot,interaction,"recruitment")
+    message=interaction.message
+    if not message or not message.embeds or not message.embeds[0].footer.text:
+        raise ValueError("Откройте карточку заявки.")
+    marker=message.embeds[0].footer.text
+    if not marker.startswith("cramer:application:") or not marker.rsplit(":",1)[-1].isdecimal():
+        raise ValueError("Откройте карточку заявки.")
+    row=await bot.call("recruitment_row",interaction.guild_id,int(marker.rsplit(":",1)[-1]))
+    if not row or row["message"]!=message.id or row["channel"]!=interaction.channel_id:
+        raise ValueError("Карточка заявки устарела.")
+    return config,row
+
+
+async def decide(bot,interaction,action,reason=""):
+    await interaction.response.defer(ephemeral=True,thinking=True)
+    config,row=await locate_application(bot,interaction)
+    guild,number,actor=interaction.guild,row["id"],interaction.user.id
+    async with bot.event_lock(("application",guild.id,number)):
+        config,row=await locate_application(bot,interaction)
+        if action=="accepted":
+            if row["status"] not in ("pending","interview","processing"):
+                raise ValueError("Заявка уже рассмотрена.")
+            member=await guild.fetch_member(row["member"])
+            me=guild.me
+            wanted=config.get("grant_roles",[])
+            roles=[guild.get_role(identifier) for identifier in wanted]
+            if (not roles or not me.guild_permissions.manage_roles or not me.guild_permissions.manage_nicknames
+                    or member.top_role>=me.top_role or member.id==guild.owner_id
+                    or any(not role or role.is_default() or role.managed or role>=me.top_role for role in roles)):
+                raise ValueError("Проверьте роли выдачи, права управления ролями и никами, а также иерархию ролей.")
+            nickname=f"{row['nick']} | {json.loads(row['answers'])['static']}"
+            if len(nickname)>32:
+                raise ValueError("Итоговый ник Discord длиннее 32 символов.")
+            await bot.call("recruitment_action",guild.id,number,actor,"claim")
+            try:
+                member=await member.edit(nick=nickname,roles=list({r.id:r for r in [*member.roles,*roles] if not r.is_default()}.values()),
+                                         reason=f"Cramer: заявка {number}")
+            except discord.HTTPException as error:
+                raise ValueError(f"Discord отказал в обновлении участника (HTTP {error.status}). Повторите принятие после исправления прав.") from error
+            await bot.call("recruitment_action",guild.id,number,actor,"accepted")
+            if member:
+                await bot.update_member_profiles(guild,members=[member])
+        else:
+            if action == "interview" and not isinstance(guild.get_channel(config.get("voice", 0)),
+                                                         (discord.VoiceChannel, discord.StageChannel)):
+                raise ValueError("Настройте голосовой канал собеседований.")
+            await bot.call("recruitment_action",guild.id,number,actor,action,reason)
+        try:
+            target=guild.get_member(row["member"]) or await bot.fetch_user(row["member"])
+            voice=config.get("voice")
+            text={"accepted":"Ваша заявка принята.","rejected":f"Заявка отклонена. Причина: {reason}",
+                  "interview":f"Вы приглашены на собеседование. {f'Канал: <#{voice}>' if voice else 'Свяжитесь с рекрутером.'}"}[action]
+            await target.send(text,allowed_mentions=QUIET)
+        except (discord.HTTPException,OSError):
+            await bot.call("audit",guild.id,None,actor,f"Рекрутинг · заявка №{number} · личное сообщение недоступно")
+        try:
+            await publish_review(bot,guild,number)
+        except (discord.HTTPException, OSError, ValueError):
+            LOG.warning("Статус заявки %s сохранён, обновление карточки ожидает повтора", number)
+            return await reply(interaction,"Статус сохранён. Карточка обновится после восстановления доступа.")
+    await reply(interaction,"Статус заявки сохранён.")
+
+
+class RejectApplication(SafeModal,title="Отклонение заявки"):
+    reason=discord.ui.TextInput(label="Причина отказа",style=discord.TextStyle.paragraph,max_length=1000)
+
+    def __init__(self,bot):
+        super().__init__()
+        self.bot=bot
+
+    async def on_submit(self,interaction):
+        await decide(self.bot,interaction,"rejected",self.reason.value.strip())
+
+
+class ReviewPanel(SafeView):
+    def __init__(self,bot):
+        super().__init__(timeout=None)
+        async def accept(interaction):
+            await decide(bot,interaction,"accepted")
+        async def reject(interaction):
+            await locate_application(bot,interaction)
+            await interaction.response.send_modal(RejectApplication(bot))
+        async def interview(interaction):
+            await decide(bot,interaction,"interview")
+        add_button(self,"Принять",accept,discord.ButtonStyle.success,custom_id="cramer:apply:accept")
+        add_button(self,"Отказать",reject,discord.ButtonStyle.danger,custom_id="cramer:apply:reject")
+        add_button(self,"Вызвать на собеседование",interview,custom_id="cramer:apply:interview")
+
+
+def register_services(bot):
+    @bot.tree.command(name="анкета_фото",description="Отправить заполненную заявку с фотографией персонажа")
+    @app_commands.guild_only()
+    async def application_photo(interaction:discord.Interaction, фото:discord.Attachment):
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        guild=interaction.guild
+        await bot.require_guild(guild.id)
+        config=(await bot.call("settings",guild.id)).get("recruitment",{})
+        await review_channel(bot,guild,config)
+        if фото.size>min(LIMIT,guild.filesize_limit):
+            raise ValueError("Фотография слишком велика.")
+        data=await фото.read()
+        filename=await asyncio.to_thread(photo_format,data,фото.filename)
+        number=await bot.call("recruitment_submit",guild.id,interaction.user.id,data,filename)
+        try:
+            async with bot.event_lock(("application",guild.id,number)):
+                await publish_review(bot,guild,number)
+        except (discord.HTTPException,OSError,ValueError):
+            LOG.warning("Заявка %s сохранена, доставка рекрутерам ожидает повтора",number)
+            return await reply(interaction,f"Заявка №{number} сохранена. Доставка в канал рассмотрения ожидает повтора.")
+        await reply(interaction,f"Заявка №{number} передана рекрутерам.")
+
+    @bot.tree.command(name="рекрутер",description="Личная статистика или сводка руководства")
+    @app_commands.guild_only()
+    async def recruit_stats(interaction:discord.Interaction, все:bool=False):
+        from .workspace import month_window
+        options=await permission(bot,interaction,"recruitment")
+        roles={r.id for r in interaction.user.roles}
+        if все and not roles.intersection(options.get("lead_roles",[])) and await bot.tier(interaction)<2:
+            raise ValueError("Сводка доступна руководству.")
+        settings=await bot.call("settings",interaction.guild_id)
+        start,end=month_window(settings["zone"])
+        rows=await bot.call("recruiter_stats",interaction.guild_id,start,end)
+        await reply(interaction,"\n".join(f"<@{r['member']}> · принято {r['accepted']} · отказано {r['rejected']} · "
+                    f"собеседования {r['interviews']} · остались {r['retained']}"
+                    for r in rows if все or r["member"]==interaction.user.id)[:1800] or "Активности за текущий месяц нет.")
+
+    @bot.tree.command(name="премия_исправить",description="Открыть исправление расчёта премии")
+    @app_commands.guild_only()
+    async def correct_bonus(interaction:discord.Interaction):
+        await bot.require_owner(interaction.user.id)
+        await permission(bot,interaction,"finance")
+        await interaction.response.send_modal(FinanceSearch(bot,"correct"))

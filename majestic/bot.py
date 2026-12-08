@@ -70,6 +70,8 @@ class FamilyBot(commands.Bot):
         register(self)
         from .control import register_control
         register_control(self)
+        from .service_discord import register_services
+        register_services(self)
 
     async def check_app_guild(self, interaction):
         if interaction.guild_id and await self.call("guild_enabled", interaction.guild_id):
@@ -93,6 +95,10 @@ class FamilyBot(commands.Bot):
                 if event["state"] == "active":
                     self.add_view(EventView(self, event["id"]), message_id=event["message"])
                 self.dirty.add(event["id"])
+        from .service_discord import ServicePanel, ReviewPanel
+        for kind in ("finance","recruitment"):
+            self.add_view(ServicePanel(self,kind))
+        self.add_view(ReviewPanel(self))
         self.reminders.start()
 
     async def on_guild_join(self, guild):
@@ -273,7 +279,7 @@ class FamilyBot(commands.Bot):
         settings = await self.call("settings", event["guild"])
         config = await self.call("registration", event["id"])
         kind = event_kind(event, config)
-        players = await self.call("event_detail" if kind == "completed" else "lineup", event["id"])
+        players = await self.call("event_detail", event["id"])
         style = guild_style(settings, kind)
         if style.get("assets"):
             await self.resolve_assets(style)
@@ -398,6 +404,15 @@ class FamilyBot(commands.Bot):
     async def reminders(self):
         now = int(time.time())
         self.dirty.update(await self.call("auto_close", now))
+        from .service_discord import publish_review
+        for guild_id, number in await self.call("recruitment_pending_messages"):
+            guild = self.get_guild(guild_id)
+            if guild and await self.call("guild_enabled",guild_id):
+                try:
+                    async with self.event_lock(("application",guild_id,number)):
+                        await publish_review(self,guild,number)
+                except (discord.HTTPException,OSError,ValueError):
+                    LOG.warning("Заявка %s ожидает отправки рекрутерам",number)
         from .control import maintenance
         await maintenance(self, now)
         changes, offers = await self.call("process_replacements", now)
@@ -697,7 +712,15 @@ async def publish(bot, number, channel, role, settings, quiet=False):
         event = await bot.call("event", number)
         if event["message"]:
             return
-        mention = bot.role_mention(channel, role, not quiet and not settings["test"])
+        roles = [role] if role else []
+        if hasattr(channel, "guild") and hasattr(channel.guild, "get_role") and not quiet and not settings["test"]:
+            config = await bot.call("registration", number)
+            persisted = config.get("notification_roles", [])
+            if persisted:
+                roles = [item for identifier in persisted if (item := channel.guild.get_role(identifier))
+                         and not item.is_default() and not item.is_bot_managed()]
+        mentions = [(item, bot.role_mention(channel, item, not quiet and not settings["test"])) for item in roles]
+        mention = " ".join(value for _, value in mentions if value)
         if mention and event["emergency"] and not await bot.call("emergency_allowed", event["guild"], int(time.time())):
             mention = ""
         payload = await bot.presentation(event)
@@ -706,7 +729,7 @@ async def publish(bot, number, channel, role, settings, quiet=False):
         if files:
             payload["files"] = files
         message = await channel.send(content or None, **payload,
-                                     allowed_mentions=discord.AllowedMentions(roles=[role] if mention else False,
+                                     allowed_mentions=discord.AllowedMentions(roles=[item for item, value in mentions if value] if mention else False,
                                                                                users=False, everyone=False, replied_user=False))
         await bot.call("message", number, message.id)
         if bot.telegram:

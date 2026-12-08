@@ -1,0 +1,248 @@
+"""Persistent finance and recruitment data, isolated by Discord guild."""
+import json
+import time
+from decimal import Decimal, InvalidOperation
+
+QUESTIONS = [
+    {"id": key, "label": label, "required": required, "type": kind, "hint": ""}
+    for key, label, required, kind in (
+        ("nick", "Игровой никнейм", True, "text"), ("static", "Static ID", True, "number"),
+        ("age", "Реальный возраст", True, "number"), ("experience", "Опыт игры на Majestic RP", True, "long"),
+        ("families", "Предыдущие семьи", False, "long"), ("reason", "Причина вступления в Cramer", True, "long"),
+        ("online", "Средний ежедневный онлайн", True, "text"), ("capts", "Опыт участия в каптах", False, "long"),
+    )
+]
+
+
+def calc_bonus(profit, percent, count):
+    try:
+        percent = Decimal(str(percent))
+        profit = int(str(profit))
+        if not percent.is_finite() or not 0 <= percent <= 100 or not 0 <= profit <= 10**15:
+            raise ValueError()
+    except (InvalidOperation, ValueError):
+        raise ValueError("Введите целую прибыль от 0 до 10¹⁵ и процент от 0 до 100.") from None
+    if not count:
+        raise ValueError("Выберите хотя бы одного получателя.")
+    fund = Decimal(profit)*percent/100
+    each = int(fund/count)
+    return {"profit":profit,"percent":str(percent),"fund":str(fund),"each":each,"total":each*count,"rest":profit-each*count}
+
+
+def validate_questions(items):
+    if not isinstance(items,list) or not 2 <= len(items) <= 25:
+        raise ValueError("Укажите от 2 до 25 текстовых вопросов.")
+    seen = set()
+    for item in items:
+        if not isinstance(item,dict):
+            raise ValueError("Каждый вопрос должен быть объектом.")
+        key = item.get("id","")
+        label, hint = item.get("label"), item.get("hint","")
+        if not isinstance(key,str) or not key.isidentifier() or len(key)>30 or key in seen or key=="photo":
+            raise ValueError("ID вопросов должны быть уникальными и содержать до 30 символов.")
+        seen.add(key)
+        if not isinstance(label,str) or not 1<=len(label.strip())<=45 or not isinstance(hint,str) or len(hint)>100:
+            raise ValueError("Название — до 45 символов, подсказка — до 100.")
+        if item.get("type") not in ("text","number","long") or not isinstance(item.get("required"),bool):
+            raise ValueError("Укажите тип text, number или long и обязательность true/false.")
+        if key in ("nick","static") and (not item["required"] or item["type"] != ("number" if key=="static" else "text")):
+            raise ValueError("Ник и Static ID должны оставаться обязательными.")
+    if not {"nick","static"} <= seen:
+        raise ValueError("Сохраните обязательные вопросы nick и static.")
+    return items
+
+
+class FamilyFeatures:
+    def service_panel(self, guild, kind, channel=None, message=None):
+        with self.db() as db:
+            if channel is not None:
+                db.execute("INSERT OR REPLACE INTO service_panels VALUES(?,?,?,?)",(guild,kind,channel,message))
+            row = db.execute("SELECT * FROM service_panels WHERE guild=? AND kind=?",(guild,kind)).fetchone()
+            return dict(row) if row else None
+
+    def freeze_finance(self, db, event):
+        db.execute("""INSERT OR IGNORE INTO finance_lineup
+            SELECT e.id,f.member,COALESCE(p.nickname,m.name,CAST(f.member AS TEXT)),
+                COALESCE(p.static_id,''),COALESCE(s.role_ids,'[]'),COALESCE(s.id,f.member)
+            FROM completed_lineup f JOIN events e ON e.id=f.event
+            LEFT JOIN signups s USING(event,member)
+            LEFT JOIN discord_profiles p ON p.guild=e.guild AND p.member=f.member
+            LEFT JOIN members m ON m.guild=e.guild AND m.member=f.member WHERE e.id=?""",(event,))
+
+    def finance_events(self,guild,search=""):
+        with self.db() as db:
+            rows = db.execute("""SELECT e.*,COALESCE(p.nickname,m.name,CAST(e.organizer AS TEXT)) organizer_name,
+                (SELECT count(*) FROM finance_lineup f WHERE f.event=e.id) players,
+                EXISTS(SELECT 1 FROM bonus_exports b WHERE b.event=e.id) paid
+                FROM events e LEFT JOIN discord_profiles p ON p.guild=e.guild AND p.member=e.organizer
+                LEFT JOIN members m ON m.guild=e.guild AND m.member=e.organizer
+                WHERE e.guild=? AND e.state='completed' 
+                AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
+                ORDER BY e.completed_at DESC,e.id DESC""",(guild,)).fetchall()
+            return [row for row in rows if search.casefold() in row["title"].casefold()][:25]
+
+    @staticmethod
+    def _finance_rows(db,guild,event):
+        row=db.execute("""SELECT title FROM events WHERE guild=? AND id=? AND state='completed'
+              AND NOT EXISTS(SELECT 1 FROM hidden_events WHERE event=events.id)""",(guild,event)).fetchone()
+        if not row:
+            raise ValueError("Выберите завершённое мероприятие этого сервера.")
+        return row["title"],db.execute("SELECT * FROM finance_lineup WHERE event=? ORDER BY position,member",(event,)).fetchall()
+
+    def finance_lineup(self,guild,event):
+        with self.db() as db:
+            return self._finance_rows(db,guild,event)
+
+    def bonus_revision(self, guild, event):
+        with self.db() as db:
+            self._finance_rows(db, guild, event)
+            return db.execute("SELECT COALESCE(MAX(revision),0) FROM bonus_exports WHERE event=?", (event,)).fetchone()[0]
+
+    def bonus_preview(self, guild, event, profit, percent, excluded=None):
+        title, players = self.finance_lineup(guild,event)
+        config = self.settings(guild).get("finance",{})
+        if excluded is None:
+            ids=set(config.get("exclude_users",[]))
+            roles=set(config.get("exclude_roles",[]))
+            excluded=[p["member"] for p in players if p["member"] in ids or set(json.loads(p["roles"])) & roles]
+        return self._bonus(title,players,profit,percent,excluded)
+
+    @staticmethod
+    def _bonus(title, players, profit, percent, excluded):
+        excluded=set(excluded)
+        if not excluded <= {p["member"] for p in players}:
+            raise ValueError("Исключения должны принадлежать итоговому составу.")
+        recipients=[p for p in players if p["member"] not in excluded]
+        result=calc_bonus(profit,percent,len(recipients))
+        missing=[p["nickname"] for p in recipients if not p["static_id"].isascii() or not p["static_id"].isdecimal()]
+        if missing:
+            raise ValueError("Некорректный или отсутствующий Static ID: "+", ".join(missing[:12]))
+        if len({p["static_id"].lstrip("0") or "0" for p in recipients}) != len(recipients):
+            raise ValueError("В списке получателей есть повторяющиеся Static ID.")
+        if any(c in title for c in ";\r\n"):
+            raise ValueError("Название несовместимо с форматом TXT.")
+        result.update(title=title,players=len(players),recipients=[p["member"] for p in recipients],
+                      excluded=sorted(excluded),text="".join(f"{p['static_id']};{result['each']};{title}\r\n" for p in recipients))
+        return result
+
+    def bonus_export(self,guild,event,actor,profit=None,percent=None,excluded=(),*,correct=False,expected=None):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            title,players=self._finance_rows(db,guild,event)
+            previous=db.execute("SELECT data,revision FROM bonus_exports WHERE event=? ORDER BY revision DESC LIMIT 1",(event,)).fetchone()
+            if previous and not correct:
+                return json.loads(previous[0]),False
+            if profit is None or percent is None:
+                raise ValueError("Сначала сформируйте TXT для этого мероприятия.")
+            if correct and (not previous or expected is not None and expected != previous["revision"]):
+                raise ValueError("Расчёт изменился. Откройте исправление заново.")
+            data=self._bonus(title,players,profit,percent,excluded)
+            db.execute("""INSERT INTO bonus_exports SELECT ?,COALESCE(MAX(revision),0)+1,?,?,?
+                          FROM bonus_exports WHERE event=?""",(event,actor,int(time.time()),json.dumps(data),event))
+            self._log(db,guild,event,actor,"Премия исправлена, TXT сформирован" if previous else "Сформирован TXT премии")
+            return data,True
+
+    def recruitment_draft(self,guild,member,questions=None,answers=None):
+        with self.db() as db:
+            if questions is not None:
+                db.execute("INSERT OR IGNORE INTO recruitment_drafts VALUES(?,?,?,'{}')",
+                           (guild,member,json.dumps(questions)))
+            if answers is not None:
+                db.execute("UPDATE recruitment_drafts SET answers=? WHERE guild=? AND member=?",
+                           (json.dumps(answers),guild,member))
+            row=db.execute("SELECT * FROM recruitment_drafts WHERE guild=? AND member=?",(guild,member)).fetchone()
+            return (json.loads(row["questions"]),json.loads(row["answers"])) if row else None
+
+    def recruitment_submit(self,guild,member,photo,filename):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT * FROM recruitment_drafts WHERE guild=? AND member=?",(guild,member)).fetchone()
+            if not row or not photo:
+                raise ValueError("Сначала заполните анкету и прикрепите фотографию персонажа.")
+            answers=json.loads(row["answers"])
+            if any(q["required"] and not answers.get(q["id"]) for q in json.loads(row["questions"])):
+                raise ValueError("Заполните все обязательные вопросы.")
+            for question in json.loads(row["questions"]):
+                value = answers.get(question["id"], "")
+                if not isinstance(value, str) or value and question["type"] == "number" and (
+                        not value.isascii() or not value.isdecimal()):
+                    raise ValueError("В числовых ответах допустимы только цифры.")
+            if any(character in answers["nick"] for character in "|\r\n") or len(f"{answers['nick']} | {answers['static']}") > 32:
+                raise ValueError("Ник и Static ID вместе должны помещаться в 32 символа.")
+            static=answers["static"].lstrip("0") or "0"
+            if db.execute("""SELECT 1 FROM discord_profiles p WHERE guild=? AND member<>? AND static_id<>''
+                         AND COALESCE(NULLIF(ltrim(static_id,'0'),''),'0')=?
+                         AND NOT EXISTS(SELECT 1 FROM recruitment_departed d WHERE d.guild=p.guild AND d.member=p.member)""",
+                          (guild, member, static)).fetchone():
+                raise ValueError("Этот Static ID уже используется на сервере.")
+            if db.execute("""SELECT 1 FROM recruitment WHERE guild=? AND (member=? AND status IN
+                ('pending','interview','processing') OR static=? AND status IN ('pending','interview','processing','accepted'))""",
+                          (guild,member,static)).fetchone():
+                raise ValueError("Уже есть активная заявка или этот Static ID занят.")
+            number=db.execute("""INSERT INTO recruitment(guild,member,static,nick,questions,answers,photo,filename,status,created)
+                VALUES(?,?,?,?,?,?,?,?,'pending',?) RETURNING id""",(guild,member,static,answers["nick"],
+                row["questions"],row["answers"],photo,filename,int(time.time()))).fetchone()[0]
+            db.execute("DELETE FROM recruitment_drafts WHERE guild=? AND member=?",(guild,member))
+            self._log(db,guild,None,member,f"Подана заявка №{number}")
+            return number
+
+    def recruitment_row(self,guild,number):
+        with self.db() as db:
+            row=db.execute("SELECT * FROM recruitment WHERE guild=? AND id=?",(guild,number)).fetchone()
+            return dict(row) if row else None
+
+    def recruitment_rows(self,guild):
+        with self.db() as db:
+            return db.execute("""SELECT id,member,nick,static,status,actor,created,decided,reason,interviewer,interview_at,answers
+                                 FROM recruitment WHERE guild=? ORDER BY id DESC""",(guild,)).fetchall()
+
+    def recruitment_pending_messages(self):
+        with self.db() as db:
+            return [(row[0],row[1]) for row in db.execute(
+                "SELECT guild,id FROM recruitment WHERE needs_sync=1 ORDER BY id LIMIT 20")]
+
+    def recruitment_message(self,guild,number,channel,message):
+        with self.db() as db:
+            db.execute("UPDATE recruitment SET channel=?,message=?,needs_sync=0 WHERE guild=? AND id=?",(channel,message,guild,number))
+
+    def recruitment_action(self,guild,number,actor,action,reason=""):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT * FROM recruitment WHERE guild=? AND id=?",(guild,number)).fetchone()
+            if not row or row["status"] not in ("pending","interview","processing"):
+                raise ValueError("Заявка уже рассмотрена или отсутствует.")
+            now=int(time.time())
+            if action=="claim":
+                if row["status"]=="processing" and row["actor"]!=actor:
+                    raise ValueError("Принятие уже начал другой рекрутер.")
+                db.execute("UPDATE recruitment SET status='processing',actor=?,needs_sync=1 WHERE id=?",(actor,number))
+            elif action=="accepted":
+                if row["status"]!="processing" or row["actor"]!=actor:
+                    raise ValueError("Сначала начните принятие заявки.")
+                db.execute("UPDATE recruitment SET status='accepted',decided=?,needs_sync=1 WHERE id=?",(now,number))
+            elif action=="rejected" and row["status"]!="processing" and reason.strip():
+                db.execute("UPDATE recruitment SET status='rejected',actor=?,decided=?,reason=?,needs_sync=1 WHERE id=?",(actor,now,reason[:1000],number))
+            elif action=="interview" and row["status"]=="pending":
+                db.execute("UPDATE recruitment SET status='interview',interviewer=?,interview_at=?,needs_sync=1 WHERE id=?",(actor,now,number))
+            else:
+                raise ValueError("Действие недоступно для текущего состояния заявки.")
+            self._log(db,guild,None,actor,f"Рекрутинг · заявка №{number} · { {'claim':'начато принятие','accepted':'принята','rejected':'отклонена','interview':'собеседование'}[action]}")
+
+    def recruiter_stats(self,guild,start,end):
+        with self.db() as db:
+            active={row[0]:row[1] for row in db.execute("""SELECT p.member,p.nickname FROM discord_profiles p
+                 JOIN settings s ON s.guild=p.guild JOIN json_each(p.roles) actual
+                 JOIN json_each(s.data,'$.recruitment.recruiter_roles') wanted
+                 LEFT JOIN recruitment_departed x ON x.guild=p.guild AND x.member=p.member
+                 WHERE p.guild=? AND x.member IS NULL AND CAST(actual.key AS INTEGER)=wanted.value""",(guild,))}
+            residents={r[0] for r in db.execute("SELECT member FROM directory_members WHERE guild=? AND family=1",(guild,))}
+            totals={member:dict(member=member,name=name,accepted=0,rejected=0,interviews=0,retained=0) for member,name in active.items()}
+            for row in self.recruitment_rows(guild):
+                for key, stamp, member in ((row["status"],row["decided"],row["actor"]),("interviews",row["interview_at"],row["interviewer"])):
+                    if key not in ("accepted","rejected","interviews") or stamp is None or not start<=stamp<end:
+                        continue
+                    item=totals.setdefault(member,dict(member=member,name=str(member),accepted=0,rejected=0,interviews=0,retained=0))
+                    item[key]+=1
+                    if key=="accepted" and row["member"] in residents:
+                        item["retained"]+=1
+            return list(totals.values())

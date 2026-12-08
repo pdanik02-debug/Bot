@@ -24,16 +24,17 @@ from PySide6.QtWidgets import (
 from .app import SERVICE, VERSION, Window as BaseWindow
 from .widgets import ChoiceBox, LIST_STYLE, PageDateEdit, PageDateTimeEdit, PageSpinBox, fitted_dialog
 from .bot import STATES
-from .workspace import attendance_rate, date_bounds, percentage
+from .workspace import attendance_rate, date_bounds, month_window, percentage
+from .service_ui import ServicePages
 
 PAGES = ("Главная", "Сборы", "Календарь", "Состав семьи", "Коллеры",
          "Статистика", "Шаблоны", "Каналы и права", "Оформление", "Подключения",
-         "Настройки", "Журнал действий", "История")
+         "Настройки", "Журнал действий", "Рекрутинг", "История")
 MONTHS = ("Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август",
           "Сентябрь", "Октябрь", "Ноябрь", "Декабрь")
 CHANNEL_KEYS = {"public": "Канал обычных сборов", "capt": "Канал каптов", "control": "Канал коллеров", "history": "История",
-                "stats": "Статистика", "audit": "Журнал", "voice": "Голосовой канал"}
-ROLE_KEYS = {"family": "Участники семьи", "notify": "Роли уведомлений", "statistics": "Роли статистики", "caller": "Коллеры", "lead": "Руководство", "admin": "Администраторы"}
+                "stats": "Статистика", "audit": "Журнал", "voice": "Войс обычных сборов", "capt_voice": "Войс каптов"}
+ROLE_KEYS = {"family": "Участники семьи", "notify": "Уведомления обычных сборов", "capt_notify": "Уведомления каптов", "statistics": "Роли статистики", "caller": "Коллеры", "lead": "Руководство", "admin": "Администраторы"}
 STYLE = """
 QWidget { background: #18181b; color: #f4f4f5; font: 14px 'Segoe UI'; }
 QWidget#sidebar, QListWidget#navigation { background: #202024; }
@@ -171,7 +172,7 @@ class Bars(QWidget):
                 painter.drawText(x, height + 21, key)
 
 
-class GarpiWindow(BaseWindow):
+class GarpiWindow(ServicePages, BaseWindow):
     def __init__(self, store, directory, *, smoke=False):
         QMainWindow.__init__(self)
         self.smoke = smoke
@@ -249,6 +250,7 @@ class GarpiWindow(BaseWindow):
         self.setup_calendar()
         self.setup_stats()
         self.setup_channels()
+        self.setup_recruitment()
         self.setup_design()
         self.setup_connections()
         self.setup_settings()
@@ -351,6 +353,8 @@ class GarpiWindow(BaseWindow):
                     self.show_profile(rows[0])
             else:
                 self.draw_list(page)
+        elif page == "Рекрутинг":
+            self.draw_recruitment()
         elif page == "Календарь":
             self.draw_calendar()
         elif page == "Статистика":
@@ -396,7 +400,7 @@ class GarpiWindow(BaseWindow):
         buckets = {}
         for row in rows:
             if row["state"] == "completed" and row["eligible"]:
-                buckets.setdefault(self.local_date(row["starts"]).date(), []).append(row)
+                buckets.setdefault(self.local_date(row["completed_at"] or row["starts"]).date(), []).append(row)
         if not buckets:
             return []
         first = max(first, last - timedelta(days=13))
@@ -408,7 +412,7 @@ class GarpiWindow(BaseWindow):
         today = datetime.now(self.zone()).date()
         directory = self.store.directory(self.current_guild())
         active = [row for row in rows if row["state"] == "active"]
-        upcoming = next((row for row in active if self.local_date(row["starts"]).date() >= today), None)
+        upcoming = next((row for row in active if self.local_date(row["completed_at"] or row["starts"]).date() >= today), None)
         clear(self.home_metrics)
         self.metric_card(self.home_metrics, "Состав семьи", len(directory), "Состав семьи")
         self.metric_card(self.home_metrics, "Активные сборы", len(active), "Сборы")
@@ -570,7 +574,8 @@ class GarpiWindow(BaseWindow):
     def caller_filters(self, body, filters):
         top = horizontal(body)
         filters["period"] = self.combo([("Всё время", None), ("Сегодня", 1), ("Неделя", 7),
-                                        ("Месяц", 30), ("Диапазон", -1)])
+                                        ("Этот месяц", -2), ("Прошлый месяц", -3), ("Диапазон", -1)])
+        filters["period"].setCurrentIndex(filters["period"].findData(-2))
         filters["role"] = self.combo([("Все ранги", "")])
         filters["sort"] = self.combo([("По имени", "name"), ("По числу сборов", "events"), ("По явке", "rate")])
         for key in ("period", "role", "sort"):
@@ -644,6 +649,9 @@ class GarpiWindow(BaseWindow):
             except ValueError as exc:
                 content.addWidget(label(exc, "muted"))
                 return
+        elif period in (-2, -3):
+            since, end = month_window(self.zone().key, 0 if period == -2 else -1)
+            until = end - 1
         elif period:
             today = datetime.now(self.zone()).date()
             since, until = date_bounds(today-timedelta(days=period-1), today, self.zone().key)
@@ -745,7 +753,7 @@ class GarpiWindow(BaseWindow):
                     continue
                 if cfg.get("organizer", "").casefold() not in row["organizer_name"].casefold():
                     continue
-                if cfg.get("days") and self.local_date(row["starts"]).date() < datetime.now(self.zone()).date()-timedelta(days=cfg["days"]-1):
+                if cfg.get("days") and self.local_date(row["completed_at"] or row["starts"]).date() < datetime.now(self.zone()).date()-timedelta(days=cfg["days"]-1):
                     continue
                 if query not in f"{row['title']} {row['organizer_name']} {row['place']}".casefold():
                     continue
@@ -865,7 +873,7 @@ class GarpiWindow(BaseWindow):
         self.month_title.setText(f"{MONTHS[self.month.month-1]} {self.month.year}")
         groups = {}
         for row in self.store.event_cards(self.current_guild()):
-            groups.setdefault(self.local_date(row["starts"]).date(), []).append(row)
+            groups.setdefault(self.local_date(row["completed_at"] or row["starts"]).date(), []).append(row)
         for column, name in enumerate(("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")):
             self.calendar_grid.addWidget(label(name, "muted"), 0, column)
             self.calendar_grid.setColumnStretch(column, 1)
@@ -959,22 +967,18 @@ class GarpiWindow(BaseWindow):
         title = player["nickname"] or player["name"]
         self.row_card(content, title, f"Статик: {player['static_id'] or '—'} · Ранг: {player['rank'] or 'Участник'}",
                       None, avatar_url=player["avatar"])
-        card, box = frame()
-        box.addWidget(label("Описание", "title"))
-        box.addWidget(label(f"Имя: {player['real_name'] or '—'}"))
-        notes = self.store.notes(player["guild"], player["member"])
-        box.addWidget(label(f"Дополнительные заметки\n{notes or '—'}", "muted"))
-        box.addWidget(self.button("Редактировать профиль", lambda: self.profile_edit(player)))
-        content.addWidget(card)
         metrics = horizontal(content)
-        eligible, present = player["eligible"], player["present"]
-        owned = [item for item in self.store.analytics(player["guild"]) if item["organizer"] == player["member"]]
+        start, end = month_window(self.store.settings(player["guild"])["zone"])
+        period = [row for row in self.store.report(player["guild"], member=player["member"], since=start, until=end-1)
+                  if row["eligible"] and row["state"] == "completed"]
+        eligible, present = len(period), sum(row["present"] for row in period)
+        owned = [item for item in self.store.analytics(player["guild"], start, end-1) if item["organizer"] == player["member"]]
         with self.store.db() as db:
             activity = db.execute("SELECT MAX(stamp) FROM action_log WHERE guild=? AND actor=?",
                                   (player["guild"], player["member"])).fetchone()[0]
         for title, value in (("Доступно сборов", eligible), ("Посетил", present),
-                             ("Подтвердил участие", sum(row["checked"] for row in self.store.report(player["guild"], member=player["member"])
-                                                         if row["eligible"] and row["state"] == "completed"))):
+                             ("Обычные сборы", sum(row["present"] for row in period if row["event_type"]=="regular")),
+                             ("Капты", sum(row["present"] for row in period if row["event_type"]=="capt"))):
             self.metric_card(metrics, title, value)
         card, box = frame()
         box.addWidget(label(f"Посещаемость · {percentage(present/eligible if eligible else None)}", "title"))
@@ -1011,25 +1015,6 @@ class GarpiWindow(BaseWindow):
                 widget.show()
         self.draw_list("Состав семьи")
 
-    def profile_edit(self, player):
-        dialog, form = self.form_dialog("Профиль игрока")
-        fields = {key: QLineEdit(player[key] or "") for key in ("nickname", "static_id", "real_name")}
-        for title, key in (("Игровой ник", "nickname"), ("Статик", "static_id"), ("Имя", "real_name")):
-            form.addRow(title, fields[key])
-        form.addRow(label("Очистите поле, чтобы использовать данные Discord.", "muted"))
-        notes = QTextEdit()
-        notes.setPlainText(self.store.notes(player["guild"], player["member"]))
-        form.addRow("Дополнительные заметки", notes)
-        if self.accept(dialog, form):
-            values = {key: field.text().strip() for key, field in fields.items()}
-            static = values["static_id"]
-            if static and (not static.isascii() or not static.isdecimal()):
-                self.warn("Статик должен содержать только цифры.")
-                return
-            self.store.edit_profile_identity(player["guild"], player["member"], **values)
-            self.store.notes(player["guild"], player["member"], notes.toPlainText().strip()[:3000])
-            latest = self.store.directory(player["guild"], member=player["member"])
-            self.show_profile(latest[0] if latest else player)
 
     def profile_history(self, player):
         dialog, form = self.form_dialog("История игрока")
@@ -1054,6 +1039,15 @@ class GarpiWindow(BaseWindow):
     def caller_dialog(self, name, events):
         dialog, form = self.form_dialog(name)
         form.addRow(label(f"Средняя явка · {percentage(attendance_rate(events))}", "title"))
+        completed = [row for row in events if row["state"] == "completed"]
+        counts = Counter(row["event_type"] for row in events)
+        form.addRow("Обычные сборы", label(str(counts["regular"])))
+        form.addRow("Капты", label(str(counts["capt"])))
+        form.addRow("Фактические отметки", label(str(sum(row["present"] for row in completed))))
+        chart = Bars()
+        chart.set_data([(self.local_date(row["completed_at"] or row["starts"]).strftime("%d.%m"),
+                         row["present"]/row["eligible"] if row["eligible"] else 0) for row in completed])
+        form.addRow(chart)
         for row in events[::-1]:
             form.addRow(self.button(f"{row['title']} · {self.event_subtitle(row)}",
                                     lambda event=row["id"]: self.event_dialog(event)))
@@ -1063,8 +1057,8 @@ class GarpiWindow(BaseWindow):
         body = self.bodies["Статистика"]
         bar = horizontal(body)
         self.period = self.combo([("Сегодня", 0), ("Последние 7 дней", 7), ("Последние 30 дней", 30),
-                                  ("Этот месяц", -1), ("Свой период", None)])
-        self.period.setCurrentIndex(1)
+                                  ("Этот месяц", -1), ("Свой период", None), ("Прошлый месяц", -2), ("Вся история", -3)])
+        self.period.setCurrentIndex(3)
         self.first_date = PageDateEdit(QDate.currentDate(), calendarPopup=True)
         self.last_date = PageDateEdit(QDate.currentDate(), calendarPopup=True)
         for widget in (self.first_date, self.last_date):
@@ -1113,7 +1107,10 @@ class GarpiWindow(BaseWindow):
         days = self.period.currentData()
         if days is not None:
             last = datetime.now(self.zone()).date()
-            first = last.replace(day=1) if days == -1 else last-timedelta(days=max(0, days-1))
+            if days == -2:
+                last = last.replace(day=1)-timedelta(days=1)
+            first = (last.replace(day=1) if days in (-1, -2) else date(2000, 1, 1) if days == -3
+                     else last-timedelta(days=max(0, days-1)))
             for widget, value in ((self.first_date, first), (self.last_date, last)):
                 widget.blockSignals(True)
                 widget.setDate(QDate(value.year, value.month, value.day))
@@ -1122,7 +1119,7 @@ class GarpiWindow(BaseWindow):
 
     def change_dates(self):
         self.period.blockSignals(True)
-        self.period.setCurrentIndex(4)
+        self.period.setCurrentIndex(self.period.findData(None))
         self.period.blockSignals(False)
         self.draw_stats()
 
@@ -1347,21 +1344,19 @@ class GarpiWindow(BaseWindow):
         form.addRow("Тип публикации", event_type)
         cutoff = PageSpinBox()
         cutoff.setRange(-1, 1440)
-        cutoff.setSpecialValueText("Вручную")
+        cutoff.setSpecialValueText("В момент начала")
         minutes = settings["registration_close_before"] if settings["auto_registration_close"] else -1
         if data.get("starts"):
             minutes = max(0, (data["starts"]-data["closes"])//60) if data.get("closes") is not None else -1
         cutoff.setValue(data.get("close_before", minutes))
         values["close_before"] = cutoff
         form.addRow("Закрыть регистрацию до начала, мин", cutoff)
-        notification = set(settings.get("notification_roles", []))
-        notify_choices = [(role, name) for role, name in choices if not notification or role in notification]
+        notify_choices = choices
         for key, title, options in (
             ("role", "Роль уведомлений", notify_choices),
             ("voice", "Голосовой канал", inventory.get("voice", [])),
         ):
-            fallback = data.get(key, (settings.get("notification_roles") or [0])[0]
-                                if key == "role" else settings["channels"].get("voice", 0))
+            fallback = data.get(key, 0)
             selected = list(options)
             if fallback and fallback not in dict(selected):
                 selected.append((fallback, dict(choices).get(fallback, "Сохранённый выбор")))
@@ -1369,6 +1364,20 @@ class GarpiWindow(BaseWindow):
             item.setCurrentIndex(max(0, item.findData(fallback)))
             form.addRow(title, item)
             values[key] = item
+        def defaults_for_type():
+            capt = event_type.currentData() == "capt"
+            roles = settings.get("capt_notification_roles" if capt else "notification_roles", [])
+            voice = settings["channels"].get("capt_voice" if capt else "voice", 0)
+            for key, identifier in (("role", roles[0] if roles else 0), ("voice", voice)):
+                picker = values[key]
+                index = picker.findData(identifier)
+                if index < 0 and identifier:
+                    picker.addItem(f"Недоступный выбор · ID {identifier}", identifier)
+                    index = picker.count() - 1
+                picker.setCurrentIndex(max(0,index))
+        if not data.get("id"):
+            defaults_for_type()
+            event_type.currentIndexChanged.connect(defaults_for_type)
         return values
 
     @staticmethod
@@ -1599,9 +1608,9 @@ class GarpiWindow(BaseWindow):
         extra = QWidget()
         extra_box = QVBoxLayout(extra)
         extra_box.setContentsMargins(0,0,0,0)
-        for key in ("public", "capt", "control", "voice", "history", "stats", "audit"):
+        for key in ("public", "capt", "control", "voice", "capt_voice", "history", "stats", "audit"):
             title = {"public": "Канал обычных сборов", "capt": "Канал каптов", "control": "Прежний канал / файлы оформления"}.get(key, CHANNEL_KEYS[key])
-            box = channel_box if key in ("public", "capt", "voice") else extra_box
+            box = channel_box if key in ("public", "capt", "voice", "capt_voice") else extra_box
             box.addWidget(label(title))
             picker = self.channels[key] = self.combo([])
             picker.setEditable(True)
@@ -1624,7 +1633,9 @@ class GarpiWindow(BaseWindow):
         body.addWidget(rank_card)
         rank_box.addWidget(label("Приоритеты рангов", "title"))
         rank_box.addWidget(label("Подтвердившие готовность распределяются по рангу. Чем выше роль в списке, тем выше её приоритет.", "muted"))
-        rank_box.addWidget(self.button("Настроить приоритеты рангов", self.rank_priorities))
+        rank_box.addWidget(self.button("Приоритеты обычных сборов", self.rank_priorities))
+        rank_box.addWidget(self.button("Приоритеты каптов", lambda: self.rank_priorities(capt=True)))
+        rank_box.addWidget(self.button("Финансы Discord", lambda: self.service_settings("finance")))
         row = horizontal(body)
         row.addWidget(self.button("Проверить права", self.check_permissions), 1)
         row.addWidget(self.button("Сохранить", self.save_channels, True), 1)
@@ -1638,7 +1649,7 @@ class GarpiWindow(BaseWindow):
             item.hide()
         recovery.addStretch()
 
-    def rank_priorities(self):
+    def rank_priorities(self, *, capt=False):
         guild = self.current_guild()
         if not guild:
             self.warn("Выберите сервер Discord.")
@@ -1647,11 +1658,12 @@ class GarpiWindow(BaseWindow):
         roles = dict(inventory.get("roles", []))
         colors = inventory.get("role_colors", {})
         current = self.store.settings(guild)
-        ordered = list(current.get("rank_priorities", []))
-        dialog, form = self.form_dialog("Приоритеты рангов", key="rank-priorities", size=(650, 570))
+        prefix = "capt_priorities" if capt else "rank_priorities"
+        ordered = list(current.get(prefix, []))
+        dialog, form = self.form_dialog("Приоритеты каптов" if capt else "Приоритеты обычных сборов", key="rank-priorities", size=(650, 570))
         form.addRow("Сервер", label(self.server.currentText()))
         enabled = QCheckBox("Использовать приоритеты рангов")
-        enabled.setChecked(current.get("rank_priorities_enabled", False))
+        enabled.setChecked(current.get(prefix + "_enabled", False))
         form.addRow(enabled)
         listing = QListWidget()
         listing.setMinimumHeight(220)
@@ -1713,7 +1725,8 @@ class GarpiWindow(BaseWindow):
         form.addRow(label("Остальные роли имеют обычный приоритет.", "muted"))
         redraw()
         if self.accept(dialog, form, ok="Сохранить"):
-            self.network(lambda worker: worker.save_rank_priorities(guild, enabled.isChecked(), ordered),
+            options = {"capt": True} if capt else {}
+            self.network(lambda worker: worker.save_rank_priorities(guild, enabled.isChecked(), ordered, **options),
                          lambda _: self.channel_feedback("Приоритеты рангов сохранены."), self.warn,
                          operation="Сохранение приоритетов рангов")
 
@@ -1830,10 +1843,10 @@ class GarpiWindow(BaseWindow):
             blocker = QSignalBlocker(picker)
             picker.clear()
             picker.addItem("Не выбран" if key in ("public", "control") else "Не используется", 0)
-            source = inventory.get("voice" if key == "voice" else "channels", [])
+            source = inventory.get("voice" if key in ("voice", "capt_voice") else "channels", [])
             groups = inventory.get("channel_groups", {})
             options = [(entry[0], (f"{groups[entry[0]]} / " if groups.get(entry[0]) else "") +
-                        ("#" if key != "voice" else "") + entry[1]) for entry in source]
+                        ("#" if key not in ("voice", "capt_voice") else "") + entry[1]) for entry in source]
             configured = draft_channels.get(key, settings["channels"].get(key, 0))
             for channel, name in options:
                 picker.addItem(name, channel)
@@ -1848,7 +1861,7 @@ class GarpiWindow(BaseWindow):
         while self.role_forms.rowCount():
             self.role_forms.removeRow(0)
         for key, title in ROLE_KEYS.items():
-            settings_keys = {"family": "family_roles", "notify": "notification_roles", "statistics": "statistics_roles"}
+            settings_keys = {"family": "family_roles", "notify": "notification_roles", "capt_notify": "capt_notification_roles", "statistics": "statistics_roles"}
             selected = settings.get(settings_keys[key], []) if key in settings_keys else settings["access"].get(key, [])
             if key == "caller" and settings["organizer_role"]:
                 selected = [*selected, settings["organizer_role"]]

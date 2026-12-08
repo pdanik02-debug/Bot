@@ -52,7 +52,13 @@ jobs:
           Copy-Item TEST_REPORT.md dist/TEST_REPORT.md
           Copy-Item UNIFIED_TEST_REPORT.md dist/UNIFIED_TEST_REPORT.md
           Add-Content -Encoding utf8 dist/TEST_REPORT.md "`n## Фактический результат Windows Runner`n`n| Проверка | Ожидалось | Фактически | Статус |`n|---|---|---|---|`n| Автоматические тесты | Набор завершается без ошибок | Набор прошёл на Windows Runner | PASS |`n| CramerHelper.exe | Запуск с --smoke-test и код 0 | Процесс завершился с кодом $($process.ExitCode) | PASS |"
-          Compress-Archive -Path $exe,README.md,CHANGELOG.md,ACCEPTANCE.md,dist/TEST_REPORT.md,UNIFIED_TEST_REPORT.md -DestinationPath dist/CramerHelper-Windows.zip
+          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+          $size = (Get-Item $exe).Length
+          Add-Content -Encoding utf8 dist/UNIFIED_TEST_REPORT.md "`n## Windows Runner`n`n- Автотесты прошли. EXE завершил дымовую проверку с кодом $($process.ExitCode).`n- Размер EXE — $size байт.`n- SHA-256 — $hash.`n- Запуск сборки — $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            Add-Content -Encoding utf8 dist/UNIFIED_TEST_REPORT.md "- Релиз — $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/tag/$env:GITHUB_REF_NAME"
+          }
+          Compress-Archive -Path $exe,README.md,CHANGELOG.md,ACCEPTANCE.md,dist/TEST_REPORT.md,dist/UNIFIED_TEST_REPORT.md -DestinationPath dist/CramerHelper-Windows.zip
           Get-FileHash -Algorithm SHA256 -Path $exe,'dist/CramerHelper-Windows.zip' |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content -Encoding ascii dist/SHA256SUMS.txt

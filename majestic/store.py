@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from .registration import Registration
 from .event_operations import EventOperations
+from .family_features import FamilyFeatures
 from .workspace import WorkspaceData
 from .multiguild import MultiGuild
 
@@ -99,10 +100,10 @@ def parse_event_time(value, zone, now=None):
 def registration_defaults(settings, starts):
     return {"check_before": settings["check_before"], "check_after": settings["check_after"],
             "closes": starts - settings["registration_close_before"] * 60
-            if settings["auto_registration_close"] else None}
+            if settings["auto_registration_close"] else starts, "extras": {"at_start": True}}
 
 
-class Store(Registration, WorkspaceData, MultiGuild, EventOperations):
+class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures):
     def __init__(self, path):
         self.path = path
         self.migrate()
@@ -128,7 +129,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations):
             data = json.loads(row[0]) if row else {}
             settings = DEFAULTS | {"reminders_enabled": "intervals" in data} | data | {"theme": "Красный"}
             channels = dict(settings["channels"])
-            for key in ("public", "capt", "control", "voice", "history", "stats", "audit"):
+            for key in ("public", "capt", "control", "voice", "capt_voice", "history", "stats", "audit"):
                 if key in channels:
                     value = channels[key]
                     channels[key] = int(value) if isinstance(value, int) or isinstance(value, str) and value.isdecimal() else 0
@@ -227,12 +228,13 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations):
         if state not in ("cancelled", "completed"):
             raise ValueError("Недопустимый статус")
         with self.db() as db:
-            changed = db.execute("UPDATE events SET state=? WHERE id=? AND state='active'",
-                                 (state, event)).rowcount == 1
+            changed = db.execute("UPDATE events SET state=?,completed_at=? WHERE id=? AND state='active'",
+                                 (state, int(time.time()) if state=="completed" else None, event)).rowcount == 1
             if changed and state == "completed":
                 db.execute("INSERT OR IGNORE INTO finalized_rosters VALUES(?)", (event,))
                 db.execute("""INSERT INTO completed_lineup SELECT event,member FROM signups
                               WHERE event=? AND reserved=0""", (event,))
+                self.freeze_finance(db,event)
             if changed:
                 db.execute("DELETE FROM event_moderators WHERE event=?", (event,))
                 guild = db.execute("SELECT guild FROM events WHERE id=?", (event,)).fetchone()[0]
@@ -285,7 +287,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations):
             since = until - int(timedelta(days=days).total_seconds())
         with self.db() as db:
             return db.execute("""
-                SELECT e.id,e.guild,e.title,e.starts,e.state,r.member,
+                SELECT e.id,e.guild,e.title,e.starts,e.completed_at,e.event_type,e.state,r.member,
                        COALESCE(dp.nickname,m.name,CAST(r.member AS TEXT)) AS name,
                        COALESCE(p.status, CASE WHEN s.member IS NOT NULL THEN 'yes' END) AS status,
                        s.member IS NOT NULL AS registered, q.member IS NOT NULL AS eligible,
@@ -306,7 +308,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations):
                 LEFT JOIN participation q ON q.event=e.id AND q.member=r.member
                 WHERE (? IS NULL OR e.guild=?) AND (? IS NULL OR e.id=?)
                   AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
-                  AND (? IS NULL OR r.member=?) AND (? IS NULL OR e.starts>=?) AND (? IS NULL OR e.starts<=?)
+                  AND (? IS NULL OR r.member=?) AND (? IS NULL OR COALESCE(e.completed_at,e.starts)>=?) AND (? IS NULL OR COALESCE(e.completed_at,e.starts)<=?)
                   AND (? IS NULL OR EXISTS(SELECT 1 FROM event_member_roles mr JOIN json_each(mr.roles)
                      WHERE mr.event=e.id AND mr.member=r.member AND value=?))
                 ORDER BY e.starts DESC, e.id, r.member

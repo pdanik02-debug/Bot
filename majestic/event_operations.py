@@ -52,8 +52,8 @@ class EventOperations:
                     continue
                 settings = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
                 data = json.loads(settings[0]) if settings else {}
-                order = {role:i for i,role in enumerate(data.get("rank_priorities", []))
-                         } if data.get("rank_priorities_enabled") else {}
+                key = "capt_priorities" if event["event_type"]=="capt" else "rank_priorities"
+                order = {role:i for i,role in enumerate(data.get(key, []))} if data.get(key+"_enabled") else {}
                 candidates = db.execute("""SELECT s.* FROM signups s WHERE s.event=? AND s.reserved=1
                     AND EXISTS(SELECT 1 FROM checkins c WHERE c.event=s.event AND c.member=s.member
                                    AND c.method IN ('ready','self'))
@@ -99,7 +99,7 @@ class EventOperations:
     def contract_payout(self, guild, event, actor):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT title FROM events WHERE id=? AND guild=? AND state='completed'",
+            row = db.execute("SELECT title FROM events WHERE id=? AND guild=? AND state='completed' AND NOT EXISTS (SELECT 1 FROM hidden_events WHERE event=events.id)",
                              (event,guild)).fetchone()
             if not row:
                 raise ValueError("Выплата доступна только после завершения сбора.")
@@ -109,8 +109,9 @@ class EventOperations:
             title = row["title"]
             if any(char in title for char in ";\r\n"):
                 raise ValueError("Название содержит символы, несовместимые с форматом выплаты.")
-            players = db.execute("""SELECT f.member,dp.server_nickname,m.name
+            players = db.execute("""SELECT f.member,dp.server_nickname,m.name,b.static_id
                 FROM completed_lineup f LEFT JOIN signups s USING(event,member)
+                LEFT JOIN finance_lineup b USING(event,member)
                 LEFT JOIN discord_profiles dp ON dp.guild=? AND dp.member=f.member
                 LEFT JOIN members m ON m.guild=? AND m.member=f.member
                 WHERE f.event=? ORDER BY s.id,f.member""", (guild,guild,event)).fetchall()
@@ -120,7 +121,7 @@ class EventOperations:
             missing = []
             for player in players:
                 nickname = player["server_nickname"]
-                static = parse_nickname(nickname)[1] if nickname is not None else ""
+                static = player["static_id"] or (parse_nickname(nickname)[1] if nickname is not None else "")
                 if not static:
                     missing.append(nickname or player["name"] or str(player["member"]))
                 identifiers.append(static)

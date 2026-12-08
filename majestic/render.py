@@ -13,7 +13,7 @@ FIELD_NAMES = {
     "state": "Статус", "active": "Активные сборы", "people": "Участники",
     "attendance": "Посещаемость", "next": "Ближайший сбор",
 }
-PUBLIC_ORDER = ("organizer", "date", "place", "roles", "players", "reserve", "free")
+PUBLIC_ORDER = ("organizer", "date", "place", "voice", "roles", "players", "reserve", "free")
 CONTROL_ORDER = ("active", "people", "attendance", "next")
 ACTION_NAMES = ("Создать сбор", "Экстренный сбор", "Активные сборы", "Редактировать сбор",
                 "Статистика состава", "История сборов", "Шаблоны сборов", "Настройки")
@@ -133,6 +133,8 @@ def event_embed(event, config, players, style=None):
     main = [row["member"] for row in players if not row["reserved"]]
     badges = attendance_badges(event, players, style)
     reserve = [row["member"] for row in players if row["reserved"]]
+    statics = {row["member"]: value for row in players
+               if (value := row.get("static_id", "")) and value.isascii() and value.isdecimal()}
     lines = []
     values = {
         "organizer": f"<@{event['organizer']}>",
@@ -155,7 +157,8 @@ def event_embed(event, config, players, style=None):
                 limit = config["capacity"] if key == "players" else config.get("reserve_limit")
                 label += f" ({len(ids)}/{limit})" if limit is not None else f" ({len(ids)})"
             lines.append(f"**{label}**")
-            lines.extend(f"{line} {badges.get(member, '')[:16]}".rstrip()
+            lines.extend(" ".join(filter(None, (line, f"#{statics[member]}" if member in statics else "",
+                                               badges.get(member, "")[:16])))
                          for line, member in zip(list_lines(ids[:27], style["format"]), ids[:27]))
             if len(ids) > 27:
                 lines.append("Полный список прикреплён к карточке.")
@@ -194,7 +197,7 @@ def attendance_badges(event, players, style):
     return {row["member"]: " ".join(filter(None, (
         icons["organizer"] if row["member"] == event["organizer"] else "",
         "🟢" if row.get("ready") else "⚪" if not row.get("present") else "",
-        "✅" if row.get("present") else "",
+        "✅" if row.get("present") and not row.get("reserved") else "",
     ))) for row in players}
 
 

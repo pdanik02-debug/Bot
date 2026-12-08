@@ -132,11 +132,12 @@ class DesktopActions:
             if not identifier or identifier == prior["channels"].get(key):
                 continue
             channel = guild.get_channel(identifier)
-            types = (discord.VoiceChannel, discord.StageChannel) if key == "voice" else (discord.TextChannel,)
+            types = (discord.VoiceChannel, discord.StageChannel) if key in ("voice", "capt_voice") else (discord.TextChannel,)
             if not isinstance(channel, types):
                 raise ValueError(f"Канал {identifier} отсутствует на выбранном сервере или имеет неподходящий тип.")
         access = {key: values for key, values in roles.items() if key in ("caller", "lead", "admin")}
         role_settings = {"family_roles": roles["family"], "notification_roles": roles.get("notify", []),
+                         "capt_notification_roles": roles.get("capt_notify", []),
                          "statistics_roles": roles.get("statistics", [])}
         import sqlite3
         try:
@@ -176,13 +177,13 @@ class DesktopActions:
                 leaders.add(settings["organizer_role"])
         players = set(choices["family"] if choices is not None else settings.get("family_roles", []))
         purposes = {"public": "Канал обычных сборов", "capt": "Канал каптов", "control": "Управление сборами", "voice": "Голосовой канал",
-                    "history": "История", "stats": "Статистика", "audit": "Журнал"}
+                    "history": "История", "stats": "Статистика", "audit": "Журнал", "capt_voice": "Войс каптов"}
         for key, value in routes.items():
             if not value:
                 continue
             channel = guild.get_channel(value)
             prefix = f"{purposes[key]} · #{channel.name if channel else value}"
-            if key == "voice":
+            if key in ("voice", "capt_voice"):
                 if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
                     warnings.append(f"{prefix}: голосовой канал не найден.")
                 elif not channel.permissions_for(guild.me).view_channel:
@@ -207,13 +208,31 @@ class DesktopActions:
                     warnings.append(f"{prefix}: канал виден обычным игрокам.")
         return warnings
 
-    async def save_rank_priorities(self, guild_id, enabled, roles):
+    async def save_rank_priorities(self, guild_id, enabled, roles, *, capt=False):
         guild = self.resolve_guild(guild_id)
         member, _ = await self.operator(guild, administrator=True)
         if guild.id in roles:
             raise ValueError("Роль @everyone не участвует в приоритетах.")
-        changed = await self.bot.call("save_rank_priorities", guild.id, enabled, roles, member.id)
+        changed = await self.bot.call("save_rank_priorities", guild.id, enabled, roles, member.id, capt=capt)
         self.bot.dirty.update(changed)
+
+    async def configure_service(self, guild_id, kind, options, publish):
+        from .service_discord import install_panel
+        guild = self.resolve_guild(guild_id)
+        actor, _ = await self.operator(guild, administrator=True)
+        if kind not in ("finance", "recruitment"):
+            raise ValueError("Неизвестный раздел Discord.")
+        for key in ("roles", "exclude_roles", "recruiter_roles", "lead_roles", "grant_roles"):
+            for identifier in options.get(key, []):
+                role = guild.get_role(identifier)
+                if not role or role.is_default() or key == "grant_roles" and (role.managed or role >= guild.me.top_role):
+                    raise ValueError(f"Роль {identifier} недоступна для этой настройки.")
+        if options.get("voice") and not isinstance(guild.get_channel(options["voice"]), (discord.VoiceChannel, discord.StageChannel)):
+            raise ValueError("Выберите доступный голосовой канал собеседований.")
+        await self.bot.call("update_settings", guild_id, **{kind: options})
+        await self.bot.call("audit", guild_id, None, actor.id, f"Обновлены настройки {kind}")
+        if publish:
+            await install_panel(self.bot, guild, kind)
 
     async def publish_control(self, guild_id):
         guild = self.resolve_guild(guild_id)
@@ -320,6 +339,11 @@ class DesktopActions:
         if fields["role"] and (not chosen_role or chosen_role.is_default() or chosen_role.is_bot_managed()):
             raise ValueError("Выберите доступную роль уведомлений.")
         if not number:
+            from .control import notification_roles
+            configured = settings.get("capt_notification_roles" if event_type == "capt" else "notification_roles", [])
+            if configured and fields["role"] == configured[0]:
+                roles = notification_roles(guild, configured, channel, bot, settings)
+                config["extras"]["notification_roles"] = [role.id for role in roles]
             if chosen_role and not settings["test"] and not bot.role_mention(channel, chosen_role, True):
                 raise ValueError(f"Канал #{channel.name} · бот не может упомянуть роль «{chosen_role.name}».")
             if not guild.chunked:
@@ -332,10 +356,12 @@ class DesktopActions:
             eligible = {identifier for identifier, _ in members}
             member_roles = {player.id: [role.id for role in player.roles] for player in guild.members
                             if player.id in eligible}
-            config.update(registration_defaults(settings, fields["starts"]))
+            defaults = registration_defaults(settings, fields["starts"])
+            config["extras"].update(defaults.pop("extras"))
+            config.update(defaults)
             if "close_before" in fields:
                 minutes = fields["close_before"]
-                config["closes"] = fields["starts"] - minutes*60 if minutes >= 0 else None
+                config["closes"] = fields["starts"] - max(0, minutes)*60
             number = await bot.call("create", guild=guild_id, channel=channel.id, organizer=member.id,
                                     role=fields["role"], emergency=False, mandatory=False, members=members,
                                     member_roles=member_roles, registration=config, event_type=event_type, **data)
@@ -352,10 +378,10 @@ class DesktopActions:
                 if not await bot.call("edit", number, **data):
                     raise ValueError("Сбор уже закрыт.")
                 previous = await bot.call("registration", number)
-                config["extras"] = {key: previous[key] for key in ("intervals", "embed_color", "image") if key in previous} | config["extras"]
+                config["extras"] = {key: previous[key] for key in ("intervals", "embed_color", "image", "notification_roles", "at_start") if key in previous} | config["extras"]
                 config["extras"]["auto_check_close"] = previous.get("auto_check_close", True)
                 minutes = fields.get("close_before")
-                cutoff = previous["closes"] if minutes is None else fields["starts"] - minutes*60 if minutes >= 0 else None
+                cutoff = previous["closes"] if minutes is None else fields["starts"] - max(0, minutes)*60
                 config.update(check_before=previous["check_before"], check_after=previous["check_after"], closes=cutoff)
                 await bot.call("set_registration", number, member.id, **config, confirm=True)
                 await bot.call("event_options", number, fields["role"], event["emergency"])

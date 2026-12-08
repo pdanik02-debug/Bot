@@ -37,6 +37,16 @@ def date_bounds(first: date, last: date, zone: str):
     return int(start.timestamp()), int(end.timestamp()) - 1
 
 
+def month_window(zone, offset=0):
+    tz=ZoneInfo(zone)
+    today=datetime.now(tz).date()
+    year, month=divmod(today.year*12+today.month-1+offset,12)
+    next_year,next_month=divmod(year*12+month+1,12)
+    first=datetime(year,month+1,1,tzinfo=tz)
+    end=datetime(next_year,next_month+1,1,tzinfo=tz)
+    return int(first.timestamp()),int(end.timestamp())
+
+
 def attendance_rate(rows):
     completed = [row for row in rows if row["state"] == "completed"]
     total = sum(row["eligible"] for row in completed)
@@ -52,12 +62,13 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 13:
+            if version == 14:
                 return
             path = Path(self.path)
             if version >= 9 or db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
                     "SELECT 1 FROM settings LIMIT 1").fetchone():
-                self.backup(path.with_name(f"{path.name}.pre-2.2-{time.time_ns()}.sqlite3"))
+                release = "2.5" if version >= 13 else "2.2"
+                self.backup(path.with_name(f"{path.name}.pre-{release}-{time.time_ns()}.sqlite3"))
             for statement in (*DDL, *GUILD_SCHEMA):
                 db.execute(statement)
             if version < 7:
@@ -165,7 +176,32 @@ class WorkspaceData:
                 JOIN json_each(p.roles) actual JOIN json_each(s.data,'$.family_roles') allowed
                 WHERE p.guild=d.guild AND p.member=d.member AND allowed.value<>d.guild
                       AND CAST(actual.key AS INTEGER)=allowed.value)""")
-            db.execute("PRAGMA user_version=13")
+            if "completed_at" not in {row[1] for row in db.execute("PRAGMA table_info(events)")}:
+                db.execute("ALTER TABLE events ADD COLUMN completed_at INTEGER")
+                db.execute("""UPDATE events SET completed_at=COALESCE(
+                    (SELECT MAX(stamp) FROM action_log WHERE event=events.id AND action='Сбор завершён'),starts)
+                    WHERE state='completed'""")
+            for statement in (
+                """CREATE TABLE IF NOT EXISTS finance_lineup(event INTEGER REFERENCES events,member INTEGER,nickname TEXT,
+                    static_id TEXT,roles TEXT,position INTEGER,PRIMARY KEY(event,member))""",
+                """CREATE TABLE IF NOT EXISTS bonus_exports(event INTEGER REFERENCES events,revision INTEGER,
+                    actor INTEGER,stamp INTEGER,data TEXT,PRIMARY KEY(event,revision))""",
+                """CREATE TABLE IF NOT EXISTS service_panels(guild INTEGER,kind TEXT,channel INTEGER,message INTEGER,
+                    PRIMARY KEY(guild,kind))""",
+                """CREATE TABLE IF NOT EXISTS recruitment_drafts(guild INTEGER,member INTEGER,questions TEXT,answers TEXT,
+                    PRIMARY KEY(guild,member))""",
+                """CREATE TABLE IF NOT EXISTS recruitment(id INTEGER PRIMARY KEY,guild INTEGER,member INTEGER,static TEXT,
+                    nick TEXT,questions TEXT,answers TEXT,photo BLOB,filename TEXT,status TEXT,created INTEGER,
+                    channel INTEGER,message INTEGER,actor INTEGER,decided INTEGER,reason TEXT DEFAULT '',
+                    interviewer INTEGER,interview_at INTEGER,needs_sync INTEGER NOT NULL DEFAULT 1)""",
+                """CREATE TABLE IF NOT EXISTS recruitment_departed(guild INTEGER,member INTEGER,PRIMARY KEY(guild,member))""",
+                """CREATE INDEX IF NOT EXISTS recruitment_lookup ON recruitment(guild,member,static,status)""",
+            ):
+                db.execute(statement)
+            for (event,) in db.execute("SELECT id FROM events WHERE state='completed'").fetchall():
+                self.freeze_finance(db,event)
+            db.execute("PRAGMA user_version=14")
+
 
 
 
@@ -240,6 +276,10 @@ class WorkspaceData:
                                ((guild, member) for member in departed))
             db.executemany("INSERT OR REPLACE INTO directory_members VALUES(?,?,?,?,?,?,?)",
                            ((guild, *member, *((1,) if len(member)==5 else ())) for member in members))
+            if replace:
+                db.execute("INSERT OR IGNORE INTO recruitment_departed SELECT guild,member FROM discord_profiles WHERE guild=?", (guild,))
+            db.executemany("INSERT OR IGNORE INTO recruitment_departed VALUES(?,?)", ((guild, member) for member in departed))
+            db.executemany("DELETE FROM recruitment_departed WHERE guild=? AND member=?", ((guild, member[0]) for member in profiles))
             db.executemany("""INSERT INTO discord_profiles VALUES(?,?,?,?,?,?,?,?)
                            ON CONFLICT(guild,member) DO UPDATE SET nickname=excluded.nickname,
                            static_id=excluded.static_id,real_name=excluded.real_name,roles=excluded.roles,

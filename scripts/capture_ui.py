@@ -17,7 +17,7 @@ PAGES = (
     ("05-callers", "Коллеры"), ("06-templates", "Шаблоны"), ("07-permissions", "Каналы и права"),
     ("08-design", "Оформление"), ("09-logs", "Журнал действий"), ("12-history", "История"),
     ("13-events", "Сборы"), ("14-statistics", "Статистика"), ("15-settings", "Настройки"),
-    ("16-connections", "Подключения"),
+    ("16-connections", "Подключения"), ("17-recruitment", "Рекрутинг"),
 )
 
 
@@ -37,6 +37,9 @@ def capture(folder):
         window.show()
         window.resize(1280, 820)
         for name, page in PAGES:
+            if page == "Рекрутинг":
+                window.receive_inventory([{"id": 11, "name": "Тестовый сервер", "available": True,
+                                           "channels": [], "voice": [], "roles": []}])
             window.go(page)
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             app.processEvents()

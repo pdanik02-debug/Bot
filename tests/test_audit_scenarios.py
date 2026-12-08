@@ -110,6 +110,14 @@ class AuditScenarios(unittest.TestCase):
                 await deletion.response_view().children[0].callback(Interaction(self.guild, self.admin))
                 self.assertNotIn("Копия", self.store.templates(100))
                 await command("личное_дело", user=self.member)
+                self.store.update_settings(100, finance={"roles": [102]}, recruitment={"recruiter_roles": [102]})
+                bonus = await command("премия_исправить")
+                bonus.response.send_modal.assert_awaited_once()
+                recruiter = await command("рекрутер")
+                recruiter.response.send_message.assert_awaited_once()
+                with patch("majestic.service_discord.review_channel", new=AsyncMock()):
+                    with self.assertRaisesRegex(ValueError, "велика"):
+                        await command("анкета_фото", Obj(size=10**10))
                 self.assertEqual(invoked, {item.name for item in bot.tree.get_commands()})
         asyncio.run(run())
 
