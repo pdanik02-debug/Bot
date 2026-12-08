@@ -5,6 +5,7 @@ from datetime import date, datetime, time as clock, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .discord_profiles import parse_nickname
 from .multiguild import SCHEMA as GUILD_SCHEMA
 
 DDL = (
@@ -43,7 +44,7 @@ def attendance_rate(rows):
 
 
 def percentage(rate):
-    return "Нет статистики" if rate is None else f"{rate:.0%}"
+    return "Нет данных" if rate is None else f"{rate:.0%}"
 
 
 class WorkspaceData:
@@ -51,7 +52,7 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 11:
+            if version == 12:
                 return
             path = Path(self.path)
             if version >= 9 or db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
@@ -122,7 +123,8 @@ class WorkspaceData:
             db.execute("DROP VIEW IF EXISTS participation")
             db.execute("""CREATE VIEW participation AS
                 SELECT r.event,r.member,
-                    EXISTS(SELECT 1 FROM checkins c WHERE c.event=r.event AND c.member=r.member
+                    EXISTS(SELECT 1 FROM completed_lineup f WHERE f.event=r.event AND f.member=r.member)
+                    AND EXISTS(SELECT 1 FROM checkins c WHERE c.event=r.event AND c.member=r.member
                            AND c.method='attendance')
                     AND NOT EXISTS(SELECT 1 FROM attendance_removals x WHERE x.event=r.event AND x.member=r.member)
                     AS present
@@ -135,7 +137,21 @@ class WorkspaceData:
                 WHERE COALESCE(json_array_length(s.data,'$.statistics_roles'),0)=0 OR EXISTS(
                     SELECT 1 FROM json_each(s.data,'$.statistics_roles') wanted
                     JOIN json_each(m.roles) actual ON actual.value=wanted.value)""")
-            db.execute("PRAGMA user_version=11")
+            db.execute("""CREATE TABLE IF NOT EXISTS replacement_runs(event INTEGER PRIMARY KEY REFERENCES events,
+                stamp INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS replacement_offers(event INTEGER REFERENCES events,
+                member INTEGER NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL, PRIMARY KEY(event,member))""")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_replacement_offer
+                ON replacement_offers(event) WHERE state='pending'""")
+            db.execute("""CREATE TABLE IF NOT EXISTS contract_payouts(event INTEGER PRIMARY KEY REFERENCES events,
+                file_text TEXT NOT NULL, actor INTEGER NOT NULL, stamp INTEGER NOT NULL)""")
+            if "reason" not in {column[1] for column in db.execute("PRAGMA table_info(attendance_removals)")}:
+                db.execute("ALTER TABLE attendance_removals ADD COLUMN reason TEXT NOT NULL DEFAULT ''")
+            for row in db.execute("SELECT guild,member,server_nickname FROM discord_profiles").fetchall():
+                nickname, static, _ = parse_nickname(row["server_nickname"])
+                db.execute("UPDATE discord_profiles SET nickname=?,static_id=? WHERE guild=? AND member=?",
+                           (nickname, static, row["guild"], row["member"]))
+            db.execute("PRAGMA user_version=12")
 
 
     def restore(self, source):
@@ -228,7 +244,7 @@ class WorkspaceData:
                 UNION SELECT guild FROM directory_members UNION SELECT guild FROM guild_registry
             """)]
 
-    def event_cards(self, guild=None, *, trash=False):
+    def event_cards(self, guild=None, *, trash=False, role=None):
         with self.db() as db:
             return db.execute("""
                 SELECT e.*,c.capacity,c.closed,c.closes,
@@ -236,15 +252,19 @@ class WorkspaceData:
                     COALESCE(dp.nickname,d.name,m.name,'Неизвестный организатор') organizer_name,
                     (SELECT count(*) FROM signups s WHERE s.event=e.id AND s.reserved=0) registered,
                     (SELECT count(*) FROM signups s WHERE s.event=e.id AND s.reserved=1) reserve,
-                    (SELECT count(*) FROM family_participation p WHERE p.event=e.id) eligible,
-                    (SELECT count(*) FROM family_participation p WHERE p.event=e.id AND p.present) present
+                    (SELECT count(*) FROM family_participation p JOIN completed_lineup f USING(event,member)
+                     LEFT JOIN event_member_roles mr USING(event,member)
+                     WHERE p.event=e.id AND (:role IS NULL OR EXISTS(SELECT 1 FROM json_each(mr.roles) WHERE value=:role))) eligible,
+                    (SELECT count(*) FROM family_participation p LEFT JOIN event_member_roles mr USING(event,member)
+                     WHERE p.event=e.id AND p.present AND (:role IS NULL OR EXISTS(
+                        SELECT 1 FROM json_each(mr.roles) WHERE value=:role))) present
                 FROM events e JOIN registration_config c ON c.event=e.id
                 LEFT JOIN directory_members d ON d.guild=e.guild AND d.member=e.organizer
                 LEFT JOIN discord_profiles dp ON dp.guild=e.guild AND dp.member=e.organizer
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=e.organizer
-                WHERE (? IS NULL OR e.guild=?) AND EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)=?
+                WHERE (:guild IS NULL OR e.guild=:guild) AND EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)=:trash
                 ORDER BY e.starts,e.id
-            """, (guild, guild, trash)).fetchall()
+            """, {"guild": guild, "trash": trash, "role": role}).fetchall()
 
     def hide_event(self, event, actor):
         row = self.event(event, include_hidden=True)
@@ -259,7 +279,8 @@ class WorkspaceData:
     def event_detail(self, event):
         with self.db() as db:
             return db.execute("""
-                SELECT s.member,s.reserved,COALESCE(m.name,CAST(s.member AS TEXT)) name,
+                SELECT s.member,s.reserved,COALESCE(dp.nickname,m.name,CAST(s.member AS TEXT)) name,
+                    COALESCE(dp.static_id,'') AS static_id,
                     EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member
                            AND method IN ('self','ready')) AS ready,
                     EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member
@@ -270,6 +291,7 @@ class WorkspaceData:
                     AS present
                 FROM signups s JOIN events e ON e.id=s.event
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=s.member
+                LEFT JOIN discord_profiles dp ON dp.guild=e.guild AND dp.member=s.member
                 WHERE s.event=? ORDER BY s.reserved,s.id
             """, (event,)).fetchall()
 
@@ -278,16 +300,16 @@ class WorkspaceData:
             db.execute("INSERT OR REPLACE INTO profile_overrides VALUES(?,?,?,?,?)",
                        (guild, member, nickname or None, static_id or None, real_name or None))
 
-    def remove_visit(self, guild, event, member, actor):
+    def remove_visit(self, guild, event, member, actor, reason=""):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             changed = db.execute("""INSERT OR IGNORE INTO attendance_removals
-                SELECT c.event,c.member,?,? FROM checkins c JOIN events e ON e.id=c.event
+                SELECT c.event,c.member,?,?,? FROM checkins c JOIN events e ON e.id=c.event
                 WHERE c.event=? AND c.member=? AND e.guild=? AND c.method='attendance'""",
-                (actor, int(time.time()), event, member, guild)).rowcount
+                (actor, int(time.time()), reason[:500], event, member, guild)).rowcount
             if not changed:
                 raise ValueError("Фактическая отметка отсутствует или уже удалена.")
-            self._log(db, guild, event, actor, f"Удалена отметка участника Discord ID {member}")
+            self._log(db, guild, event, actor, f"Удалена отметка участника Discord ID {member}" + (f" · {reason[:500]}" if reason else ""))
 
     def clear_event_history(self, guild, actor, *, statistics_only):
         with self.db() as db:

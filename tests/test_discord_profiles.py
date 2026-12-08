@@ -29,18 +29,18 @@ class DiscordProfileTests(unittest.TestCase):
                                  mandatory=False, emergency=False, members=[(92, "Старый ник")])
 
     def test_nickname_formats_and_invalid_values(self):
-        for value in ("Garpi|00123|Александр", "Garpi |00123| Александр", " Garpi  |  00123 |  Александр "):
-            self.assertEqual(parse_nickname(value), ("Garpi", "00123", "Александр"))
+        for value in ("Garpi|00123", "Garpi |00123", " Garpi  |  00123 "):
+            self.assertEqual(parse_nickname(value), ("Garpi", "00123", ""))
         static = "0" * 100 + "1"
-        self.assertEqual(parse_nickname(f"Garpi|{static}|Александр")[1], static)
+        self.assertEqual(parse_nickname(f"Garpi|{static}")[1], static)
         for value in ("Garpi", "Garpi Alexander", "Garpi|Александр", "Garpi||Александр",
-                      "Garpi|123| ", "Garpi|ABCDEF|Александр", "Garpi|123|Александр|extra"):
+                      "Garpi|123| ", "Garpi|ABCDEF|Александр", "Garpi|123|Александр"):
             self.assertEqual(parse_nickname(value), (value, "", ""))
 
     def test_gateway_changes_preserve_identity_notes_and_stats(self):
         async def scenario():
             payload = guild_payload(100, "Первый")
-            payload["members"][1]["nick"] = "Garpi | 00123 | Александр"
+            payload["members"][1]["nick"] = "Garpi | 00123"
             gateway = Gateway(self.store, [payload, guild_payload(200, "Второй")])
             guild = gateway.guilds[0]
             member = guild.get_member(92)
@@ -56,14 +56,14 @@ class DiscordProfileTests(unittest.TestCase):
                 await bot.update_member_profiles(guild)
                 row, = self.store.directory(100, member=92)
                 self.assertEqual((row["nickname"], row["static_id"], row["real_name"], row["rank"]),
-                                 ("Garpi", "00123", "Александр", "Коллер"))
+                                 ("Garpi", "00123", "", "Коллер"))
                 before = SimpleNamespace(roles=member.roles)
-                member.nick = "Garpi_New|654321|Алексей"
+                member.nick = "Garpi_New|654321"
                 member._roles = SnowflakeList([101])
                 await bot.on_member_update(before, member)
                 row, = Store(self.path).directory(100, member=92)
                 self.assertEqual((row["nickname"], row["static_id"], row["real_name"], row["rank"], row["present"]),
-                                 ("Garpi_New", "654321", "Алексей", "Семья", 1))
+                                 ("Garpi_New", "654321", "", "Семья", 1))
                 guild.unavailable = True
                 await bot.update_member_profiles(guild)
                 self.assertEqual(self.store.directory(100, member=92)[0]["nickname"], "Garpi_New")

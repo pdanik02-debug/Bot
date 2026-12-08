@@ -284,7 +284,7 @@ class EventControl(SafeView):
         self.bot, self.number = bot, number
         for key, label in (
             ("tag", "Закрыть с тегом"), ("quiet", "Закрыть бесшумно"),
-            ("kick", "Выгнать участника"), ("voice", "Кто в войсе"), ("remind", "Напомнить в ЛС"),
+            ("kick", "Выгнать участника"), ("late", "Добавить участника"), ("voice", "Кто в войсе"), ("remind", "Напомнить в ЛС"),
             ("add", "Добавить модератора"), ("remove", "Удалить модератора"),
             ("edit", "Изменить сбор"), ("slots", "Изменить количество слотов"),
             ("open", "Открыть регистрацию"), ("completed", "Завершить сбор"),
@@ -317,7 +317,7 @@ class EventControl(SafeView):
             if not await bot.can_manage(interaction, event["organizer"]):
                 raise ValueError("Изменять лимит может его коллер или руководство.")
             await interaction.response.send_modal(SlotsForm(bot, number))
-        elif key in ("kick", "add", "remove"):
+        elif key in ("kick", "add", "remove", "late"):
             await reply(interaction, "Выберите участника.", MemberActionView(bot, number, key))
         else:
             async def commit(confirmed):
@@ -385,6 +385,12 @@ class MemberActionView(SafeView):
                 row = await bot.checked_event(confirmed, number, manage=True)
                 if action == "kick":
                     await bot.call("leave", number, member.id, confirmed.user.id)
+                    bot.dirty.add(number)
+                elif action == "late":
+                    if not isinstance(member, discord.Member) or member.bot or member.pending or member.guild.id != row["guild"]:
+                        raise ValueError("Выберите участника этого Discord-сервера.")
+                    await bot.call("signup", number, member.id, member.display_name,
+                                   [role.id for role in member.roles], added_by=confirmed.user.id)
                     bot.dirty.add(number)
                 else:
                     if not await bot.can_manage(confirmed, row["organizer"]):

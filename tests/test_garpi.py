@@ -74,9 +74,7 @@ class GarpiTests(unittest.TestCase):
     def test_checkin_is_separate_and_registration_closes(self):
         self.store.set_registration(self.event, 33, capacity=5, closes=self.start)
         self.store.signup(self.event, 55, "Игрок", [])
-        with self.assertRaises(ValueError):
-            self.store.checkin(self.event, 55, now=self.start - 3600)
-        self.assertTrue(self.store.checkin(self.event, 55, now=self.start-1))
+        self.assertTrue(self.store.checkin(self.event, 55, now=self.start-3600))
         self.assertFalse(self.store.checkin(self.event, 55, "voice", now=self.start))
         self.assertFalse(self.store.checkin(self.event, 55, now=self.start-1))
         self.assertTrue(self.store.report(member=55)[0]["present"])

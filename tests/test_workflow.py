@@ -102,7 +102,7 @@ class Workflow(unittest.TestCase):
             embed = channel.send.call_args.kwargs["embed"]
             self.assertIn("**Участники (0/30)**", embed.description)
             self.assertIn("**Дата:** <t:", embed.description)
-            self.assertNotIn("Свободных мест", embed.description)
+            self.assertIn("Свободных мест", embed.description)
             self.assertNotIn("Резерв", embed.description)
             self.assertIsNone(embed.footer.text)
             self.assertEqual(len(channel.send.call_args.kwargs["view"].children), 4)
@@ -113,7 +113,7 @@ class Workflow(unittest.TestCase):
             view = next(view for view in restored.persistent_views if isinstance(view, EventView))
             self.assertTrue(view.is_persistent())
             self.assertEqual([button.custom_id for button in view.children],
-                             [button.custom_id for button in EventView(bot, self.event).children])
+                             [button.custom_id for button in EventView(bot, self.event, offer=True).children])
             self.assertIsNotNone(restored.tree.get_command("сбор"))
             await restored.close()
             await bot.close()

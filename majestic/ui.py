@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
-from PySide6.QtCore import QDate, QDateTime, QSettings, QSignalBlocker, Qt, QTimeZone, QTimer, QUrl
+from PySide6.QtCore import QDate, QDateTime, QProcess, QSettings, QSignalBlocker, Qt, QTimeZone, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCalendarWidget, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
@@ -757,7 +757,7 @@ class GarpiWindow(BaseWindow):
                     self.row_card(content, row["name"], f"Создано: {len(owned)} · Завершено: {counts['completed']} · Отменено: {counts['cancelled']}",
                                   percentage(attendance_rate(owned)), lambda data=owned, name=row["name"]: self.caller_dialog(name, data), row["avatar"])
                 else:
-                    self.row_card(content, row["nickname"] or row["name"], f"Статик: {row['static_id'] or '—'} · {row['rank'] or 'Участник'}",
+                    self.row_card(content, row["nickname"] or row["name"], f"Статик: {row['static_id'] or 'проверьте ник Discord'} · {row['rank'] or 'Участник'}",
                                   percentage(row["present"]/row["eligible"]) if row["eligible"] else "—",
                                   lambda player=dict(row): self.show_profile(player), row["avatar"])
         if not content.count():
@@ -1024,8 +1024,10 @@ class GarpiWindow(BaseWindow):
                 def changed(_):
                     dialog.accept()
                     self.refresh()
-                self.network(lambda worker: worker.attendance_admin(player["guild"], "remove", event, player["member"]),
-                             changed, operation="Удаление фактической отметки")
+                reason, accepted = QInputDialog.getText(dialog, "Удаление посещения", "Причина (необязательно)")
+                if accepted:
+                    self.network(lambda worker: worker.attendance_admin(player["guild"], "remove", event, player["member"], reason),
+                                 changed, operation="Удаление фактической отметки")
         for row in rows:
             form.addRow(row["title"], label(f"{self.local_date(row['starts']):%d.%m.%Y} · "
                         f"{'Фактическая отметка' if row['marked'] and row['state'] != 'cancelled' else STATES[row['state']]}"))
@@ -1053,6 +1055,8 @@ class GarpiWindow(BaseWindow):
             widget.setDisplayFormat("dd.MM.yyyy")
         self.stats_member = ChoiceBox()
         self.stats_member.setEditable(True)
+        self.stats_member.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+        self.stats_role = self.combo([("Все настроенные роли", None)])
         self.stats_member.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.stats_member.setMinimumContentsLength(13)
         for widget in (self.period, self.first_date, self.last_date, self.stats_member):
@@ -1064,6 +1068,7 @@ class GarpiWindow(BaseWindow):
         self.stats_caller.setPlaceholderText("Имя коллера")
         tools.addWidget(self.stats_kind)
         tools.addWidget(self.stats_caller)
+        tools.addWidget(self.stats_role)
         self.stats_metrics = horizontal(body)
         card, box = frame()
         box.addWidget(label("Активность по дням", "title"))
@@ -1082,6 +1087,7 @@ class GarpiWindow(BaseWindow):
         for widget in (self.stats_kind, self.stats_caller):
             widget.textChanged.connect(self.draw_stats)
         self.stats_member.currentTextChanged.connect(self.draw_stats)
+        self.stats_role.currentIndexChanged.connect(self.draw_stats)
         self.change_period()
 
     def change_period(self):
@@ -1107,14 +1113,14 @@ class GarpiWindow(BaseWindow):
         begin, end = date_bounds(first, last, zone.key)
         guild = self.current_guild()
         kind, caller = self.stats_kind.text().casefold(), self.stats_caller.text().casefold()
-        rows = [row for row in self.store.analytics(guild, begin, end) if row["state"] == "completed"
+        rows = [row for row in self.store.analytics(guild, begin, end, role=self.stats_role.currentData()) if row["state"] == "completed"
                 and kind in row["title"].casefold() and caller in row["organizer_name"].casefold()]
         member = self.stats_member.currentData()
         if self.stats_member.findText(self.stats_member.currentText()) < 0:
             member = None
             if self.stats_member.currentText().strip():
                 raise ValueError("Выберите участника из результатов поиска.")
-        people = [row for row in self.store.report(guild, member=member, since=begin, until=end)
+        people = [row for row in self.store.report(guild, member=member, since=begin, until=end, role=self.stats_role.currentData())
                   if row["member"] is not None and row["id"] in {event["id"] for event in rows}]
         if member:
             eligible = {row["id"]: row["present"] for row in people if row["eligible"]}
@@ -1123,8 +1129,21 @@ class GarpiWindow(BaseWindow):
         return rows, people, first, last
 
     def draw_stats(self):
+        guild = self.current_guild()
+        role = self.stats_role.currentData()
+        settings = self.store.settings(guild)
+        selected = settings.get("statistics_roles") or []
+        available = self.inventory.get(guild, {}).get("roles", [])
+        options = [("Все настроенные роли", None)] + [(name, identifier) for identifier, name in available
+                                                     if not selected or identifier in selected]
+        if options != [(self.stats_role.itemText(i), self.stats_role.itemData(i)) for i in range(self.stats_role.count())]:
+            with QSignalBlocker(self.stats_role):
+                self.stats_role.clear()
+                for name, identifier in options:
+                    self.stats_role.addItem(name, identifier)
+                self.stats_role.setCurrentIndex(max(0, self.stats_role.findData(role)))
         choices = [("Все участники", None)] + [
-            (f"{row['name']}" + (f" · {row['static_id']}" if row["static_id"] else ""), row["member"])
+            ((row["nickname"] or row["name"]) + (f" · {row['static_id']}" if row["static_id"] else ""), row["member"])
             for row in self.store.directory(self.current_guild())]
         current_items = [(self.stats_member.itemText(i), self.stats_member.itemData(i))
                          for i in range(self.stats_member.count())]
@@ -1182,6 +1201,48 @@ class GarpiWindow(BaseWindow):
             form.addRow(label("За этот период завершённых сборов нет.", "muted"))
         dialog.exec()
 
+    def contract_dialog(self, event):
+        guild, number = event["guild"], event["id"]
+        def save(result):
+            text, created = result
+            suggested = re.sub(r'[<>:"/\\|?*]+', "_", event["title"]).strip(". ") or "contract"
+            path, _ = QFileDialog.getSaveFileName(self, "Сохранить выплату за контракт", suggested + ".txt", "Текст (*.txt)")
+            if not path:
+                return
+            target = Path(path)
+            if target.suffix.lower() != ".txt":
+                target = target.with_suffix(".txt")
+            try:
+                with target.open("x", encoding="utf-8", newline="") as stream:
+                    stream.write(text)
+            except OSError:
+                self.warn("Не удалось сохранить файл. Выберите новое имя в доступной папке.")
+                return
+            if self.confirm_dialog("Выплата за контракт",
+                                   ("Файл сохранён." if created else "Сохранена копия ранее сформированной выплаты.")
+                                   + " Открыть файл?"):
+                if sys.platform == "win32":
+                    QProcess.startDetached("notepad.exe", [str(target)])
+                else:
+                    QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+        self.network(lambda worker: worker.export_contract(guild, number), save, self.warn,
+                     operation="Формирование выплаты за контракт")
+
+    def add_late_dialog(self, event, dialog):
+        guild, number = event["guild"], event["id"]
+        players = self.store.directory(guild)
+        if not players:
+            self.warn("Обновите состав Discord.")
+            return
+        names = [f"{row['nickname'] or row['name']} · {row['static_id'] or 'Static ID отсутствует'} ({row['member']})"
+                 for row in players]
+        name, accepted = QInputDialog.getItem(dialog,"Добавить участника","Участник",names,0,False)
+        if accepted:
+            member = players[names.index(name)]["member"]
+            self.network(lambda worker: worker.add_late_member(guild, number, member),
+                         lambda _: (dialog.accept(), self.refresh()), self.warn,
+                         operation="Ручное добавление участника")
+
     def event_dialog(self, event, *, trash=False):
         row = next((row for row in self.store.event_cards(self.current_guild(), trash=trash)
                     if row["id"] == event), None)
@@ -1207,18 +1268,22 @@ class GarpiWindow(BaseWindow):
                     await worker.desktop_action(event, key)
                 self.network(apply, lambda _: (dialog.accept(), self.refresh()))
         if row["state"] == "active":
+            form.addRow(self.button("Добавить участника", lambda: self.add_late_dialog(row, dialog)))
             form.addRow(self.button("Редактировать", lambda: self.event_form(dict(row) | config, event=event), True))
             for key, title in (("quiet", "Закрыть бесшумно"), ("tag", "Закрыть с тегом"), ("open", "Открыть регистрацию"),
                                ("completed", "Завершить"), ("cancelled", "Отменить сбор")):
                 form.addRow(self.button(title, lambda key=key,title=title: action(key, title)))
         else:
+            if row["state"] == "completed" and not trash:
+                form.addRow(self.button("Выплата за контракт", lambda: self.contract_dialog(row), True))
             actions = (("Восстановить", "restore"), ("Удалить окончательно", "purge")) if trash else (
                        ("В корзину", "trash"),)
             for title, key in actions:
                 form.addRow(self.button(title, lambda action=key: self.history_operation(
                             action, ids=[event], done=dialog.accept)))
         for player in self.store.event_detail(event):
-            form.addRow(label(f"{player['name']} · {'Резерв' if player['reserved'] else 'Основной состав'}", "title"))
+            static = player["static_id"] or "Static ID отсутствует"
+            form.addRow(label(f"{player['name']} · {static} · {'Резерв' if player['reserved'] else 'Основной состав'}", "title"))
             form.addRow(label(f"Готовность: {'да' if player['ready'] else 'нет'} · Отметка: {'да' if player['present'] else 'нет'}", "muted"))
             if row["state"] == "active":
                 form.addRow(self.button(f"Удалить из записи · {player['name']}",
@@ -1251,6 +1316,18 @@ class GarpiWindow(BaseWindow):
         inventory = self.inventory.get(guild, {})
         settings = self.store.settings(guild)
         choices = inventory.get("roles", [])
+        selected_roles = data.get("roles", settings.get("family_roles", []))
+        values["roles"] = self.role_picker(choices, selected_roles)
+        form.addRow("Допустимые роли", values["roles"])
+        cutoff = PageSpinBox()
+        cutoff.setRange(-1, 1440)
+        cutoff.setSpecialValueText("Вручную")
+        minutes = settings["registration_close_before"] if settings["auto_registration_close"] else -1
+        if data.get("starts"):
+            minutes = max(0, (data["starts"]-data["closes"])//60) if data.get("closes") is not None else -1
+        cutoff.setValue(data.get("close_before", minutes))
+        values["close_before"] = cutoff
+        form.addRow("Закрыть регистрацию до начала, мин", cutoff)
         notification = set(settings.get("notification_roles", []))
         notify_choices = [(role, name) for role, name in choices if not notification or role in notification]
         for key, title, options in (
@@ -1346,7 +1423,8 @@ class GarpiWindow(BaseWindow):
                 self.store.validate(fields["title"], fields["description"], stamp, fields["place"], fields["kind"],
                                     check_start=not event or stamp != data.get("starts"))
                 fields["starts"] = stamp
-                fields["roles"] = data.get("roles", settings.get("family_roles", []))
+                minutes = fields["close_before"]
+                fields["closes"] = stamp - minutes * 60 if minutes >= 0 else None
             except ValueError as error:
                 self.warn(error)
                 continue
@@ -1395,9 +1473,8 @@ class GarpiWindow(BaseWindow):
         box.addWidget(body)
         if fields["place"] and "place" not in style["fields"]:
             box.addWidget(label(f"Место · {fields['place']}"))
-        reserved = sum(row["reserved"] for row in players)
-        limit = fields["reserve_limit"]
-        box.addWidget(label(f"Основные места · {len(players)-reserved}/{fields['capacity']} · Резерв · {reserved}/{limit if limit is not None else '∞'}"))
+        if config.get("closes") is not None and not config["closed"]:
+            box.addWidget(label(f"Закрытие записи · {self.local_date(config['closes']):%d.%m.%Y · %H:%M}"))
         form.addRow(card)
         controls = QWidget()
         row = QGridLayout(controls)
@@ -2512,19 +2589,14 @@ class GarpiWindow(BaseWindow):
         automatic = QCheckBox("Закрывать регистрацию автоматически")
         automatic.setChecked(current["auto_registration_close"])
         form.addRow(automatic)
-        auto_checks = QCheckBox("Закрывать отметки автоматически")
-        auto_checks.setChecked(current["auto_check_close"])
-        form.addRow(auto_checks)
         timing = {}
-        for key, title in (("registration_close_before", "Закрыть регистрацию за, мин"),
-                           ("check_before", "Открыть отметки за, мин"),
-                           ("check_after", "Закрыть отметки после, мин")):
+        for key, title in (("registration_close_before", "Закрыть регистрацию за, мин"),):
             spin = PageSpinBox()
             spin.setRange(0, 1440)
             spin.setValue(current[key])
             timing[key] = spin
             form.addRow(title, spin)
-        form.addRow(label("Сроки применяются к новым сборам. Окончание окна отметок не завершает сбор.", "muted"))
+        form.addRow(label("Отметки доступны до завершения или отмены сбора.", "muted"))
         if self.accept(dialog, form):
             try:
                 ZoneInfo(zone.text().strip())
@@ -2535,7 +2607,7 @@ class GarpiWindow(BaseWindow):
                 self.warn("Укажите часовой пояс IANA и до 20 интервалов от 0 до 10080 минут.")
                 return
             self.store.update_settings(guild, zone=zone.text().strip(), intervals=numbers, private_reminders_enabled=reminders.isChecked(), test=test.isChecked(),
-                                       auto_registration_close=automatic.isChecked(), auto_check_close=auto_checks.isChecked(),
+                                       auto_registration_close=automatic.isChecked(),
                                        **{key: spin.value() for key, spin in timing.items()})
             self.settings_status.setText("Часовой пояс и напоминания сохранены.")
             self.change_period()
@@ -2548,7 +2620,9 @@ class GarpiWindow(BaseWindow):
         dialog, form = self.form_dialog("Профиль Discord-бота")
         avatar = QLineEdit()
         avatar.setReadOnly(True)
-        form.addRow("Имя Discord-бота", label("Cramer"))
+        name = QLineEdit("Cramer")
+        name.setMaxLength(32)
+        form.addRow("Имя Discord-бота", name)
         form.addRow("Файл аватара", avatar)
         def choose():
             path, _ = QFileDialog.getOpenFileName(self, "Аватар Discord-бота", "", "Изображения (*.png *.jpg *.jpeg)")
@@ -2562,8 +2636,12 @@ class GarpiWindow(BaseWindow):
             except OSError:
                 self.warn("Не удалось прочитать файл аватара.")
                 return
-            self.network(lambda worker: worker.update_bot_identity(guild, data),
-                         lambda _: self.settings_status.setText("Профиль Discord-бота обновлён."),
+            username = name.text().strip()
+            if len(username) < 2:
+                self.warn("Имя Discord должно содержать от 2 до 32 символов.")
+                return
+            self.network(lambda worker: worker.update_bot_identity(guild, username, data),
+                         self.settings_status.setText, self.warn,
                          operation="Обновление профиля Discord-бота")
 
     def updates(self):

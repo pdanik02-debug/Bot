@@ -222,26 +222,66 @@ class DesktopActions:
         await channel.send("Предпросмотр оформления Cramer" + (f"\n{status}" if status else ""),
                            embed=preview_embed(kind, style), allowed_mentions=QUIET)
 
-    async def attendance_admin(self, guild_id, operation, event=None, member=None):
+    async def attendance_admin(self, guild_id, operation, event=None, member=None, reason=""):
         guild = self.resolve_guild(guild_id)
         operator, tier = await self.operator(guild, administrator=operation != "remove")
         if tier < 2:
             raise ValueError("Требуются права руководства Cramer.")
         if operation == "remove":
             async with self.bot.event_lock(event):
-                await self.bot.call("remove_visit", guild.id, event, member, operator.id)
+                await self.bot.call("remove_visit", guild.id, event, member, operator.id, reason)
                 self.bot.dirty.add(event)
                 return 1
         return await self.bot.call("clear_event_history", guild.id, operator.id,
                                    statistics_only=operation == "reset")
 
-    async def update_bot_identity(self, guild_id, avatar=None):
+    async def update_bot_identity(self, guild_id, name, avatar=None):
         guild = self.resolve_guild(guild_id)
         await self.operator(guild, administrator=True)
-        settings = {"username": "Cramer"}
+        current = self.bot.user
+        updates = {}
+        if current.name != name:
+            updates["username"] = name
         if avatar is not None:
-            settings["avatar"] = avatar
-        await self.bot.user.edit(**settings)
+            updates["avatar"] = avatar
+        try:
+            saved = await current.edit(**updates) if updates else current
+            verified = await self.bot.fetch_user(current.id)
+        except discord.HTTPException as error:
+            raise ValueError(f"Discord не подтвердил сохранение профиля (HTTP {error.status}). "
+                             "Проверьте имя, изображение и ограничения на изменение профиля.") from error
+        if verified.name != name or avatar is not None and (not saved.avatar or verified.avatar != saved.avatar):
+            raise ValueError("Профиль Discord прочитан повторно, но имя или аватар пока не совпадают.")
+        nick = guild.me.nick if guild.me else None
+        if nick and nick != name:
+            return f"Глобальное имя: {verified.name}. На сервере отображается никнейм «{nick}»."
+        if verified.global_name and verified.global_name != name:
+            return f"Имя аккаунта: {verified.name}. Отображаемое имя Discord: {verified.global_name}."
+        return f"Профиль Discord подтверждён: {verified.name}."
+
+    async def add_late_member(self, guild_id, number, identifier):
+        guild = self.resolve_guild(guild_id)
+        actor, tier = await self.operator(guild)
+        event = await self.bot.call("event", number, guild.id)
+        if not event or tier < 2 and event["organizer"] != actor.id and not await self.bot.call("manager",number,actor.id):
+            raise ValueError("Нет полномочий для этого сбора.")
+        player = guild.get_member(identifier)
+        if not player or player.bot or player.pending:
+            raise ValueError("Выберите действующего участника этого Discord-сервера.")
+        async with self.bot.event_lock(number):
+            reserved = await self.bot.call("signup", number, player.id, player.display_name,
+                                          [role.id for role in player.roles], added_by=actor.id)
+            self.bot.dirty.add(number)
+            return "Участник в резерве." if reserved else "Участник в основном составе."
+
+    async def export_contract(self, guild_id, number):
+        guild = self.resolve_guild(guild_id)
+        actor, tier = await self.operator(guild)
+        event = await self.bot.call("event", number, guild.id)
+        if not event or tier < 2 and event["organizer"] != actor.id:
+            raise ValueError("Выплата доступна коллеру этого сбора или руководству.")
+        await self.sync_directory(guild)
+        return await self.bot.call("contract_payout", guild.id, number, actor.id)
 
     async def desktop_event(self, guild_id, fields, number=None):
         bot = self.bot
@@ -275,6 +315,9 @@ class DesktopActions:
             member_roles = {player.id: [role.id for role in player.roles] for player in guild.members
                             if player.id in eligible}
             config.update(registration_defaults(settings, fields["starts"]))
+            if "close_before" in fields:
+                minutes = fields["close_before"]
+                config["closes"] = fields["starts"] - minutes*60 if minutes >= 0 else None
             number = await bot.call("create", guild=guild_id, channel=channel.id, organizer=member.id,
                                     role=fields["role"], emergency=False, mandatory=False, members=members,
                                     member_roles=member_roles, registration=config, **data)
@@ -293,8 +336,9 @@ class DesktopActions:
                 previous = await bot.call("registration", number)
                 config["extras"] = {key: previous[key] for key in ("intervals", "embed_color", "image") if key in previous} | config["extras"]
                 config["extras"]["auto_check_close"] = previous.get("auto_check_close", True)
-                config.update(check_before=previous["check_before"], check_after=previous["check_after"],
-                              closes=previous["closes"])
+                minutes = fields.get("close_before")
+                cutoff = previous["closes"] if minutes is None else fields["starts"] - minutes*60 if minutes >= 0 else None
+                config.update(check_before=previous["check_before"], check_after=previous["check_after"], closes=cutoff)
                 await bot.call("set_registration", number, member.id, **config, confirm=True)
                 await bot.call("event_options", number, fields["role"], event["emergency"])
                 await bot.call("audit", guild_id, number, member.id, "Изменён сбор из Windows")

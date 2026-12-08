@@ -19,12 +19,15 @@ QUIET = discord.AllowedMentions.none()
 
 
 class EventView(discord.ui.View):
-    def __init__(self, bot, event, kind="public", style=None, *, check_available=True):
+    def __init__(self, bot, event, kind="public", style=None, *, check_available=True, offer=False):
         super().__init__(timeout=None)
         from .render import button_specs, defaults
         self.bot = bot
         self.event = event
-        for action, label, color, emoji in button_specs(kind, style or defaults(kind)):
+        buttons = list(button_specs(kind, style or defaults(kind)))
+        if offer and kind in ("public", "closed"):
+            buttons.append(("offer", "Занять предложенное место", 3, None))
+        for action, label, color, emoji in buttons:
             button = discord.ui.Button(label=label, style=discord.ButtonStyle(color), emoji=emoji,
                                        custom_id=f"garpi:{event}:{action}", disabled=action == "check" and not check_available)
 
@@ -57,7 +60,6 @@ class FamilyBot(commands.Bot):
         self.set_state = state
         self.locks = WeakValueDictionary()
         self.dirty = set()
-        self.check_windows = {}
         self.telegram = None
         self.tree.interaction_check = self.check_app_guild
         register(self)
@@ -84,7 +86,7 @@ class FamilyBot(commands.Bot):
         for event in await self.call("events"):
             if event["message"]:
                 if event["state"] == "active":
-                    self.add_view(EventView(self, event["id"]), message_id=event["message"])
+                    self.add_view(EventView(self, event["id"], offer=True), message_id=event["message"])
                 self.dirty.add(event["id"])
         from .control import ControlView
         self.add_view(ControlView(self))
@@ -217,7 +219,7 @@ class FamilyBot(commands.Bot):
         async with self.event_lock(number):
             settings = await self.call("settings", guild.id)
             family = settings.get("family_roles", [])
-            if family and action != "leave" and not {role.id for role in member.roles}.intersection(family):
+            if family and action == "join" and not {role.id for role in member.roles}.intersection(family):
                 raise ValueError("Требуется роль участника семьи.")
             if action == "join":
                 reserve = await self.call("signup", number, member.id, member.display_name,
@@ -229,6 +231,9 @@ class FamilyBot(commands.Bot):
             elif action == "ready":
                 ready = await self.call("ready", number, member.id)
                 message = "Готовность подтверждена." if ready else "Вы уже подтвердили готовность."
+            elif action == "offer":
+                await self.call("accept_replacement", number, member.id)
+                message = "Предложенное место занято. Теперь можно отметиться."
             elif action == "check":
                 checked = await self.call("checkin", number, member.id)
                 message = "Фактическая отметка сохранена." if checked else "Вы уже отметились."
@@ -251,18 +256,10 @@ class FamilyBot(commands.Bot):
             await self.resolve_assets(style)
         if style.get("local_images"):
             await self.resolve_local_images(event["guild"], style)
-        opens = event["starts"] - config["check_before"] * 60
-        closes = event["starts"] + config["check_after"] * 60
-        now = int(time.time())
-        auto_close = config.get("auto_check_close", True)
-        active = event["state"] == "active"
-        available = active and now >= opens and (not auto_close or now <= closes)
-        self.check_windows.pop(event["id"], None)
-        if active and now < opens:
-            self.check_windows[event["id"]] = opens
-        elif available and auto_close:
-            self.check_windows[event["id"]] = closes + 1
-        view = EventView(self, event["id"], kind, style, check_available=available) if event["state"] == "active" else None
+        view = None
+        if event["state"] == "active":
+            offer = await self.call("has_replacement_offer", event["id"])
+            view = EventView(self, event["id"], kind, style, offer=offer)
         return {"embed": event_embed(event, config, [dict(row) for row in players], style),
                 "view": view, "content": status_text(style, kind)}
 
@@ -360,7 +357,6 @@ class FamilyBot(commands.Bot):
         self.dirty.add(number)
         event = await self.call("event", number)
         if not event or not await self.call("guild_enabled", event["guild"]):
-            self.check_windows.pop(number, None)
             self.dirty.discard(number)
             return
         if event["message"]:
@@ -382,7 +378,16 @@ class FamilyBot(commands.Bot):
         self.dirty.update(await self.call("auto_close", now))
         from .control import maintenance
         await maintenance(self, now)
-        self.dirty.update(number for number, opens in self.check_windows.items() if opens <= now)
+        changes, offers = await self.call("process_replacements", now)
+        self.dirty.update(changes)
+        for number, guild, channel, message, member, title, expires in offers:
+            try:
+                user = self.get_user(member) or await self.fetch_user(member)
+                await user.send(f"Освободилось место в сборе «{title}». Примите предложение до <t:{expires}:T> "
+                                f"кнопкой в карточке: https://discord.com/channels/{guild}/{channel}/{message}",
+                                allowed_mentions=QUIET)
+            except (discord.HTTPException, OSError):
+                LOG.warning("Личное предложение для сбора %s недоступно", number)
         for event, slot in await asyncio.to_thread(lambda: list(self.store.pending(now, private=True))):
             async with self.event_lock(event["id"]):
                 if await self.call("claim", event["id"], event["revision"], f"private:{slot}", now):
@@ -392,7 +397,6 @@ class FamilyBot(commands.Bot):
                 async with self.event_lock(number):
                     await self.refresh(number)
             except discord.NotFound:
-                self.check_windows.pop(number, None)
                 self.dirty.discard(number)
                 LOG.warning("Сообщение сбора №%s недоступно", number)
             except (discord.HTTPException, OSError):

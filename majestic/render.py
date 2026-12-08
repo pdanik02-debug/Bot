@@ -13,7 +13,7 @@ FIELD_NAMES = {
     "state": "Статус", "active": "Активные сборы", "people": "Участники",
     "attendance": "Посещаемость", "next": "Ближайший сбор",
 }
-PUBLIC_ORDER = ("organizer", "date", "place", "roles", "players", "reserve")
+PUBLIC_ORDER = ("organizer", "date", "place", "roles", "players", "reserve", "free")
 CONTROL_ORDER = ("active", "people", "attendance", "next")
 ACTION_NAMES = ("Создать сбор", "Экстренный сбор", "Активные сборы", "Редактировать сбор",
                 "Статистика состава", "История сборов", "Шаблоны сборов", "Настройки")
@@ -110,7 +110,7 @@ def button_specs(kind, style):
     actions = (tuple((str(i), label, (3,4,1,2,2,2,2,2)[i]) for i,label in enumerate(ACTION_NAMES))
                if kind == "control" else PUBLIC_ACTIONS if kind in ("public", "closed") else ())
     for index, (key, label, color) in enumerate(actions):
-        if kind == "closed" and key not in ("check", "ready"):
+        if kind == "closed" and key == "join":
             continue
         saved = style["buttons"][index] if index < len(style["buttons"]) else {}
         yield key, saved.get("label") or label, saved.get("style") or color, saved.get("emoji") or None
@@ -151,10 +151,11 @@ def event_embed(event, config, players, style=None):
             label = "Итоговый состав"
         if key in ("players", "reserve"):
             ids = main if key == "players" else reserve
-            if key == "reserve" and not ids:
+            if key == "reserve" and not ids and config.get("reserve_limit") is None:
                 continue
             if style["count"]:
-                label += f" ({len(ids)}/{config['capacity']})" if key == "players" else f" ({len(ids)})"
+                limit = config["capacity"] if key == "players" else config.get("reserve_limit")
+                label += f" ({len(ids)}/{limit})" if limit is not None else f" ({len(ids)})"
             lines.append(f"**{label}**")
             lines.extend(f"{line} {badges.get(member, '')[:16]}".rstrip()
                          for line, member in zip(list_lines(ids[:27], style["format"]), ids[:27]))

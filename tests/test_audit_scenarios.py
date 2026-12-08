@@ -49,7 +49,7 @@ class AuditScenarios(unittest.TestCase):
 
     def create(self, guild=100, organizer=92, players=((92, "Caller"), (93, "Player"))):
         return self.store.create(guild=guild, channel=guild+10, organizer=organizer, role=0, title="Сбор",
-                                 description="", starts=int(time.time())+300, place="", kind="Сбор",
+                                 description="", starts=int(time.time())+600, place="", kind="Сбор",
                                  mandatory=False, emergency=False, members=players)
 
     def test_all_application_command_callbacks(self):

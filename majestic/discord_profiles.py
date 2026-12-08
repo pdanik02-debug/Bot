@@ -3,8 +3,8 @@
 
 def parse_nickname(nickname):
     parts = [part.strip() for part in nickname.split("|")]
-    if len(parts) == 3 and all(parts) and parts[1].isascii() and parts[1].isdecimal():
-        return tuple(parts)
+    if len(parts) == 2 and all(parts) and parts[1].isascii() and parts[1].isdecimal():
+        return parts[0], parts[1], ""
     return nickname, "", ""
 
 

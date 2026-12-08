@@ -33,7 +33,7 @@ class UnifiedAttendanceTests(unittest.TestCase):
             self.store.checkin(event, member, now=self.start)
         self.store.transition(event, "completed")
         self.store.update_settings(1, statistics_roles=[101])
-        self.assertEqual(self.store.analytics(1)[0]["eligible"], 2)
+        self.assertEqual(self.store.analytics(1)[0]["eligible"], 1)
         self.assertEqual(self.store.analytics(1)[0]["present"], 1)
         self.assertEqual(self.store.report(1, member=13)[0]["present"], 1)
         self.store.remove_visit(1, event, 12, 999)
@@ -55,13 +55,10 @@ class UnifiedAttendanceTests(unittest.TestCase):
             self.store.signup(event, member, str(member), [], now=self.start-900)
         self.store.ready(event, 14)
         self.assertEqual(self.store.auto_close(self.start-300), [event])
-        with self.assertRaisesRegex(ValueError, "окно"):
-            self.store.checkin(event, 12, now=self.start-121)
+        self.assertTrue(self.store.checkin(event, 12, now=self.start-1800))
         with self.assertRaisesRegex(ValueError, "основного"):
             self.store.checkin(event, 14, now=self.start)
-        self.assertTrue(self.store.checkin(event, 12, now=self.start-120))
-        with self.assertRaisesRegex(ValueError, "окно"):
-            self.store.checkin(event, 13, now=self.start+181)
+        self.assertFalse(self.store.checkin(event, 12, now=self.start+181))
         row = self.store.event(event)
         text = event_embed(row, self.store.registration(event), list(map(dict,self.store.lineup(event)))).description
         for expected in ("<@12> 👑 ✅", "<@13> ⚪", "<@14> 🟢", "Штаб"):

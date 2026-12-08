@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from .registration import Registration
+from .event_operations import EventOperations
 from .workspace import WorkspaceData
 from .multiguild import MultiGuild
 
@@ -101,7 +102,7 @@ def registration_defaults(settings, starts):
             if settings["auto_registration_close"] else None}
 
 
-class Store(Registration, WorkspaceData, MultiGuild):
+class Store(Registration, WorkspaceData, MultiGuild, EventOperations):
     def __init__(self, path):
         self.path = path
         self.migrate()
@@ -275,7 +276,7 @@ class Store(Registration, WorkspaceData, MultiGuild):
             else:
                 db.execute("DELETE FROM attendance_absences WHERE event=? AND member=?", (event, member))
 
-    def report(self, guild=None, days=None, member=None, event=None, *, since=None, until=None):
+    def report(self, guild=None, days=None, member=None, event=None, *, since=None, until=None, role=None):
         if days:
             until = int(time.time())
             since = until - int(timedelta(days=days).total_seconds())
@@ -303,8 +304,10 @@ class Store(Registration, WorkspaceData, MultiGuild):
                 WHERE (? IS NULL OR e.guild=?) AND (? IS NULL OR e.id=?)
                   AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
                   AND (? IS NULL OR r.member=?) AND (? IS NULL OR e.starts>=?) AND (? IS NULL OR e.starts<=?)
+                  AND (? IS NULL OR EXISTS(SELECT 1 FROM event_member_roles mr JOIN json_each(mr.roles)
+                     WHERE mr.event=e.id AND mr.member=r.member AND value=?))
                 ORDER BY e.starts DESC, e.id, r.member
-            """, (guild, guild, event, event, member, member, since, since, until, until)).fetchall()
+            """, (guild, guild, event, event, member, member, since, since, until, until, role, role)).fetchall()
 
     def pending(self, now, *, private=False):
         for event in self.events(active=True):
