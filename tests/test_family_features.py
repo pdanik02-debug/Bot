@@ -1,14 +1,16 @@
+import asyncio
 import concurrent.futures
 import tempfile
 import time
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from majestic.family_features import QUESTIONS, calc_bonus
 from majestic.render import event_embed, guild_style
-from majestic.service_discord import photo_format
+from majestic.service_discord import photo_format, recipients_page
 from majestic.store import Store, registration_defaults
 from majestic.workspace import month_window
 
@@ -147,3 +149,24 @@ class FamilyFeaturesTests(unittest.TestCase):
         with sqlite3.connect(backups[0]) as db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (13,))
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+
+    def test_paginated_finance_recipients_keep_other_pages(self):
+        async def scenario():
+            sender = AsyncMock()
+            interaction = SimpleNamespace(user=SimpleNamespace(id=1),guild_id=11,
+                response=SimpleNamespace(is_done=lambda:False,send_message=sender))
+            rows = [{"nickname": f"Player {member}", "static_id": str(member), "member": member} for member in range(1,31)]
+            state = {"excluded":[2, 26]}
+            with patch("majestic.service_discord.permission",new=AsyncMock()):
+                await recipients_page(None,interaction,11,77,1,"bonus",state,rows,0)
+                select,next_page,*_ = sender.call_args.kwargs["view"].children
+                self.assertEqual(len(select.options),25)
+                self.assertFalse(select.options[1].default)
+                select._values = [str(member) for member in range(2,26)]
+                await select.callback(interaction)
+                self.assertEqual(state["excluded"],[1,26])
+                await next_page.callback(interaction)
+                select = sender.call_args.kwargs["view"].children[0]
+                self.assertEqual(len(select.options),5)
+                self.assertFalse(select.options[0].default)
+        asyncio.run(scenario())

@@ -134,7 +134,7 @@ async def finance_menu(bot,interaction,guild,event,owner,action,state):
         await permission(bot,choose,"finance")
         if choose.user.id!=owner:
             raise ValueError("Это меню принадлежит другому пользователю.")
-        await choose.response.send_modal(BonusExclusions(bot,guild,event,owner,action,state,players))
+        await recipients_page(bot,choose,guild,event,owner,action,state,players)
     async def download(choose):
         await permission(bot,choose,"finance")
         data,_=await bot.call("bonus_export",guild,event,choose.user.id)
@@ -145,6 +145,54 @@ async def finance_menu(bot,interaction,guild,event,owner,action,state):
     listing="\n".join(f"{'☐' if p['member'] in state['excluded'] else '☑'} {p['nickname']} · {p['static_id'] or 'нет статика'}"
                       for p in players[:15])
     await reply(interaction,(text+"\n"+listing)[:1800],view)
+
+
+async def recipients_page(bot, interaction, guild, owner_event, owner, action, state, players, page=0):
+    await permission(bot, interaction, "finance")
+    if interaction.user.id != owner or interaction.guild_id != guild:
+        raise ValueError("Откройте собственное меню расчёта.")
+    pages = (len(players)+24)//25
+    if not pages:
+        return await reply(interaction, "Итоговый состав пуст.")
+    batch = players[page*25:(page+1)*25]
+    view = SafeView(timeout=240)
+    picker = discord.ui.Select(placeholder="Участники, получающие премию", min_values=0, max_values=len(batch),
+        options=[discord.SelectOption(label=f"{row['nickname']} | {row['static_id'] or 'нет статика'}"[:100],
+                 description=f"Discord ID {row['member']}", value=str(row["member"]),
+                 default=row["member"] not in state["excluded"]) for row in batch])
+
+    async def select(choose):
+        await permission(bot, choose, "finance")
+        if choose.user.id != owner or choose.guild_id != guild:
+            raise ValueError("Откройте собственное меню расчёта.")
+        selected = set(map(int,picker.values))
+        identifiers = {row["member"] for row in batch}
+        state["excluded"] = sorted(set(state["excluded"]) - identifiers | (identifiers - selected))
+        await recipients_page(bot, choose, guild, owner_event, owner, action, state, players, page)
+
+    picker.callback = select
+    view.add_item(picker)
+    def navigate(target):
+        async def choose(selection):
+            await recipients_page(bot, selection, guild, owner_event, owner, action, state, players, target)
+        return choose
+    if page:
+        add_button(view, "‹ Назад", navigate(page-1))
+    if page + 1 < pages:
+        add_button(view, "Вперёд ›", navigate(page+1))
+
+    async def finish(choose):
+        await finance_menu(bot, choose, guild, owner_event, owner, action, state)
+
+    async def manually(choose):
+        await permission(bot, choose, "finance")
+        if choose.user.id != owner or choose.guild_id != guild:
+            raise ValueError("Откройте собственное меню расчёта.")
+        await choose.response.send_modal(BonusExclusions(bot,guild,owner_event,owner,action,state,players))
+
+    add_button(view, "Исключить по ID", manually)
+    add_button(view, "Продолжить", finish, discord.ButtonStyle.success)
+    await reply(interaction, f"Получатели премии · {page+1}/{pages} · выбрано {len(players)-len(state['excluded'])}",view)
 
 
 class BonusParameters(SafeModal,title="Расчёт премии"):

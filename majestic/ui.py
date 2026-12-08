@@ -362,7 +362,10 @@ class GarpiWindow(ServicePages, BaseWindow):
         elif page == "Календарь":
             self.draw_calendar()
         elif page == "Статистика":
-            self.draw_stats()
+            if self.period.currentData() is not None and self.period_anchor != datetime.now(self.zone()).date():
+                self.change_period()
+            else:
+                self.draw_stats()
         elif page == "Шаблоны":
             self.draw_templates()
         elif page == "Журнал действий":
@@ -1070,7 +1073,7 @@ class GarpiWindow(ServicePages, BaseWindow):
         self.stats_member = ChoiceBox()
         self.stats_member.setEditable(True)
         self.stats_member.completer().setFilterMode(Qt.MatchFlag.MatchContains)
-        self.stats_role = self.combo([("Все настроенные роли", None)])
+        self.stats_role = self.combo([("Все роли", None)])
         self.stats_member.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.stats_member.setMinimumContentsLength(13)
         for widget in (self.period, self.first_date, self.last_date, self.stats_member):
@@ -1110,8 +1113,9 @@ class GarpiWindow(ServicePages, BaseWindow):
 
     def change_period(self):
         days = self.period.currentData()
+        self.period_anchor = datetime.now(self.zone()).date()
         if days is not None:
-            last = datetime.now(self.zone()).date()
+            last = self.period_anchor
             if days == -2:
                 last = last.replace(day=1)-timedelta(days=1)
             first = (last.replace(day=1) if days in (-1, -2) else date(2000, 1, 1) if days == -3
@@ -1172,7 +1176,7 @@ class GarpiWindow(ServicePages, BaseWindow):
         settings = self.store.settings(guild)
         selected = settings.get("statistics_roles") or []
         available = self.inventory.get(guild, {}).get("roles", [])
-        options = [("Все настроенные роли", None)] + [(name, identifier) for identifier, name in available
+        options = [("Все роли", None)] + [(name, identifier) for identifier, name in available
                                                      if not selected or identifier in selected]
         if options != [(self.stats_role.itemText(i), self.stats_role.itemData(i)) for i in range(self.stats_role.count())]:
             with QSignalBlocker(self.stats_role):
@@ -1652,7 +1656,7 @@ class GarpiWindow(ServicePages, BaseWindow):
         rank_card, rank_box = frame()
         body.addWidget(rank_card)
         rank_box.addWidget(label("Приоритеты рангов", "title"))
-        rank_box.addWidget(label("Подтвердившие готовность распределяются по рангу. Чем выше роль в списке, тем выше её приоритет.", "muted"))
+        rank_box.addWidget(label("Для каптов более высокий ранг может вытеснить участника. Для обычных сборов приоритет действует при продвижении готового резерва.", "muted"))
         rank_box.addWidget(self.button("Приоритеты обычных сборов", self.rank_priorities))
         rank_box.addWidget(self.button("Приоритеты каптов", lambda: self.rank_priorities(capt=True)))
         rank_box.addWidget(self.button("Финансы Discord", lambda: self.service_settings("finance")))
