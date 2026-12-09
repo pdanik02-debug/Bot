@@ -624,6 +624,7 @@ class GarpiWindow(ServicePages, BaseWindow):
         for button in (self.start_button, self.stop_button, self.restart_button):
             controls.addWidget(button)
         self.controls()
+        self.home_system = horizontal(body)
         self.home_metrics = [horizontal(body), horizontal(body)]
         actions = QGridLayout()
         body.addLayout(actions)
@@ -659,6 +660,14 @@ class GarpiWindow(ServicePages, BaseWindow):
         metrics = (("Участники", len(directory), "Состав семьи"), ("Активные сборы", len(active), "Сборы"),
                    ("Новые заявки", sum(row["status"] == "pending" for row in self.store.recruitment_rows(self.current_guild())), "Рекрутинг"),
                    ("Коллеры", len(self.store.directory(self.current_guild(), callers=True)), "Коллеры"))
+        clear(self.home_system)
+        system_card, system_box = frame(horizontal=True)
+        system_box.addWidget(label("Состояние системы", "title"))
+        system_box.addStretch()
+        system_box.addWidget(label(f"Discord · {self.status}", "muted"))
+        system_box.addWidget(label(f"Telegram · {self.telegram_status}", "muted"))
+        system_box.addWidget(label(f"Часовой пояс · {self.store.settings(self.current_guild())['zone']}", "muted"))
+        self.home_system.addWidget(system_card)
         for line in self.home_metrics:
             clear(line)
         for i, (title, value, page) in enumerate(metrics):
