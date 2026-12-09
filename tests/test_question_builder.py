@@ -94,7 +94,7 @@ class QuestionBuilderTests(unittest.TestCase):
                 worker.bot = bot
                 with patch.object(worker, "resolve_guild", return_value=guild), patch.object(
                         worker, "operator", new=AsyncMock(return_value=(guild.get_member(92), 3))):
-                    await worker.configure_service(100, "recruitment", {"questions": updated}, False)
+                    await worker.configure_service(100, "recruitment", {"questions": updated})
             reopened = Store(self.store.path)
             self.assertEqual(reopened.settings(100)["recruitment"]["questions"], updated)
             self.assertEqual(reopened.recruitment_row(100, number), old_application)

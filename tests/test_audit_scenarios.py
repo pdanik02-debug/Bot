@@ -142,7 +142,7 @@ class AuditScenarios(unittest.TestCase):
                     edit.side_effect = None
                     await bot.reminders.coro(bot)
                     self.assertNotIn(number, bot.dirty)
-                    await buttons["check"].callback(Interaction(self.guild, self.member))
+                    await buttons["ready"].callback(Interaction(self.guild, self.member))
                     self.assertTrue(self.store.lineup(number)[0]["present"])
                     await buttons["leave"].callback(Interaction(self.guild, self.member))
                     self.assertFalse(self.store.lineup(number))

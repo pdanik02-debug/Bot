@@ -103,15 +103,18 @@ def event_kind(event, config):
     return event["state"] if event["state"] in ("completed", "cancelled") else "closed" if config["closed"] else "public"
 
 
-PUBLIC_ACTIONS = (("join", "Присоединиться", 1), ("leave", "Покинуть", 4), ("check", "Отметиться", 3), ("ready", "Подтвердить готовность", 2), ("manage", "⚙️ Управление сбором", 2))
+PUBLIC_ACTIONS = (("join", "Записаться", 1), ("leave", "Выйти", 4), ("ready", "Я готов", 3), ("manage", "Управление", 2))
+PUBLIC_LEGACY_SLOTS = (0, 1, 3, 4)
 
 
 def button_specs(kind, style):
     actions = (tuple((str(i), label, (3,4,1,2,2,2,2,2)[i]) for i,label in enumerate(ACTION_NAMES))
                if kind == "control" else PUBLIC_ACTIONS if kind in ("public", "closed") else ())
     for index, (key, label, color) in enumerate(actions):
-        saved = style["buttons"][index] if index < len(style["buttons"]) else {}
-        yield key, saved.get("label") or label, saved.get("style") or color, saved.get("emoji") or None
+        slot = index if kind == "control" or len(style["buttons"]) != 5 else PUBLIC_LEGACY_SLOTS[index]
+        saved = style["buttons"][slot] if slot < len(style["buttons"]) else {}
+        title = label if key == "ready" else saved.get("label") or label
+        yield key, title, saved.get("style") or color, saved.get("emoji") or None
 
 
 def status_text(style, kind):
@@ -165,7 +168,7 @@ def event_embed(event, config, players, style=None):
                 lines.append("Полный список прикреплён к карточке.")
         elif values.get(key):
             lines.append(f"**{label}:** {values[key]}")
-    legend = "👑 организатор · ⚪ записался · 🟢 готов · ✅ отметился"
+    legend = "✓ Готов · ○ Ожидается · 👑 Организатор"
     body = "\n".join(part for part in (out.description, "\n".join(lines).strip()) if part)
     out.description = body[:4096-len(legend)-1] + "\n" + legend if players else body[:4096] or None
     return out
@@ -197,8 +200,7 @@ def attendance_badges(event, players, style):
     icons = DEFAULT_STYLE["icons"] | style["icons"]
     return {row["member"]: " ".join(filter(None, (
         icons["organizer"] if row["member"] == event["organizer"] else "",
-        "🟢" if row.get("ready") else "⚪" if not row.get("present") else "",
-        "✅" if row.get("present") and not row.get("reserved") else "",
+        "✓" if (row.get("ready") if row.get("reserved") else row.get("present")) else "○",
     ))) for row in players}
 
 

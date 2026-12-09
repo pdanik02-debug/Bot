@@ -38,7 +38,7 @@ class Registration:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15):
+            if version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16):
                 return
             if version != 0:
                 raise RuntimeError("Неподдерживаемая версия базы данных.")
@@ -282,39 +282,41 @@ class Registration:
             return bool(deleted)
 
     def ready(self, event, member, now=None):
-        now = int(time.time()) if now is None else now
-        with self.db() as db:
-            db.execute("BEGIN IMMEDIATE")
-            row = self._active(db, event)
-            if not db.execute("SELECT 1 FROM signups WHERE event=? AND member=? AND reserved=1",
-                              (event, member)).fetchone():
-                raise ValueError("Готовность подтверждают участники резерва.")
-            db.execute("UPDATE replacement_offers SET state='expired' WHERE event=? AND member=? AND state='released'", (event,member))
-            saved = db.execute("INSERT OR IGNORE INTO checkins VALUES(?,?,'ready',?)",
-                               (event, member, now)).rowcount
-            if saved:
-                self._log(db, row["guild"], event, member, "Участник резерва подтвердил готовность")
-            self._rebalance(db, row, member)
-            return bool(saved)
+        return self._mark_player(event, member, now, required="ready")[1]
 
     def checkin(self, event, member, method="self", now=None, roles=None):
         if method != "self":
             return False
+        return self._mark_player(event, member, now, required="attendance")[1]
+
+    def mark_player(self, event, member, now=None):
+        return self._mark_player(event, member, now)
+
+    def _mark_player(self, event, member, now, *, required=None):
         now = int(time.time()) if now is None else now
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = self._active(db, event)
-            if not db.execute("SELECT 1 FROM signups WHERE event=? AND member=? AND reserved=0",
-                              (event, member)).fetchone():
-                raise ValueError("Отметиться может только участник основного состава.")
-            if db.execute("SELECT 1 FROM attendance_removals WHERE event=? AND member=?",
-                          (event, member)).fetchone():
+            entry = db.execute("SELECT reserved FROM signups WHERE event=? AND member=?", (event, member)).fetchone()
+            if not entry:
+                raise ValueError("Сначала запишитесь на мероприятие.")
+            method = "ready" if entry["reserved"] else "attendance"
+            if required and required != method:
+                raise ValueError("Готовность подтверждают участники резерва." if required == "ready"
+                                 else "Отметиться может только участник основного состава.")
+            if method == "attendance" and db.execute(
+                    "SELECT 1 FROM attendance_removals WHERE event=? AND member=?", (event, member)).fetchone():
                 raise ValueError("Отметка удалена руководством.")
-            saved = db.execute("INSERT OR IGNORE INTO checkins VALUES(?,?,'attendance',?)",
-                               (event, member, now)).rowcount
+            if method == "ready":
+                db.execute("UPDATE replacement_offers SET state='expired' WHERE event=? AND member=? AND state='released'",
+                           (event, member))
+            saved = db.execute("INSERT OR IGNORE INTO checkins VALUES(?,?,?,?)", (event, member, method, now)).rowcount
             if saved:
-                self._log(db, row["guild"], event, member, "Подтверждено фактическое посещение")
-            return bool(saved)
+                self._log(db, row["guild"], event, member, "Участник резерва подтвердил готовность" if method == "ready"
+                          else "Подтверждено фактическое посещение")
+            if method == "ready":
+                self._rebalance(db, row, member)
+            return method, bool(saved)
 
     def move_player(self, event, member, actor, *, reserve):
         with self.db() as db:

@@ -70,7 +70,7 @@ class CardManagementTests(unittest.TestCase):
                                         profiles=[(93,"Игрок","00423","",{101:["Семья","#123456"]},"Игрок | 00423","")])
             async with FamilyBot(self.store) as bot:
                 view = EventView(bot,event)
-                self.assertEqual(len(view.children),5)
+                self.assertEqual(len(view.children),4)
                 manage = view.children[-1]
                 denied = Interaction(self.guild,self.player)
                 await manage.callback(denied)

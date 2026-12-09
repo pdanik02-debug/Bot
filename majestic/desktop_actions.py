@@ -15,6 +15,9 @@ from .store import registration_defaults
 
 class DesktopActions:
     def resolve_guild(self, guild_id):
+        profile = getattr(self, "test_profile", None)
+        if profile and guild_id != profile.guild_id:
+            raise ValueError("Этот сервер не входит в профиль TEST.")
         if not self.bot.is_ready():
             raise ValueError("Discord-бот не подключён. Запустите его во вкладке «Подключения».")
         guild = self.bot.get_guild(guild_id)
@@ -216,8 +219,44 @@ class DesktopActions:
         changed = await self.bot.call("save_rank_priorities", guild.id, enabled, roles, member.id, capt=capt)
         self.bot.dirty.update(changed)
 
-    async def configure_service(self, guild_id, kind, options, publish):
-        from .service_discord import install_panel
+    async def service_roles(self, guild_id):
+        guild = self.resolve_guild(guild_id)
+        await self.operator(guild, administrator=True)
+        roles = [role for role in await guild.fetch_roles() if not role.is_default() and not role.is_bot_managed()]
+        return [(role.id, role.name) for role in roles], {role.id: str(role.color) for role in roles if role.color.value}
+
+    async def validate_service_roles(self, guild, kind, options):
+        fields = ({"roles": "Доступ к выплатам", "exclude_roles": "Исключаемые роли"} if kind == "finance" else
+                  {"recruiter_roles": "Рекрутеры", "lead_roles": "Руководство", "grant_roles": "Роли при принятии"})
+        if not any(options.get(key) for key in fields):
+            return
+        try:
+            roles = {role.id: role for role in await guild.fetch_roles()}
+        except discord.HTTPException as error:
+            raise ValueError("Не удалось получить свежий список ролей Discord. Повторите проверку.") from error
+        problems = []
+        for key, label in fields.items():
+            for identifier in options.get(key, []):
+                role = roles.get(identifier)
+                cached = guild.get_role(identifier)
+                name = getattr(role or cached, "name", "Неизвестная роль")
+                if not role:
+                    reason = "роль отсутствует в актуальном списке сервера"
+                elif role.is_default():
+                    reason = "роль @everyone недопустима"
+                elif key == "grant_roles" and role.managed:
+                    reason = "роль управляется интеграцией"
+                elif key == "grant_roles" and (not guild.me or not guild.me.guild_permissions.manage_roles):
+                    reason = "боту требуется право «Управлять ролями»"
+                elif key == "grant_roles" and role >= guild.me.top_role:
+                    reason = "роль находится на уровне или выше роли бота"
+                else:
+                    continue
+                problems.append(f"{label} · {name} (ID {identifier}) — {reason}")
+        if problems:
+            raise ValueError("\n".join(problems))
+
+    async def configure_service(self, guild_id, kind, options, *, expected=None):
         guild = self.resolve_guild(guild_id)
         actor, _ = await self.operator(guild, administrator=True)
         if kind not in ("finance", "recruitment"):
@@ -225,19 +264,26 @@ class DesktopActions:
         if kind == "recruitment" and "questions" in options:
             from .family_features import validate_questions
             validate_questions(options["questions"])
-        for key in ("roles", "exclude_roles", "recruiter_roles", "lead_roles", "grant_roles"):
-            for identifier in options.get(key, []):
-                role = guild.get_role(identifier)
-                if not role or role.is_default() or key == "grant_roles" and (role.managed or role >= guild.me.top_role):
-                    raise ValueError(f"Роль {identifier} недоступна для этой настройки.")
+        await self.validate_service_roles(guild, kind, options)
         if options.get("voice") and not isinstance(guild.get_channel(options["voice"]), (discord.VoiceChannel, discord.StageChannel)):
             raise ValueError("Выберите доступный голосовой канал собеседований.")
-        if publish:
-            await self.check_service(guild_id, kind, options)
-        await self.bot.call("update_settings", guild_id, **{kind: options})
-        await self.bot.call("audit", guild_id, None, actor.id, f"Обновлены настройки {kind}")
-        if publish:
-            await install_panel(self.bot, guild, kind)
+        if kind == "recruitment":
+            from .interviews import interview_channels
+            interview_channels(guild, options)
+        async with self.bot.event_lock(("service-settings", guild_id, kind)):
+            await self.bot.call("save_service_options", guild_id, kind, options, actor.id, expected=expected)
+
+    async def publish_service(self, guild_id, kind, *, expected):
+        from .service_discord import install_panel
+        guild = self.resolve_guild(guild_id)
+        if kind not in ("finance", "recruitment"):
+            raise ValueError("Неизвестный раздел Discord.")
+        async with self.bot.event_lock(("service-settings", guild_id, kind)):
+            current = (await self.bot.call("settings", guild_id)).get(kind, {})
+            if expected != current:
+                raise ValueError("Сохраните настройки перед публикацией или откройте форму заново.")
+            await self.check_service(guild_id, kind, current)
+            await install_panel(self.bot, guild, kind, options=current)
 
     async def diagnose_discord(self, guild_id):
         from .diagnostics import CHECKS
@@ -265,21 +311,27 @@ class DesktopActions:
         from .service_discord import private_channel, review_channel
         guild = self.resolve_guild(guild_id)
         await self.operator(guild, administrator=True)
+        await self.validate_service_roles(guild, kind, options)
         if kind == "finance":
-            channel = await configured_text_channel(self.bot, guild, options["channel"], "finance")
+            channel = await configured_text_channel(self.bot, guild, options.get("channel", 0), "finance")
             private_channel(channel, guild, set(options.get("roles", [])), "выплат")
         else:
-            await configured_text_channel(self.bot, guild, options["public"], "recruitment")
+            await configured_text_channel(self.bot, guild, options.get("public", 0), "recruitment")
             channel = await review_channel(self.bot, guild, options)
-            voice = guild.get_channel(options.get("voice", 0))
-            if not isinstance(voice, (discord.VoiceChannel, discord.StageChannel)) or not voice.permissions_for(guild.me).view_channel:
-                raise ValueError("Боту нужен доступ к голосовому каналу собеседований.")
+            from .interviews import interview_channels
+            voices = interview_channels(guild, options)
+            if voices is None:
+                voice = guild.get_channel(options.get("voice", 0))
+                if not isinstance(voice, (discord.VoiceChannel, discord.StageChannel)):
+                    raise ValueError("Настройте голосовые каналы собеседований.")
+                voices = [voice]
+            if any(not voice.permissions_for(guild.me).view_channel for voice in voices):
+                raise ValueError("Боту нужен доступ ко всем выбранным голосовым каналам.")
+            if len(voices) == 3 and (not voices[0].permissions_for(guild.me).move_members
+                                     or any(not voice.permissions_for(guild.me).connect for voice in voices[1:])):
+                raise ValueError("Для перевода кандидата боту нужны права перемещения и подключения.")
             if not guild.me.guild_permissions.manage_roles or not guild.me.guild_permissions.manage_nicknames:
                 raise ValueError("Боту нужны права управления ролями и никнеймами.")
-            for identifier in options.get("grant_roles", []):
-                role = guild.get_role(identifier)
-                if not role or role.is_default() or role.managed or role >= guild.me.top_role:
-                    raise ValueError(f"Бот не может выдавать роль {identifier}.")
         if not channel.permissions_for(guild.me).attach_files:
             raise ValueError(f"#{channel.name}: боту необходимо право прикреплять файлы.")
 
@@ -359,6 +411,15 @@ class DesktopActions:
                                           [role.id for role in player.roles], added_by=actor.id)
             self.bot.dirty.add(number)
             return "Участник в резерве." if reserved else "Участник в основном составе."
+
+    async def desktop_bonus(self, guild_id, number, *, profit=None, percent=None, excluded=None, export=False):
+        from .service_discord import permission
+        guild = self.resolve_guild(guild_id)
+        actor, _ = await self.operator(guild, administrator=True)
+        await permission(self.bot, SimpleNamespace(guild=guild, user=actor), "finance")
+        if export:
+            return await self.bot.call("bonus_export", guild.id, number, actor.id, profit, percent, excluded or ())
+        return await self.bot.call("bonus_preview", guild.id, number, profit, percent, excluded)
 
     async def export_contract(self, guild_id, number):
         guild = self.resolve_guild(guild_id)

@@ -62,20 +62,23 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 15:
+            if version == 16:
                 return
             path = Path(self.path)
             if version >= 9 or db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
                     "SELECT 1 FROM settings LIMIT 1").fetchone():
-                release = "2.6" if version >= 14 else "2.5" if version >= 13 else "2.2"
+                release = "3.0" if version >= 15 else "2.6" if version >= 14 else "2.5" if version >= 13 else "2.2"
                 self.backup(path.with_name(f"{path.name}.pre-{release}-{time.time_ns()}.sqlite3"))
+            if version == 15:
+                self._version_recruitment_drafts(db)
+                return
             if version == 14:
                 db.execute("""UPDATE replacement_offers SET state='expired'
                     WHERE state IN ('pending','released') AND event IN (SELECT id FROM events WHERE state='active')""")
                 for event in db.execute("SELECT * FROM events WHERE state='active' AND NOT EXISTS "
                                         "(SELECT 1 FROM guild_registry g WHERE g.guild=events.guild AND g.disabled=1)").fetchall():
                     self._rebalance(db, event)
-                db.execute("PRAGMA user_version=15")
+                self._version_recruitment_drafts(db)
                 return
             for statement in (*DDL, *GUILD_SCHEMA):
                 db.execute(statement)
@@ -208,7 +211,16 @@ class WorkspaceData:
                 db.execute(statement)
             for (event,) in db.execute("SELECT id FROM events WHERE state='completed'").fetchall():
                 self.freeze_finance(db,event)
-            db.execute("PRAGMA user_version=15")
+            self._version_recruitment_drafts(db)
+
+    @staticmethod
+    def _version_recruitment_drafts(db):
+        columns = {row[1] for row in db.execute("PRAGMA table_info(recruitment_drafts)")}
+        if "draft_key" not in columns:
+            db.execute("ALTER TABLE recruitment_drafts ADD COLUMN draft_key TEXT NOT NULL DEFAULT ''")
+            db.execute("ALTER TABLE recruitment_drafts ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+            db.execute("UPDATE recruitment_drafts SET draft_key=lower(hex(randomblob(16)))")
+        db.execute("PRAGMA user_version=16")
 
 
 

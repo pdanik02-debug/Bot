@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import sqlite3
 import sys
 import traceback
 from pathlib import Path
@@ -17,7 +18,7 @@ from .desktop_actions import DesktopActions
 from .store import Store
 
 SERVICE = "Cramer Helper"
-VERSION = "3.0.0-rc.2"
+VERSION = "3.0.0-rc.3"
 LEGACY_SERVICE = "Majestic Family Control"
 LOG = logging.getLogger(__name__)
 def log_traceback(message, error):
@@ -40,11 +41,12 @@ class BotThread(QThread, DesktopActions):
     telegram_state = Signal(str)
     stop_requested = False
 
-    def __init__(self, store, token, telegram_token=None, *, reconnect=True):
+    def __init__(self, store, token, telegram_token=None, *, reconnect=True, test_profile=None):
         super().__init__()
         self.store, self.token = store, token
         self.telegram_token = telegram_token
         self.reconnect = reconnect
+        self.test_profile = test_profile
         self.loop = None
         self.bot = None
 
@@ -69,9 +71,10 @@ class BotThread(QThread, DesktopActions):
         self.loop.set_exception_handler(self.log_async_error)
         LOG.info("Запуск подключения к Discord")
         self.state.emit("Подключение")
-        async with FamilyBot(self.store, self.state.emit) as self.bot:
+        guild_id = self.test_profile.guild_id if self.test_profile else None
+        async with FamilyBot(self.store, self.state.emit, test_guild=guild_id) as self.bot:
             telegram_task = None
-            if self.telegram_token and not self.stop_requested:
+            if not self.test_profile and self.telegram_token and not self.stop_requested:
                 try:
                     from .telegram import Telegram
                     logging.getLogger("aiogram").setLevel(logging.CRITICAL + 1)
@@ -82,7 +85,14 @@ class BotThread(QThread, DesktopActions):
                     self.telegram_state.emit("Ошибка настройки")
             try:
                 if not self.stop_requested:
-                    await self.bot.start(self.token, reconnect=self.reconnect)
+                    if self.test_profile:
+                        try:
+                            await self.test_profile.connect(self.bot, self.token, reconnect=self.reconnect)
+                        except ValueError as error:
+                            self.state.emit(str(error))
+                            return
+                    else:
+                        await self.bot.start(self.token, reconnect=self.reconnect)
             finally:
                 if telegram_task:
                     telegram_task.cancel()
@@ -108,7 +118,7 @@ class BotThread(QThread, DesktopActions):
         bot = self.bot
         if not bot or not bot.is_ready():
             raise ValueError("Discord ещё подключается. Сохранённые настройки доступны локально.")
-        guilds = tuple(bot.guilds)
+        guilds = tuple(guild for guild in bot.guilds if not self.test_profile or guild.id == self.test_profile.guild_id)
         limit = asyncio.Semaphore(4)
 
         async def read_guild(guild):
@@ -271,6 +281,9 @@ class Window(QMainWindow):
             return ""
 
     def backup_snapshot(self, destination):
+        profile = getattr(self, "test_profile", None)
+        if profile and not Path(destination).resolve().is_relative_to(self.directory.resolve()):
+            raise ValueError("Сохраняйте копии TEST внутри каталога тестового профиля.")
         self.store.backup(destination)
         metadata = {"application_version": VERSION}
         Path(str(destination) + ".json").write_text(json.dumps(metadata, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -292,9 +305,14 @@ class Window(QMainWindow):
                 return token
         return None
 
-    @classmethod
-    def discord_token(cls):
-        return cls.saved_token("discord")
+    def discord_token(self):
+        profile = getattr(self, "test_profile", None)
+        if not profile:
+            return self.saved_token("discord")
+        token = credential_store().get_password(profile.name, "discord")
+        if token and token == self.saved_token("discord"):
+            raise ValueError("Для TEST требуется отдельный токен Discord.")
+        return token
 
     def first_run(self):
         self.preferences.setValue("setup_shown", True)
@@ -312,8 +330,12 @@ class Window(QMainWindow):
         token, ok = QInputDialog.getText(self, "Первоначальная настройка", f"Токен бота · {platform.title()}",
                                          QLineEdit.EchoMode.Password)
         if ok and token.strip():
+            profile = getattr(self, "test_profile", None)
             try:
-                credential_store().set_password(SERVICE, platform, token.strip())
+                if profile and (platform != "discord" or token.strip() == self.saved_token("discord")):
+                    QMessageBox.warning(self, SERVICE, "Для TEST требуется отдельный токен Discord.")
+                    return
+                credential_store().set_password(profile.name if profile else SERVICE, platform, token.strip())
             except Exception:
                 QMessageBox.warning(self, SERVICE, "Не удалось сохранить токен в хранилище Windows.")
 
@@ -322,6 +344,9 @@ class Window(QMainWindow):
             return
         try:
             token = self.discord_token()
+        except ValueError as error:
+            self.set_state(str(error))
+            return
         except Exception:
             self.set_state("Хранилище Windows недоступно")
             return
@@ -329,11 +354,11 @@ class Window(QMainWindow):
             self.configure_token()
             return
         try:
-            telegram_token = self.saved_token("telegram")
+            telegram_token = None if self.test_profile else self.saved_token("telegram")
         except Exception:
             telegram_token = None
         self.worker = BotThread(self.store, token, telegram_token,
-                                reconnect=self.preferences.value("reconnect", True, type=bool))
+                                reconnect=self.preferences.value("reconnect", True, type=bool), test_profile=self.test_profile)
         self.worker.telegram_state.connect(self.set_telegram_state)
         self.worker.state.connect(self.set_state)
         self.worker.finished.connect(self.bot_finished)
@@ -444,18 +469,39 @@ def main():
     from tempfile import TemporaryDirectory
     from .ui import GarpiWindow, NAVIGATION, PAGES, STYLE
 
+    from .test_profile import database_guilds, read_test_profile
+
+    profile = read_test_profile(sys.argv[1:])
     smoke = "--smoke-test" in sys.argv
     temporary = TemporaryDirectory() if smoke else None
 
     app = QApplication(sys.argv)
     configure_fonts(app)
     app.setApplicationName("CramerHelper")
+    if profile:
+        stable = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
+        try:
+            stable_guilds = database_guilds(stable / "majestic.sqlite3") | database_guilds(
+                stable.parent / "MajesticFamilyControl" / "majestic.sqlite3")
+            if profile.guild_id in stable_guilds:
+                raise ValueError("Этот сервер уже используется в рабочей базе Cramer.")
+        except (ValueError, OSError, sqlite3.Error) as error:
+            QMessageBox.warning(None, SERVICE, str(error) if isinstance(error, ValueError)
+                                else "Не удалось проверить изоляцию рабочего профиля.")
+            return 1
+        app.setApplicationName(profile.name)
     app.setQuitOnLastWindowClosed(False)
     app.setStyleSheet(STYLE)
     directory = Path(temporary.name if temporary else QStandardPaths.writableLocation(
         QStandardPaths.StandardLocation.AppLocalDataLocation))
-    if not smoke:
+    if not smoke and not profile:
         migrate_data_directory(directory)
+    if profile:
+        try:
+            profile.check_database(directory / "majestic.sqlite3")
+        except (ValueError, OSError, sqlite3.Error):
+            QMessageBox.warning(None, SERVICE, "Не удалось подтвердить принадлежность базы профилю TEST.")
+            return 1
     directory.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
         format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO,
@@ -465,7 +511,7 @@ def main():
     # Emit application-owned Discord summaries only. Library errors can include request URLs.
     logging.getLogger("discord").setLevel(logging.CRITICAL + 1)
     LOG.info("Запуск Cramer Helper")
-    window = GarpiWindow(Store(directory / "majestic.sqlite3"), directory, smoke=smoke)
+    window = GarpiWindow(Store(directory / "majestic.sqlite3"), directory, smoke=smoke, test_profile=profile)
     window.show()
     if smoke:
         from .telegram import Telegram

@@ -72,10 +72,29 @@ class FamilyFeatures:
             LEFT JOIN discord_profiles p ON p.guild=e.guild AND p.member=f.member
             LEFT JOIN members m ON m.guild=e.guild AND m.member=f.member WHERE e.id=?""",(event,))
 
+    def save_service_options(self, guild, kind, options, actor, *, expected=None):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
+            data = json.loads(row[0]) if row else {}
+            if expected is not None and data.get(kind, {}) != expected:
+                raise ValueError("Настройки изменились. Откройте форму заново и повторите сохранение.")
+            data[kind] = options
+            db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (guild, json.dumps(data)))
+            self._log(db, guild, None, actor, f"Обновлены настройки {kind}")
+
     def payout_candidates(self, guild):
         with self.db() as db:
-            return db.execute("""SELECT member,nickname,static_id,roles,server_nickname,avatar
-                FROM discord_profiles WHERE guild=? ORDER BY nickname COLLATE NOCASE,member""", (guild,)).fetchall()
+            return db.execute("""SELECT p.member,p.nickname,p.static_id,p.roles,p.server_nickname,p.avatar
+                FROM discord_profiles p
+                JOIN directory_members d USING(guild,member)
+                JOIN settings s ON s.guild=p.guild
+                WHERE p.guild=? AND d.family=1
+                  AND NOT EXISTS (SELECT 1 FROM recruitment_departed x WHERE x.guild=p.guild AND x.member=p.member)
+                  AND EXISTS (SELECT 1 FROM json_each(s.data,'$.family_roles') family
+                              JOIN json_each(p.roles) actual ON CAST(actual.key AS INTEGER)=family.value
+                              WHERE family.value<>p.guild)
+                ORDER BY p.nickname COLLATE NOCASE,p.member""", (guild,)).fetchall()
 
     def finance_events(self, guild, search="", *, kind=None, page=0):
         with self.db() as db:
@@ -89,7 +108,7 @@ class FamilyFeatures:
                 AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
                 ORDER BY COALESCE(e.completed_at,e.starts) DESC,e.id DESC""",(guild,)).fetchall()
             matches = [row for row in rows if (kind is None or row["event_type"] == kind)
-                       and search.casefold() in row["title"].casefold()]
+                       and search.strip().casefold() in f"{row['title']} {row['id']}".casefold()]
             return matches[page*25:(page+1)*25], max(1, (len(matches)+24)//25)
 
     @staticmethod
@@ -111,14 +130,21 @@ class FamilyFeatures:
             self._finance_rows(db, guild, event)
             return db.execute("SELECT COALESCE(MAX(revision),0) FROM bonus_exports WHERE event=?", (event,)).fetchone()[0]
 
+    def finance_defaults(self, guild, event):
+        title, players = self.finance_lineup(guild, event)
+        config = self.settings(guild).get("finance", {})
+        ids = set(config.get("exclude_users", []))
+        roles = set(config.get("exclude_roles", []))
+        excluded = [player["member"] for player in players
+                    if player["member"] in ids or roles.intersection(json.loads(player["roles"]))]
+        return title, players, excluded
+
     def bonus_preview(self, guild, event, profit, percent, excluded=None):
-        title, players = self.finance_lineup(guild,event)
-        config = self.settings(guild).get("finance",{})
         if excluded is None:
-            ids=set(config.get("exclude_users",[]))
-            roles=set(config.get("exclude_roles",[]))
-            excluded=[p["member"] for p in players if p["member"] in ids or set(json.loads(p["roles"])) & roles]
-        return self._bonus(title,players,profit,percent,excluded)
+            title, players, excluded = self.finance_defaults(guild, event)
+        else:
+            title, players = self.finance_lineup(guild, event)
+        return self._bonus(title, players, profit, percent, excluded)
 
     @staticmethod
     def _bonus(title, players, profit, percent, excluded):
@@ -155,21 +181,37 @@ class FamilyFeatures:
             self._log(db,guild,event,actor,"Премия исправлена, TXT сформирован" if previous else "Сформирован TXT премии")
             return data,True
 
-    def recruitment_draft(self,guild,member,questions=None,answers=None):
-        with self.db() as db:
-            if questions is not None:
-                db.execute("INSERT OR IGNORE INTO recruitment_drafts VALUES(?,?,?,'{}')",
-                           (guild,member,json.dumps(questions)))
-            if answers is not None:
-                db.execute("UPDATE recruitment_drafts SET answers=? WHERE guild=? AND member=?",
-                           (json.dumps(answers),guild,member))
-            row=db.execute("SELECT * FROM recruitment_drafts WHERE guild=? AND member=?",(guild,member)).fetchone()
-            return (json.loads(row["questions"]),json.loads(row["answers"])) if row else None
+    @staticmethod
+    def _check_draft_version(row, expected):
+        if expected is not None and (not row or (row["draft_key"], row["revision"]) != expected):
+            raise ValueError("Черновик уже изменился. Откройте анкету заново.")
 
-    def recruitment_submit(self,guild,member,photo,filename):
+    def recruitment_draft(self, guild, member, questions=None, answers=None, *, expected=None, versioned=False):
+        with self.db() as db:
+            if questions is not None or answers is not None:
+                db.execute("BEGIN IMMEDIATE")
+            if questions is not None:
+                db.execute("""INSERT OR IGNORE INTO recruitment_drafts(guild,member,questions,answers,draft_key)
+                    VALUES(?,?,?,'{}',lower(hex(randomblob(16))))""", (guild, member, json.dumps(questions)))
+            row = db.execute("SELECT * FROM recruitment_drafts WHERE guild=? AND member=?", (guild, member)).fetchone()
+            self._check_draft_version(row, expected)
+            if not row:
+                return None
+            data = json.loads(row["answers"])
+            revision = row["revision"]
+            if answers is not None:
+                data.update(answers)
+                revision += 1
+                db.execute("UPDATE recruitment_drafts SET answers=?,revision=? WHERE guild=? AND member=?",
+                           (json.dumps(data), revision, guild, member))
+            result = json.loads(row["questions"]), data
+            return (*result, (row["draft_key"], revision)) if versioned else result
+
+    def recruitment_submit(self, guild, member, photo, filename, *, expected=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT * FROM recruitment_drafts WHERE guild=? AND member=?",(guild,member)).fetchone()
+            self._check_draft_version(row, expected)
             if not row or not photo:
                 raise ValueError("Сначала заполните анкету и прикрепите фотографию персонажа.")
             answers=json.loads(row["answers"])
@@ -227,7 +269,7 @@ class FamilyFeatures:
         with self.db() as db:
             db.execute("UPDATE recruitment SET channel=?,message=?,needs_sync=0 WHERE guild=? AND id=?",(channel,message,guild,number))
 
-    def recruitment_action(self,guild,number,actor,action,reason=""):
+    def recruitment_action(self,guild,number,actor,action,reason="", *, recover=False):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT * FROM recruitment WHERE guild=? AND id=?",(guild,number)).fetchone()
@@ -236,7 +278,9 @@ class FamilyFeatures:
             now=int(time.time())
             if action=="claim":
                 if row["status"]=="processing" and row["actor"]!=actor:
-                    raise ValueError("Принятие уже начал другой рекрутер.")
+                    if not recover:
+                        raise ValueError("Принятие уже начал другой рекрутер. Владелец может завершить восстановление.")
+                    self._log(db, guild, None, actor, f"Владелец возобновил принятие заявки №{number}")
                 db.execute("UPDATE recruitment SET status='processing',actor=?,needs_sync=1 WHERE id=?",(actor,number))
             elif action=="accepted":
                 if row["status"]!="processing" or row["actor"]!=actor:

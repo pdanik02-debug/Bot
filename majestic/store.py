@@ -127,7 +127,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
         with self.db() as db:
             row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
             data = json.loads(row[0]) if row else {}
-            settings = DEFAULTS | {"reminders_enabled": "intervals" in data} | data | {"theme": "Красный"}
+            settings = DEFAULTS | {"reminders_enabled": "intervals" in data} | data
             channels = dict(settings["channels"])
             for key in ("public", "capt", "control", "voice", "capt_voice", "history", "stats", "audit"):
                 if key in channels:
@@ -219,6 +219,8 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
                     mandatory=COALESCE(?,mandatory) WHERE id=?
             """, (title, description, starts, starts, place, kind, mandatory, event))
             if starts != row["starts"]:
+                db.execute("""DELETE FROM replacement_runs WHERE event=?
+                              AND NOT EXISTS (SELECT 1 FROM replacement_offers WHERE event=?)""", (event, event))
                 db.execute("UPDATE registration_config SET closes=closes+? WHERE event=?",
                            (starts - row["starts"], event))
                 self._notify(db, event, "rescheduled")

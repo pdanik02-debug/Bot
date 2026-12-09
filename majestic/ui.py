@@ -186,15 +186,16 @@ class Bars(QWidget):
 
 
 class GarpiWindow(ServicePages, BaseWindow):
-    def __init__(self, store, directory, *, smoke=False):
+    def __init__(self, store, directory, *, smoke=False, test_profile=None):
         QMainWindow.__init__(self)
         self.smoke = smoke
+        self.test_profile = test_profile
         self.store, self.directory = store, directory
         self.worker = self.job = None
         self.restart = self.exit_requested = False
         self.status, self.telegram_status = "Остановлен", "Не подключён"
         self.preferences = (QSettings(str(directory / "test-settings.ini"), QSettings.Format.IniFormat)
-                            if smoke else QSettings("Majestic", "FamilyControl"))
+                            if smoke or test_profile else QSettings("Majestic", "FamilyControl"))
         self.inventory = {}
         self.inventory_revision = 0
         self.inventory_retry = QTimer(self, interval=250, singleShot=True)
@@ -210,7 +211,7 @@ class GarpiWindow(ServicePages, BaseWindow):
         self.avatar_cache = {}
         self.avatar_pending = set()
         self.profile_key = None
-        self.setWindowTitle(SERVICE)
+        self.setWindowTitle(f"{SERVICE} · TEST" if test_profile else SERVICE)
         self.setMinimumSize(760, 520)
         self.resize(1280, 820)
         icon = QIcon(str(Path(__file__).resolve().parent / "assets" / "cramer.ico"))
@@ -225,7 +226,7 @@ class GarpiWindow(ServicePages, BaseWindow):
         sidebar.setFixedWidth(234)
         menu = QVBoxLayout(sidebar)
         menu.setContentsMargins(13, 18, 13, 16)
-        menu.addWidget(label("CRAMER / 3.0", "brand"))
+        menu.addWidget(label("CRAMER / TEST" if test_profile else "CRAMER / 3.0", "brand"))
         self.server = self.combo([])
         self.server.setAccessibleName("Сервер Discord")
         menu.addWidget(self.server)
@@ -358,19 +359,95 @@ class GarpiWindow(ServicePages, BaseWindow):
 
     def setup_finance_page(self):
         body = self.bodies["Финансы"]
-        body.addWidget(self.button("Настройки выплат Discord", lambda: self.service_settings("finance"), True))
+        controls = horizontal(body)
+        self.finance_search = QLineEdit()
+        self.finance_search.setPlaceholderText("Поиск по названию или номеру мероприятия")
+        controls.addWidget(self.finance_search, 1)
+        controls.addWidget(self.button("Настройки выплат Discord", lambda: self.service_settings("finance")))
+        self.finance_search.textChanged.connect(lambda _: self.turn_finance_page(0, reset=True))
         self.finance_list = QVBoxLayout()
         body.addLayout(self.finance_list)
+        pages = horizontal(body)
+        self.finance_page = 0
+        self.finance_previous = self.button("Назад", lambda: self.turn_finance_page(-1))
+        self.finance_next = self.button("Далее", lambda: self.turn_finance_page(1))
+        self.finance_counter = label("", "muted")
+        for widget in (self.finance_previous, self.finance_counter, self.finance_next):
+            pages.addWidget(widget)
+        pages.addStretch()
+
+    def turn_finance_page(self, step, *, reset=False):
+        self.finance_page = 0 if reset else max(0, self.finance_page + step)
+        self.draw_finance_page()
 
     def draw_finance_page(self):
         clear(self.finance_list)
-        events, _ = self.store.finance_events(self.current_guild())
+        guild = self.current_guild()
+        query = self.finance_search.text().strip()
+        events, pages = self.store.finance_events(guild, query, page=self.finance_page)
+        if self.finance_page >= pages:
+            self.finance_page = pages - 1
+            events, _ = self.store.finance_events(guild, query, page=self.finance_page)
+        self.finance_counter.setText(f"Страница {self.finance_page + 1} из {pages}")
+        self.finance_previous.setEnabled(self.finance_page > 0)
+        self.finance_next.setEnabled(self.finance_page + 1 < pages)
         for event in events:
             self.row_card(self.finance_list, event["title"],
-                          f"{self.local_date(event['completed_at'] or event['starts']):%d.%m %H:%M} · {event['players']} участников",
-                          "Выплата сохранена" if event["paid"] else "", None)
+                          f"№{event['id']} · {self.local_date(event['completed_at'] or event['starts']):%d.%m %H:%M} · {event['players']} участников",
+                          "Выплата сохранена" if event["paid"] else "", lambda event=event: self.bonus_dialog(event))
         if not events:
             self.finance_list.addWidget(label("Завершённых мероприятий пока нет.", "muted"))
+
+    def bonus_dialog(self, event):
+        from .service_discord import finance_text
+        guild, number = event["guild"], event["id"]
+        try:
+            title, roster, excluded = self.store.finance_defaults(guild, number)
+        except ValueError as error:
+            return self.warn(error)
+        dialog, form = self.form_dialog(f"Премия · {title}", size=(700, 490))
+        profit, percent = QLineEdit(), QLineEdit()
+        profit.setMaxLength(16)
+        percent.setMaxLength(10)
+        form.addRow("Прибыль", profit)
+        form.addRow("Процент участникам", percent)
+        recipients = MultiChoice({row["member"]: f"{row['nickname']} · {row['static_id'] or 'нет статика'}" for row in roster},
+                                 [row["member"] for row in roster if row["member"] not in excluded],
+                                 title="Получатели премии", noun="получателей")
+        form.addRow("Получатели", recipients)
+        result_label = label("", "muted")
+        form.addRow(result_label)
+        all_ids = {row["member"] for row in roster}
+
+        def save_file(result):
+            data, created = result
+            path, _ = QFileDialog.getSaveFileName(dialog, "Сохранить TXT", f"bonus-{number}.txt", "Текст (*.txt)")
+            if path:
+                try:
+                    with Path(path).open("x", encoding="utf-8", newline="") as stream:
+                        stream.write(data["text"])
+                except OSError:
+                    return self.warn("Не удалось записать TXT. Выберите новое имя файла.")
+            result_label.setText("Выплата сохранена." if created else "Использован ранее сохранённый расчёт.")
+            self.draw_finance_page()
+
+        def preview():
+            options = dict(profit=profit.text().strip(), percent=percent.text().strip().replace(",", "."),
+                           excluded=sorted(all_ids - set(recipients.selected)))
+            def confirm(data):
+                text = finance_text(data).replace("**", "")
+                if self.confirm_dialog("Подтверждение премии", text):
+                    self.job_continuation = lambda: self.network(
+                        lambda worker: worker.desktop_bonus(guild, number, **options, export=True),
+                        save_file, operation="Сохранение премии")
+            self.network(lambda worker: worker.desktop_bonus(guild, number, **options), confirm, operation="Расчёт премии")
+
+        form.addRow(self.button("Предпросмотр премии", preview, True))
+        if event["paid"]:
+            form.addRow(self.button("Скачать сохранённый TXT", lambda: self.network(
+                lambda worker: worker.desktop_bonus(guild, number, export=True), save_file, operation="Скачать TXT")))
+        form.addRow(self.button("Выплата за контракт", lambda: self.contract_dialog(event)))
+        dialog.exec()
 
     def setup_diagnostics(self):
         from .diagnostics import CHECKS
@@ -2332,7 +2409,7 @@ class GarpiWindow(ServicePages, BaseWindow):
             self.design_presets.addItem(name, name)
 
     def apply_style(self, data):
-        from .render import ACTION_NAMES, CONTROL_ORDER, FIELD_NAMES, PUBLIC_ACTIONS, PUBLIC_ORDER
+        from .render import ACTION_NAMES, CONTROL_ORDER, FIELD_NAMES, PUBLIC_ACTIONS, PUBLIC_LEGACY_SLOTS, PUBLIC_ORDER
         kind = self.design_kind.currentData()
         self.style_assets = dict(data.get("assets", {}))
         self.style_images = dict(data.get("local_images", {}))
@@ -2382,11 +2459,15 @@ class GarpiWindow(ServicePages, BaseWindow):
         if titles:
             self.style_buttons_box.addWidget(label("Названия кнопок", "title"))
         for i,title in enumerate(titles):
-            option = data["buttons"][i] if i < len(data["buttons"]) else {}
+            slot = PUBLIC_LEGACY_SLOTS[i] if kind in ("public", "closed") and len(data["buttons"]) == 5 else i
+            option = data["buttons"][slot] if slot < len(data["buttons"]) else {}
             row = horizontal(self.style_buttons_box)
             name = QLineEdit(option.get("label") or "")
             name.setPlaceholderText(title)
             name.setMaxLength(80)
+            if title == "Я готов":
+                name.setText(title)
+                name.setReadOnly(True)
             shade = self.combo([("Цвет по умолчанию",None),("Синий",1),("Серый",2),("Зелёный",3),("Красный",4)])
             shade.setCurrentIndex(max(0,shade.findData(option.get("style"))))
             emoji = QLineEdit(option.get("emoji") or "")
@@ -2648,8 +2729,8 @@ class GarpiWindow(ServicePages, BaseWindow):
         auto = QCheckBox("Запускать бота при открытии приложения")
         auto.setChecked(self.preferences.value("autostart_bot", False, type=bool))
         windows = QCheckBox("Запускать приложение при входе в Windows")
-        windows.setEnabled(sys.platform == "win32")
-        windows.setChecked(sys.platform == "win32" and self.run_registry().contains("MajesticFamilyControl"))
+        windows.setEnabled(sys.platform == "win32" and not self.test_profile)
+        windows.setChecked(sys.platform == "win32" and not self.test_profile and self.run_registry().contains("MajesticFamilyControl"))
         reconnect = QCheckBox("Автоматически переподключать Discord")
         reconnect.setChecked(self.preferences.value("reconnect", True, type=bool))
         for widget in (tray, auto, windows, reconnect):
@@ -2658,7 +2739,7 @@ class GarpiWindow(ServicePages, BaseWindow):
             self.in_tray.setChecked(tray.isChecked())
             for key, enabled in (("tray", tray), ("autostart_bot", auto), ("reconnect", reconnect)):
                 self.preferences.setValue(key, enabled.isChecked())
-            if sys.platform == "win32":
+            if sys.platform == "win32" and not self.test_profile:
                 self.toggle_autostart(windows.isChecked())
             self.settings_status.setText("Настройки запуска сохранены.")
 
@@ -2696,7 +2777,13 @@ class GarpiWindow(ServicePages, BaseWindow):
                 if self.worker:
                     QTimer.singleShot(250, self, restore_stopped)
                 elif not self.exit_requested:
-                    self.submit(lambda: self.store.restore(path), lambda _: self.settings_status.setText("База восстановлена."))
+                    def restore_copy():
+                        if self.test_profile:
+                            if not Path(path).resolve().is_relative_to(self.directory.resolve()):
+                                raise ValueError("Выберите копию из каталога профиля TEST.")
+                            self.test_profile.check_database(path)
+                        self.store.restore(path)
+                    self.submit(restore_copy, lambda _: self.settings_status.setText("База восстановлена."))
             if self.worker:
                 self.stop_bot()
             restore_stopped()

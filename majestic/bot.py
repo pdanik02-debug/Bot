@@ -1,5 +1,6 @@
 import asyncio
 import io
+import sqlite3
 import logging
 import time
 from weakref import WeakValueDictionary
@@ -19,12 +20,14 @@ QUIET = discord.AllowedMentions.none()
 
 
 class EventView(discord.ui.View):
-    def __init__(self, bot, event, kind="public", style=None, *, check_available=True):
+    def __init__(self, bot, event, kind="public", style=None, *, check_available=True, legacy=False):
         super().__init__(timeout=None)
         from .render import button_specs, defaults
         self.bot = bot
         self.event = event
         buttons = list(button_specs(kind, style or defaults(kind)))
+        if legacy:
+            buttons.append(("check", "Отметиться", 3, None))
         for action, label, color, emoji in buttons:
             button = discord.ui.Button(label=label, style=discord.ButtonStyle(color), emoji=emoji,
                                        custom_id=f"garpi:{event}:{action}", disabled=(action == "check" and not check_available) or (action == "join" and kind == "closed"))
@@ -58,10 +61,11 @@ async def feedback(interaction, message):
 
 
 class FamilyBot(commands.Bot):
-    def __init__(self, store, state=lambda _: None):
+    def __init__(self, store, state=lambda _: None, *, test_guild=None):
         intents = discord.Intents(guilds=True, members=True, voice_states=True)
         super().__init__(command_prefix=commands.when_mentioned, intents=intents, allowed_mentions=QUIET)
         self.store = store
+        self.test_guild = test_guild
         self.set_state = state
         self.locks = WeakValueDictionary()
         self.dirty = set()
@@ -87,13 +91,15 @@ class FamilyBot(commands.Bot):
         return self.locks.setdefault(event, asyncio.Lock())
 
     async def call(self, method, *args, **kwargs):
+        if method == "guild_enabled" and self.test_guild is not None and args[0] != self.test_guild:
+            return False
         return await asyncio.to_thread(getattr(self.store, method), *args, **kwargs)
 
     async def setup_hook(self):
         for event in await self.call("events"):
             if event["message"]:
                 if event["state"] == "active":
-                    self.add_view(EventView(self, event["id"]), message_id=event["message"])
+                    self.add_view(EventView(self, event["id"], legacy=True), message_id=event["message"])
                 self.dirty.add(event["id"])
         from .service_discord import ServicePanel, ReviewPanel
         for kind in ("finance","recruitment"):
@@ -102,6 +108,10 @@ class FamilyBot(commands.Bot):
         self.reminders.start()
 
     async def on_guild_join(self, guild):
+        if self.test_guild is not None and guild.id != self.test_guild:
+            await self.close()
+            self.set_state("Посторонний сервер в TEST. Подключение остановлено.")
+            return
         await self.call("remember_guild", guild.id, guild.name)
         self.set_state("Подключён")
 
@@ -159,11 +169,17 @@ class FamilyBot(commands.Bot):
         self.set_state("Подключён")
 
     async def sync_rank_members(self, guild, members=None, *, excluded=None):
+        if not await self.call("guild_enabled", guild.id):
+            return
         players = {member.id: [role.id for role in member.roles if role.id != excluded]
                    for member in (guild.members if members is None else members)}
         self.dirty.update(await self.call("sync_signup_roles", guild.id, players, excluded))
 
     async def on_ready(self):
+        if self.test_guild is not None and {guild.id for guild in self.guilds} != {self.test_guild}:
+            await self.close()
+            self.set_state("Список серверов TEST изменился. Подключение остановлено.")
+            return
         self.set_state("Подключён")
         for guild in self.guilds:
             await self.call("remember_guild", guild.id, guild.name)
@@ -173,13 +189,23 @@ class FamilyBot(commands.Bot):
                 await self.sync_rank_members(guild)
             await self.update_member_profiles(guild)
         try:
-            await self.tree.sync()
+            if self.test_guild is None:
+                await self.tree.sync()
+            else:
+                target = discord.Object(id=self.test_guild)
+                self.tree.copy_global_to(guild=target)
+                await self.tree.sync(guild=target)
             LOG.info("Команды Discord синхронизированы")
         except discord.HTTPException:
             LOG.warning("Не удалось синхронизировать команды Discord")
 
     async def on_resumed(self):
         self.set_state("Подключён")
+        try:
+            events = await self.call("events", self.test_guild, True)
+            self.dirty.update(event["id"] for event in events if event["message"])
+        except sqlite3.OperationalError:
+            LOG.warning("Не удалось восстановить очередь обновления карточек после подключения")
 
     async def on_disconnect(self):
         self.set_state("Переподключение")
@@ -258,8 +284,11 @@ class FamilyBot(commands.Bot):
                     await self.call("accept_replacement", number, member.id)
                     message = "Предложенное место занято. Теперь можно отметиться."
                 else:
-                    ready = await self.call("ready", number, member.id)
-                    message = "Готовность подтверждена." if ready else "Вы уже подтвердили готовность."
+                    method, saved = await self.call("mark_player", number, member.id)
+                    if method == "ready":
+                        message = "Готовность подтверждена." if saved else "Вы уже подтвердили готовность."
+                    else:
+                        message = "Фактическая отметка сохранена." if saved else "Вы уже отметились."
             elif action == "offer":
                 await self.call("accept_replacement", number, member.id)
                 message = "Предложенное место занято. Теперь можно отметиться."
@@ -402,8 +431,16 @@ class FamilyBot(commands.Bot):
 
     @tasks.loop(seconds=15, reconnect=True)
     async def reminders(self):
+        try:
+            await self.reminder_tick()
+        except sqlite3.OperationalError:
+            LOG.warning("SQLite временно недоступна. Очередь будет проверена в следующем цикле.")
+
+    async def reminder_tick(self):
         now = int(time.time())
         self.dirty.update(await self.call("auto_close", now))
+        changes, _ = await self.call("process_replacements", now)
+        self.dirty.update(changes)
         from .service_discord import publish_review
         for guild_id, number in await self.call("recruitment_pending_messages"):
             guild = self.get_guild(guild_id)
@@ -415,8 +452,6 @@ class FamilyBot(commands.Bot):
                     LOG.warning("Заявка %s ожидает отправки рекрутерам",number)
         from .control import maintenance
         await maintenance(self, now)
-        changes, _ = await self.call("process_replacements", now)
-        self.dirty.update(changes)
         for event, slot in await asyncio.to_thread(lambda: list(self.store.pending(now, private=True))):
             async with self.event_lock(event["id"]):
                 if await self.call("claim", event["id"], event["revision"], f"private:{slot}", now):
@@ -577,19 +612,29 @@ def register(bot):
                          дней: app_commands.Range[int, 1, 365] | None = None):
         if await bot.tier(interaction) == 0:
             участник = interaction.user
-        from .workspace import attendance_rate, percentage
-        card = discord.Embed(title="Статистика завершённых сборов", color=THEMES["Красный"])
+        from .workspace import attendance_rate, month_window, percentage
+        user_settings = await bot.call("settings", interaction.guild_id)
+        if дней is None:
+            start, end = month_window(user_settings["zone"])
+            end -= 1
+            title = "Статистика за текущий месяц"
+        else:
+            end = int(time.time())
+            start = end - дней*86400
+            title = f"Статистика за {дней} дн."
+        card = discord.Embed(title=title, color=THEMES["Красный"])
         if участник:
-            report = await bot.call("report", interaction.guild_id, дней, участник.id)
+            report = await bot.call("report", interaction.guild_id, member=участник.id, since=start, until=end)
             rows = [row for row in report if row["state"] == "completed" and row["eligible"]]
             count = sum(row["present"] for row in rows)
             rate = count / len(rows) if rows else None
+            card.description = "Посещаемость участника по доступным ему завершённым сборам."
         else:
-            report = await bot.call("analytics", interaction.guild_id,
-                                    int(time.time())-дней*86400 if дней else None, int(time.time()))
+            report = await bot.call("analytics", interaction.guild_id, start, end)
             rows = [row for row in report if row["state"] == "completed"]
             count = sum(row["present"] for row in rows)
             rate = attendance_rate(rows)
+            card.description = "Посещаемость по итоговым основным составам и настроенным ролям."
         for label, value in (("Завершено", len(rows)), ("Посещений", count), ("Посещаемость", percentage(rate))):
             card.add_field(name=label, value=str(value))
         await interaction.response.send_message(embed=card, ephemeral=True)
@@ -649,10 +694,8 @@ def register(bot):
     @tree.command(name="помощь", description="Справка по командам Cramer Helper")
     @app_commands.guild_only()
     async def help_command(interaction: discord.Interaction):
-        settings = await bot.call("settings", interaction.guild_id)
-        card = discord.Embed(title="Cramer Helper", color=THEMES[settings["theme"]])
-        card.description = "\n".join(f"**/{command.name}** · {command.description}" for command in tree.get_commands())
-        await interaction.response.send_message(embed=card, ephemeral=True)
+        from .help_discord import show_help
+        await show_help(bot, interaction)
 
     @tree.command(name="код_привязки", description="Создать одноразовый код привязки аккаунта")
     @app_commands.guild_only()
@@ -701,7 +744,7 @@ async def publish(bot, number, channel, role, settings, quiet=False):
         files = await bot.roster_files(event)
         if files:
             payload["files"] = files
-        message = await channel.send(content or None, **payload,
+        message = await channel.send(content or None, nonce=f"cramer-event-{number}", **payload,
                                      allowed_mentions=discord.AllowedMentions(roles=[item for item, value in mentions if value] if mention else False,
                                                                                users=False, everyone=False, replied_user=False))
         await bot.call("message", number, message.id)

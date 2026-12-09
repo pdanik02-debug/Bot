@@ -101,13 +101,11 @@ async def finance_events_menu(bot, interaction, action, *, kind=None, query="", 
         async def selected(choose):
             await check(choose)
             event = int(picker.values[0])
-            _, roster = await bot.call("finance_lineup", guild, event)
             if action == "contract":
                 data, _ = await bot.call("contract_payout", guild, event, owner)
                 return await send_private_file(choose, data, f"contract-{event}.txt")
-            config = (await bot.call("settings",guild)).get("finance",{})
-            state = {"excluded":[p["member"] for p in roster if p["member"] in config.get("exclude_users",[])
-                                 or set(json.loads(p["roles"])).intersection(config.get("exclude_roles",[]))]}
+            _, _, excluded = await bot.call("finance_defaults", guild, event)
+            state = {"excluded": excluded}
             if action == "correct":
                 state["revision"] = await bot.call("bonus_revision", guild, event)
             await finance_menu(bot, choose, guild, event, owner, action, state)
@@ -148,16 +146,21 @@ async def finance_menu(bot,interaction,guild,event,owner,action,state):
             text=str(error)
         else:
             text=finance_text(result)
+            # The confirmation belongs to the displayed calculation even if an older selector is still open.
+            preview = {key: result[key] for key in ("profit", "percent", "excluded")}
+            revision = state.get("revision")
             async def export(confirmed):
                 await permission(bot,confirmed,"finance")
+                if (confirmed.guild_id, confirmed.user.id) != (guild, owner):
+                    raise ValueError("Это меню принадлежит другому пользователю или серверу.")
                 if action=="correct":
                     await bot.require_owner(confirmed.user.id)
-                data,_=await bot.call("bonus_export",guild,event,owner,state["profit"],state["percent"],
-                                     state["excluded"],correct=action=="correct",expected=state.get("revision"))
+                data,_=await bot.call("bonus_export",guild,event,owner,preview["profit"],preview["percent"],
+                                     preview["excluded"],correct=action=="correct",expected=revision)
                 await send_private_file(confirmed,data["text"],f"bonus-{event}.txt")
             async def confirm(choose):
                 await permission(bot,choose,"finance")
-                if choose.user.id!=owner:
+                if (choose.guild_id, choose.user.id) != (guild, owner):
                     raise ValueError("Это меню принадлежит другому пользователю.")
                 await reply(choose,"Подтвердить формирование файла премии?",ConfirmView(owner,export))
             add_button(view,"Подтвердить и сформировать TXT",confirm,discord.ButtonStyle.success)
@@ -165,16 +168,18 @@ async def finance_menu(bot,interaction,guild,event,owner,action,state):
         text=f"**{title}** · итоговый состав: {len(players)}\nВведите прибыль и процент."
     async def parameters(choose):
         await permission(bot,choose,"finance")
-        if choose.user.id!=owner:
+        if (choose.guild_id, choose.user.id) != (guild, owner):
             raise ValueError("Это меню принадлежит другому пользователю.")
         await choose.response.send_modal(BonusParameters(bot,guild,event,owner,action,state))
     async def exclusions(choose):
         await permission(bot,choose,"finance")
-        if choose.user.id!=owner:
+        if (choose.guild_id, choose.user.id) != (guild, owner):
             raise ValueError("Это меню принадлежит другому пользователю.")
         await recipients_page(bot,choose,guild,event,owner,action,state,players)
     async def download(choose):
         await permission(bot,choose,"finance")
+        if (choose.guild_id, choose.user.id) != (guild, owner):
+            raise ValueError("Откройте собственное меню расчёта.")
         data,_=await bot.call("bonus_export",guild,event,choose.user.id)
         await send_private_file(choose,data["text"],f"bonus-{event}.txt")
     add_button(view,"Изменить параметры",parameters)
@@ -282,10 +287,10 @@ class ServicePanel(SafeView):
                 await validate_panel(bot,interaction,"recruitment")
                 settings=await bot.call("settings",interaction.guild_id)
                 draft=await bot.call("recruitment_draft",interaction.guild_id,interaction.user.id,
-                                     settings.get("recruitment",{}).get("questions",QUESTIONS))
-                questions, answers = draft
+                                     settings.get("recruitment",{}).get("questions",QUESTIONS), versioned=True)
+                questions, answers, version = draft
                 if all(q["id"] in answers for q in questions):
-                    return await interaction.response.send_modal(ApplicationPhoto(bot, interaction.guild_id, interaction.user.id))
+                    return await interaction.response.send_modal(ApplicationPhoto(bot, interaction.guild_id, interaction.user.id, version))
                 await interaction.response.send_modal(ApplicationStep(bot,*draft))
             add_button(self,"Подать заявку",apply,discord.ButtonStyle.success,custom_id="cramer:recruitment:apply")
 
@@ -305,9 +310,9 @@ def service_embed(kind, config):
     return discord.Embed(title=title, description=description, colour=int(config.get("color", "#ff5365")[1:], 16))
 
 
-async def install_panel(bot,guild,kind):
+async def install_panel(bot,guild,kind,*,options=None):
     await bot.require_guild(guild.id)
-    config=(await bot.call("settings",guild.id)).get(kind,{})
+    config = options if options is not None else (await bot.call("settings",guild.id)).get(kind,{})
     identifier=config.get("channel" if kind=="finance" else "public")
     channel=await configured_text_channel(bot,guild,identifier,kind)
     if kind=="finance":
@@ -365,9 +370,10 @@ class ApplicationPhoto(SafeModal, title="Фотография игрового �
         component=discord.ui.FileUpload(required=True, min_values=1, max_values=1),
     )
 
-    def __init__(self, bot, guild, owner):
+    def __init__(self, bot, guild, owner, version):
         super().__init__()
         self.bot, self.guild, self.owner = bot, guild, owner
+        self.version = version
 
     async def on_submit(self, interaction):
         if (interaction.guild_id, interaction.user.id) != (self.guild, self.owner):
@@ -375,10 +381,10 @@ class ApplicationPhoto(SafeModal, title="Фотография игрового �
         files = self.image.component.values
         if len(files) != 1:
             raise ValueError("Прикрепите одно изображение персонажа.")
-        await submit_application_photo(self.bot, interaction, files[0])
+        await submit_application_photo(self.bot, interaction, files[0], expected=self.version)
 
 
-async def submit_application_photo(bot, interaction, photo):
+async def submit_application_photo(bot, interaction, photo, *, expected=None):
     await interaction.response.defer(ephemeral=True,thinking=True)
     guild=interaction.guild
     await bot.require_guild(guild.id)
@@ -386,9 +392,14 @@ async def submit_application_photo(bot, interaction, photo):
     await review_channel(bot,guild,config)
     if photo.size>min(LIMIT,guild.filesize_limit):
         raise ValueError("Фотография слишком велика.")
+    if expected is None:
+        draft = await bot.call("recruitment_draft", guild.id, interaction.user.id, versioned=True)
+        if not draft:
+            raise ValueError("Сначала заполните анкету.")
+        expected = draft[2]
     data=await photo.read()
     filename=await asyncio.to_thread(photo_format,data,photo.filename)
-    number=await bot.call("recruitment_submit",guild.id,interaction.user.id,data,filename)
+    number=await bot.call("recruitment_submit",guild.id,interaction.user.id,data,filename,expected=expected)
     try:
         async with bot.event_lock(("application",guild.id,number)):
             await publish_review(bot,guild,number)
@@ -399,9 +410,10 @@ async def submit_application_photo(bot, interaction, photo):
 
 
 class ApplicationStep(SafeModal,title="Анкета кандидата"):
-    def __init__(self,bot,questions,answers):
+    def __init__(self,bot,questions,answers,version):
         super().__init__()
         self.bot,self.questions,self.answers=bot,questions,answers
+        self.version = version
         missing=[i for i,q in enumerate(questions) if q["id"] not in answers]
         self.step=(missing or list(range(len(questions))))[:QUESTIONS_PER_STEP]
         for i in self.step:
@@ -413,7 +425,7 @@ class ApplicationStep(SafeModal,title="Анкета кандидата"):
 
     async def on_submit(self,interaction):
         await self.bot.require_guild(interaction.guild_id)
-        data=dict(self.answers)
+        data = {}
         for index,item in zip(self.step,self.children):
             q=self.questions[index]
             value=item.value.strip()
@@ -424,15 +436,16 @@ class ApplicationStep(SafeModal,title="Анкета кандидата"):
             if q["id"]=="nick" and ("|" in value or len(value)>28):
                 raise ValueError("Ник должен быть без разделителя | и не длиннее 28 символов.")
             data[q["id"]]=value
-        await self.bot.call("recruitment_draft",interaction.guild_id,interaction.user.id,answers=data)
-        if all(q["id"] in data for q in self.questions):
+        _, saved, version = await self.bot.call("recruitment_draft", interaction.guild_id, interaction.user.id,
+                                               answers=data, expected=self.version, versioned=True)
+        if all(q["id"] in saved for q in self.questions):
             guild, owner = interaction.guild_id, interaction.user.id
             upload = SafeView(timeout=300)
 
             async def choose_photo(choose):
                 if (choose.guild_id, choose.user.id) != (guild, owner):
                     raise ValueError("Откройте собственную анкету.")
-                await choose.response.send_modal(ApplicationPhoto(self.bot, guild, owner))
+                await choose.response.send_modal(ApplicationPhoto(self.bot, guild, owner, version))
 
             add_button(upload, "Прикрепить фотографию", choose_photo, discord.ButtonStyle.primary)
             return await reply(interaction, f"**{PHOTO_QUESTION['label']}** · обязательный последний шаг. "
@@ -442,7 +455,7 @@ class ApplicationStep(SafeModal,title="Анкета кандидата"):
         async def next_step(choose):
             if choose.user.id!=owner or choose.guild_id!=interaction.guild_id:
                 raise ValueError("Откройте собственную анкету.")
-            draft=await self.bot.call("recruitment_draft",choose.guild_id,owner)
+            draft=await self.bot.call("recruitment_draft",choose.guild_id,owner,versioned=True)
             if not draft:
                 raise ValueError("Черновик уже отправлен.")
             await choose.response.send_modal(ApplicationStep(self.bot,*draft))
@@ -513,7 +526,7 @@ async def publish_review(bot,guild,number):
 
 
 async def locate_application(bot,interaction):
-    config=await permission(bot,interaction,"recruitment")
+    config=await permission(bot,interaction,"recruitment",reconcile=True)
     message=interaction.message
     if not message:
         raise ValueError("Откройте карточку заявки.")
@@ -543,39 +556,46 @@ async def decide(bot,interaction,action,reason=""):
             nickname=f"{row['nick']} | {json.loads(row['answers'])['static']}"
             if len(nickname)>32:
                 raise ValueError("Итоговый ник Discord длиннее 32 символов.")
-            await bot.call("recruitment_action",guild.id,number,actor,"claim")
+            recovering = row["status"] == "processing" and row["actor"] != actor
+            if recovering:
+                await bot.require_owner(actor)
+            await bot.call("recruitment_action",guild.id,number,actor,"claim",recover=recovering)
             try:
-                member=await member.edit(nick=nickname,roles=list({r.id:r for r in [*member.roles,*roles] if not r.is_default()}.values()),
-                                         reason=f"Cramer: заявка {number}")
+                existing = {role.id for role in member.roles}
+                if getattr(member, "nick", None) != nickname or not set(wanted).issubset(existing):
+                    member=await member.edit(nick=nickname,roles=list({r.id:r for r in [*member.roles,*roles] if not r.is_default()}.values()),
+                                             reason=f"Cramer: заявка {number}")
             except discord.HTTPException as error:
                 raise ValueError(f"Discord отказал в обновлении участника (HTTP {error.status}). Повторите принятие после исправления прав.") from error
             await bot.call("recruitment_action",guild.id,number,actor,"accepted")
             if member:
                 await bot.update_member_profiles(guild,members=[member])
         else:
-            if action == "interview":
-                voice = guild.get_channel(config.get("voice", 0))
-                if not isinstance(voice, (discord.VoiceChannel, discord.StageChannel)):
-                    raise ValueError("Настройте голосовой канал собеседований.")
-                candidate = guild.get_member(row["member"]) or await guild.fetch_member(row["member"])
-                permissions = voice.permissions_for(candidate)
-                if not permissions.view_channel or not permissions.connect:
-                    raise ValueError("Предоставьте кандидату доступ к голосовому каналу собеседований.")
-            await bot.call("recruitment_action",guild.id,number,actor,action,reason)
-        try:
-            target=guild.get_member(row["member"]) or await bot.fetch_user(row["member"])
-            voice=config.get("voice")
-            text={"accepted":"Ваша заявка принята.","rejected":f"Заявка отклонена. Причина: {reason}",
-                  "interview":f"Вы приглашены на собеседование. {f'Канал: <#{voice}>' if voice else 'Свяжитесь с рекрутером.'}"}[action]
-            await target.send(text,allowed_mentions=QUIET)
-        except (discord.HTTPException,OSError):
-            await bot.call("audit",guild.id,None,actor,f"Рекрутинг · заявка №{number} · личное сообщение недоступно")
+            if action == "interview" and row["status"] not in ("pending", "interview"):
+                raise ValueError("Приглашение недоступно для текущего состояния заявки.")
+        text = {"accepted": "Ваша заявка принята.", "rejected": f"Заявка отклонена. Причина: {reason}"}.get(action)
+        status = "Статус заявки сохранён."
+        if action == "interview":
+            from .interviews import invitation
+            candidate = guild.get_member(row["member"]) or await guild.fetch_member(row["member"])
+            text, status = await invitation(bot, guild, candidate, config)
+            if row["status"] == "pending":
+                await bot.call("recruitment_action", guild.id, number, actor, action, reason)
+        elif action == "rejected":
+            await bot.call("recruitment_action", guild.id, number, actor, action, reason)
+        if text:
+            try:
+                target = guild.get_member(row["member"]) or await bot.fetch_user(row["member"])
+                await target.send(text, allowed_mentions=QUIET)
+            except (discord.HTTPException, OSError):
+                await bot.call("audit", guild.id, None, actor, f"Рекрутинг · заявка №{number} · личное сообщение недоступно")
+                status += " Личное сообщение недоступно."
         try:
             await publish_review(bot,guild,number)
         except (discord.HTTPException, OSError, ValueError):
             LOG.warning("Статус заявки %s сохранён, обновление карточки ожидает повтора", number)
             return await reply(interaction,"Статус сохранён. Карточка обновится после восстановления доступа.")
-    await reply(interaction,"Статус заявки сохранён.")
+    await reply(interaction, status)
 
 
 class RejectApplication(SafeModal,title="Отклонение заявки"):

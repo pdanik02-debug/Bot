@@ -54,7 +54,7 @@ class DesktopUpdateTests(unittest.TestCase):
             payload = edited.call_args.kwargs
             self.assertIsNone(payload["view"])
             self.assertEqual(payload["content"], "🛑 ЗАВЕРШЁН 🛑")
-            for line in ("<@3> 👑 ✅", "<@4>", "<@5>"):
+            for line in ("<@3> 👑 ✓", "<@4>", "<@5>"):
                 self.assertIn(line, payload["embed"].description)
             self.assertNotIn("❌", payload["embed"].description)
             await bot.close()
@@ -67,7 +67,7 @@ class DesktopUpdateTests(unittest.TestCase):
             self.assertEqual(view.children[0].label, "Записаться")
             self.assertEqual(view.children[0].custom_id, "garpi:10:join")
             closed = EventView(None, 10, "closed", defaults("closed"))
-            self.assertEqual([button.custom_id for button in closed.children], ["garpi:10:join", "garpi:10:leave", "garpi:10:check", "garpi:10:ready", "garpi:10:manage"])
+            self.assertEqual([button.custom_id for button in closed.children], ["garpi:10:join", "garpi:10:leave", "garpi:10:ready", "garpi:10:manage"])
         asyncio.run(run())
 
     def test_editor_draft_and_saved_variant(self):

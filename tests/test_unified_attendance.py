@@ -61,7 +61,7 @@ class UnifiedAttendanceTests(unittest.TestCase):
         self.assertFalse(self.store.checkin(event, 12, now=self.start+181))
         row = self.store.event(event)
         text = event_embed(row, self.store.registration(event), list(map(dict,self.store.lineup(event)))).description
-        for expected in ("<@12> 👑 ✅", "<@13> ⚪", "<@14> 🟢", "Штаб"):
+        for expected in ("<@12> 👑 ✓", "<@13> ○", "<@14> ✓", "Штаб"):
             self.assertIn(expected, text)
         self.assertEqual(row["state"], "active")
 
@@ -78,7 +78,7 @@ class UnifiedAttendanceTests(unittest.TestCase):
         def inspect(dialog):
             self.assertIn("Капт", {label.text() for label in dialog.findChildren(QLabel)})
             self.assertIn("@Оповещения", {label.text() for label in dialog.findChildren(QLabel)})
-            self.assertTrue({"Назад", "Сохранить", "Отметиться"}.issubset(
+            self.assertTrue({"Назад", "Сохранить", "Я готов"}.issubset(
                 {button.text() for button in dialog.findChildren(QPushButton)}))
             return 0
         with patch.object(QDialog, "exec", new=inspect):

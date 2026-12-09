@@ -146,6 +146,12 @@ class MultiChoice(QWidget):
         layout.addWidget(button)
         self.update_chips()
 
+    def replace_options(self, names, colors):
+        self.names = dict(names)
+        self.names.update({key: f"Недоступно · ID {key}" for key in self.selected if key not in self.names})
+        self.colors = dict(colors)
+        self.update_chips()
+
     def add_selection(self, key):
         self.names.setdefault(key, f"Discord ID {key}")
         if key not in self.selected:
