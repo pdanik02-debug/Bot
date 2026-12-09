@@ -289,30 +289,45 @@ class FamilyFeatures:
             elif action=="rejected" and row["status"]!="processing" and reason.strip():
                 db.execute("UPDATE recruitment SET status='rejected',actor=?,decided=?,reason=?,needs_sync=1 WHERE id=?",(actor,now,reason[:1000],number))
             elif action=="interview" and row["status"]=="pending":
-                db.execute("UPDATE recruitment SET status='interview',interviewer=?,interview_at=?,needs_sync=1 WHERE id=?",(actor,now,number))
+                db.execute("UPDATE recruitment SET status='interview',interviewer=COALESCE(interviewer,?),interview_at=COALESCE(interview_at,?),needs_sync=1 WHERE id=?",(actor,now,number))
+            elif action == "pending" and row["status"] == "interview":
+                db.execute("UPDATE recruitment SET status='pending',needs_sync=1 WHERE id=?", (number,))
             else:
                 raise ValueError("Действие недоступно для текущего состояния заявки.")
-            self._log(db,guild,None,actor,f"Рекрутинг · заявка №{number} · { {'claim':'начато принятие','accepted':'принята','rejected':'отклонена','interview':'собеседование'}[action]}")
+            self._log(db,guild,None,actor,f"Рекрутинг · заявка №{number} · { {'claim':'начато принятие','accepted':'принята','rejected':'отклонена','interview':'собеседование','pending':'возвращена на рассмотрение'}[action]}")
 
-    def recruiter_stats(self,guild,start,end):
+    def recruitment_report(self, guild, start, end, *, monthly=False):
+        from .recruitment_stats import summarize
+
+        settings = self.settings(guild)
         with self.db() as db:
-            active={row[0]:row[1] for row in db.execute("""SELECT p.member,p.nickname FROM discord_profiles p
-                 JOIN settings s ON s.guild=p.guild JOIN json_each(p.roles) actual
-                 JOIN json_each(s.data,'$.recruitment.recruiter_roles') wanted
-                 LEFT JOIN recruitment_departed x ON x.guild=p.guild AND x.member=p.member
-                 WHERE p.guild=? AND x.member IS NULL AND CAST(actual.key AS INTEGER)=wanted.value""",(guild,))}
+            db.execute("BEGIN")
+            rows = db.execute("""SELECT id,member,nick,static,status,actor,created,decided,reason,interviewer,
+                                 interview_at FROM recruitment WHERE guild=? ORDER BY id DESC""", (guild,)).fetchall()
+            profiles = {row["member"]: dict(name=row["nickname"], static=row["static_id"],
+                                           avatar=row["avatar"], rank=row["rank"] or next((role[0] for role in json.loads(row["roles"]).values()), None))
+                        for row in db.execute("""SELECT p.member,
+                         COALESCE(o.nickname, NULLIF(p.nickname,''),d.name) nickname,
+                         COALESCE(o.static_id,p.static_id) static_id,p.avatar,d.rank,p.roles
+                         FROM discord_profiles p LEFT JOIN directory_members d USING(guild,member)
+                         LEFT JOIN profile_overrides o USING(guild,member) WHERE p.guild=?""", (guild,))}
+            active = {row[0] for row in db.execute("""SELECT DISTINCT p.member FROM discord_profiles p
+                JOIN settings s ON s.guild=p.guild JOIN json_each(p.roles) actual
+                JOIN json_each(s.data,'$.recruitment.recruiter_roles') wanted
+                LEFT JOIN recruitment_departed x ON x.guild=p.guild AND x.member=p.member
+                WHERE p.guild=? AND x.member IS NULL AND CAST(actual.key AS INTEGER)=wanted.value""", (guild,))}
             reset = db.execute("SELECT MAX(stamp) FROM action_log WHERE guild=? AND action=?",
                                (guild, f"Рекрутинг · сброс статистики · {start}")).fetchone()[0]
-            if reset is not None:
-                start = reset + 1
-            residents={r[0] for r in db.execute("SELECT member FROM directory_members WHERE guild=? AND family=1",(guild,))}
-            totals={member:dict(member=member,name=name,accepted=0,rejected=0,interviews=0,retained=0) for member,name in active.items()}
-            for row in self.recruitment_rows(guild):
-                for key, stamp, member in ((row["status"],row["decided"],row["actor"]),("interviews",row["interview_at"],row["interviewer"])):
-                    if key not in ("accepted","rejected","interviews") or stamp is None or not start<=stamp<end:
-                        continue
-                    item=totals.setdefault(member,dict(member=member,name=str(member),accepted=0,rejected=0,interviews=0,retained=0))
-                    item[key]+=1
-                    if key=="accepted" and row["member"] in residents:
-                        item["retained"]+=1
-            return list(totals.values())
+            membership = {}
+            if set(settings.get("family_roles", ())) - {guild}:
+                membership = dict.fromkeys(profiles, "left")
+                membership.update((row[0], "left") for row in db.execute(
+                    "SELECT member FROM recruitment_departed WHERE guild=?", (guild,)))
+                membership.update((row[0], "retained") for row in db.execute(
+                    "SELECT member FROM directory_members WHERE guild=? AND family=1", (guild,)))
+        return summarize(rows, profiles, active, membership, start, end, settings["zone"],
+                         decision_start=max(start, reset + 1) if reset is not None else start, monthly=monthly)
+
+    def recruiter_stats(self, guild, start, end):
+        return [{key: row[key] for key in ("member", "name", "accepted", "rejected", "interviews", "retained")}
+                for row in self.recruitment_report(guild, start, end)["people"]]

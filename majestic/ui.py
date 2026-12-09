@@ -1477,11 +1477,22 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             return
         dialog, form = self.form_dialog("Детализация")
         for row in rows:
-            form.addRow(self.button(f"{row['title']} · {row['present']}/{row['eligible']}",
-                                    lambda event=row["id"]: self.event_dialog(event)))
+            form.addRow(self.statistics_event_card(row))
         if not rows:
             form.addRow(label("За этот период завершённых сборов нет.", "muted"))
         dialog.exec()
+
+    def statistics_event_card(self, row):
+        card, layout = frame()
+        layout.addWidget(label(row["title"], "title"))
+        kind = "Капт" if row["event_type"] == "capt" else "Обычный сбор"
+        layout.addWidget(label(f"{kind} · {self.event_subtitle(row)}", "muted"))
+        count = row["eligible"] if row["state"] == "completed" else row["registered"]
+        capacity = row["capacity"] or "без лимита"
+        layout.addWidget(label(f"Участников: {count} · Вместимость: {capacity} · "
+                               f"Участие: {percentage(attendance_rate([row]))}"))
+        layout.addWidget(self.button("Открыть мероприятие", lambda: self.event_dialog(row["id"])))
+        return card
 
     def contract_dialog(self, event):
         guild, number = event["guild"], event["id"]

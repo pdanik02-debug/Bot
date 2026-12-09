@@ -540,8 +540,24 @@ async def decide(bot,interaction,action,reason=""):
     await interaction.response.defer(ephemeral=True,thinking=True)
     _,row=await locate_application(bot,interaction)
     guild,number,actor=interaction.guild,row["id"],interaction.user.id
-    async with bot.event_lock(("application",guild.id,number)):
-        config,row=await locate_application(bot,interaction)
+    async def authorize():
+        config, current = await locate_application(bot, interaction)
+        if current["id"] != number:
+            raise ValueError("Карточка заявки устарела.")
+        return config
+
+    status = await process_application(bot, guild, number, actor, action, reason, authorize=authorize)
+    await reply(interaction, status)
+
+
+async def process_application(bot, guild, number, actor, action, reason="", *, authorize):
+    async with bot.event_lock(("application", guild.id, number)):
+        config = await authorize()
+        row = await bot.call("recruitment_row", guild.id, number)
+        if not row or action not in ("accepted", "rejected", "interview", "pending"):
+            raise ValueError("Заявка или действие недоступны.")
+        if action == "pending":
+            await bot.call("recruitment_action", guild.id, number, actor, action)
         if action=="accepted":
             if row["status"] not in ("pending","interview","processing"):
                 raise ValueError("Заявка уже рассмотрена.")
@@ -594,8 +610,8 @@ async def decide(bot,interaction,action,reason=""):
             await publish_review(bot,guild,number)
         except (discord.HTTPException, OSError, ValueError):
             LOG.warning("Статус заявки %s сохранён, обновление карточки ожидает повтора", number)
-            return await reply(interaction,"Статус сохранён. Карточка обновится после восстановления доступа.")
-    await reply(interaction, status)
+            return "Статус сохранён. Карточка обновится после восстановления доступа."
+    return status
 
 
 class RejectApplication(SafeModal,title="Отклонение заявки"):

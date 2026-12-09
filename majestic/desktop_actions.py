@@ -108,6 +108,20 @@ class DesktopActions:
         current_ids = current_ids | {role_id} if add else current_ids - {role_id}
         await self.bot.call("set_directory_caller", guild_id, member.id, bool(current_ids.intersection(callers)))
 
+    async def review_recruitment(self, guild_id, number, action, reason=""):
+        from .service_discord import process_application
+
+        guild = self.resolve_guild(guild_id)
+        owner, _ = await self.operator(guild, administrator=True)
+
+        async def authorize():
+            operator, _ = await self.operator(guild, administrator=True)
+            if operator.id != owner.id:
+                raise ValueError("Владелец изменился. Повторите действие.")
+            return (await self.bot.call("settings", guild_id))["recruitment"]
+
+        return await process_application(self.bot, guild, number, owner.id, action, reason, authorize=authorize)
+
     async def change_family_roles(self, guild_id, member_id, baseline, selected):
         guild = self.resolve_guild(guild_id)
         operator, _ = await self.operator(guild, administrator=True)

@@ -83,7 +83,10 @@ jobs:
             $env:QT_SCALE_FACTOR = $case.Scale
             python scripts/capture_family.py "dist/Family/$($case.Name)" --width $case.Width --height $case.Height
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python scripts/capture_recruitment.py "dist/Recruitment/$($case.Name)" --width $case.Width --height $case.Height
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          Compress-Archive -Path dist/Recruitment/* -DestinationPath dist/CramerHelper-Recruitment-Screenshots.zip
           Compress-Archive -Path dist/Family/* -DestinationPath dist/CramerHelper-Family-Screenshots.zip
       - uses: actions/upload-artifact@v4
         with:
@@ -96,6 +99,7 @@ jobs:
             dist/UNIFIED_TEST_REPORT.md
             dist/CramerHelper-Screenshots.zip
             dist/CramerHelper-Family-Screenshots.zip
+            dist/CramerHelper-Recruitment-Screenshots.zip
             dist/CHANGELOG.md
           if-no-files-found: error
 
