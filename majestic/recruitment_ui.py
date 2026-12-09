@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QTimer, Qt
 from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtWidgets import (QDateEdit, QFileDialog, QInputDialog, QLineEdit,
                               QTabWidget, QVBoxLayout, QWidget)
@@ -97,6 +97,13 @@ class RecruitmentPages:
         self.recruit_group.currentIndexChanged.connect(self.draw_recruitment)
         self.recruit_snapshot = None
 
+    def fit_recruitment_tab(self):
+        page = self.recruit_tabs.currentWidget()
+        if page:
+            page.layout().activate()
+            height = page.layout().minimumSize().height() + self.recruit_tabs.tabBar().sizeHint().height() + 12
+            self.recruit_tabs.setMinimumHeight(height)
+
     def reset_recruitment_lists(self):
         for name in self.recruit_pages:
             self.recruit_pages[name] = 0
@@ -120,6 +127,7 @@ class RecruitmentPages:
         from .ui import clear, label
         name = self.recruit_tabs.tabText(self.recruit_tabs.currentIndex())
         layout = self.recruit_lists[name]
+        QTimer.singleShot(0, self.fit_recruitment_tab)
         guild = self.current_guild()
         for date in self.recruit_dates:
             date.setVisible(self.recruit_period.currentData() == "custom")
@@ -269,7 +277,10 @@ class RecruitmentPages:
             form.addRow("Причина отказа", label(row["reason"]))
         answers = json.loads(row["answers"])
         for item in json.loads(row["questions"]):
-            form.addRow(item["label"], label(answers.get(item["id"]) or "—"))
+            key = item["id"]
+            if key in ("nick", "static") and answers.get(key) == row[key]:
+                continue
+            form.addRow(item["label"], label(answers.get(key) or "—"))
         image = QPixmap()
         if row["photo"] and image.loadFromData(row["photo"]):
             form.addRow("Фото персонажа", CandidatePhoto(image, 230))

@@ -39,7 +39,7 @@ def capture(folder, width, height):
         ids = []
         for member in range(21, 39):
             answers = {q["id"]: str(member) if q["type"] == "number" else "Ответ тестового кандидата" for q in QUESTIONS}
-            answers["nickname"] = "Кандидат с длинным игровым именем" if member == 38 else f"Кандидат {member}"
+            answers["nick"] = "Кандидат с длинным именем" if member == 38 else f"Кандидат {member}"
             store.recruitment_draft(guild, member, QUESTIONS, answers)
             ids.append(store.recruitment_submit(guild, member, bytes(stream.data()), "character.png"))
         store.recruitment_action(guild, ids[0], 5, "interview")
@@ -56,6 +56,10 @@ def capture(folder, width, height):
 
         def shot(name):
             app.processEvents()
+            window.fit_recruitment_tab()
+            app.processEvents()
+            tab = window.recruit_tabs.currentWidget()
+            assert tab.height() >= tab.layout().minimumSize().height(), name
             page = window.stack.currentWidget().findChild(QScrollArea)
             assert page.horizontalScrollBar().maximum() == 0, name
             assert window.grab().save(str(folder / f"{name}.png")), name
