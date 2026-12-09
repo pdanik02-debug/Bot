@@ -1,5 +1,7 @@
 """Discord-side operations requested from the local operator console."""
+import asyncio
 import logging
+import sqlite3
 import time
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -114,7 +116,11 @@ class DesktopActions:
         if not changed:
             return
         async with self.bot.event_lock(("family-roles", guild.id, member_id)):
-            member = await guild.fetch_member(member_id)
+            try:
+                async with asyncio.timeout(6):
+                    member = await guild.fetch_member(member_id)
+            except (discord.HTTPException, OSError) as error:
+                raise ValueError("Не удалось получить актуальные роли участника Discord. Повторите позже.") from error
             settings = await self.bot.call("settings", guild_id)
             actual = {role.id for role in member.roles}
             family = set(settings.get("family_roles", [])) - {guild.id}
@@ -129,27 +135,34 @@ class DesktopActions:
                 raise ValueError("Доступ к одной из ролей изменился. Обновите состав.")
             if actual.intersection(assignable) != baseline:
                 raise ValueError("Роли участника изменились в Discord. Обновите состав и повторите.")
-            applied = 0
+            confirmed = []
+            failed = None
             try:
-                for identifiers, enabled in ((selected - baseline, True), (baseline - selected, False)):
-                    for identifier in sorted(identifiers):
-                        role = assignable[identifier]
-                        action = member.add_roles if enabled else member.remove_roles
-                        await action(role, reason=f"Cramer Helper · оператор {operator.id}")
-                        applied += 1
-                        await self.bot.call("audit", guild.id, None, operator.id,
-                                            f"Участник {member_id} · {'Назначена' if enabled else 'Снята'} роль «{role.name}»")
-            except discord.HTTPException as error:
-                raise ValueError(f"Discord прервал изменение ролей. Подтверждено изменений: {applied}. "
-                                 "Обновите состав перед повтором.") from error
-            finally:
-                # Fetch again so a delayed Gateway update cannot hide a confirmed change.
-                try:
+                async with asyncio.timeout(25):
+                    for identifiers, enabled in ((selected - baseline, True), (baseline - selected, False)):
+                        for identifier in sorted(identifiers):
+                            role = assignable[identifier]
+                            change = f"{'Назначена' if enabled else 'Снята'} роль «{role.name}» (ID {identifier})"
+                            action = member.add_roles if enabled else member.remove_roles
+                            await action(role, reason=f"Cramer Helper · оператор {operator.id}")
+                            confirmed.append(change)
+                            await self.bot.call("audit", guild.id, None, operator.id,
+                                                f"Участник {member_id} · {change}")
+            except (discord.HTTPException, OSError):
+                failed = "Операция прервана. Проверьте текущие роли перед повтором."
+            except sqlite3.Error:
+                failed = "Discord подтвердил изменения ниже. Запись в журнал прервана ошибкой SQLite."
+            try:
+                async with asyncio.timeout(6):
                     refreshed = await guild.fetch_member(member_id)
                     async with self.bot.event_lock(("directory", guild.id)):
                         await sync_directory(self.bot, guild, members=[refreshed])
-                except (discord.DiscordException, OSError, ValueError):
-                    logging.getLogger(__name__).warning("Не удалось повторно прочитать роли участника Discord")
+            except (discord.DiscordException, OSError, ValueError, sqlite3.Error):
+                logging.getLogger(__name__).warning("Не удалось повторно прочитать роли участника Discord")
+                failed = (failed + "\n" if failed else "") + "Локальный состав не обновился. Нажмите «Обновить»."
+            if failed:
+                details = "\n".join(confirmed) or "Нет подтверждённых изменений."
+                raise ValueError(f"{failed}\n\nОтветы Discord:\n{details}")
 
     async def edit_family_identity(self, guild_id, member_id, nickname, static_id):
         guild = self.resolve_guild(guild_id)

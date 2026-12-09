@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QScrollArea
 
 from majestic.app import configure_fonts
 from majestic.store import Store
@@ -50,9 +50,9 @@ def capture(folder, width, height):
         def shot(name):
             app.processEvents()
             assert window.width() == width and window.height() == height
-            area = window.family_list_card.parentWidget().parentWidget().parentWidget()
-            if hasattr(area, "horizontalScrollBar"):
-                assert area.horizontalScrollBar().maximum() == 0
+            area = window.stack.currentWidget().findChild(QScrollArea)
+            assert area.horizontalScrollBar().maximum() == 0, name
+            assert area.widget().minimumSizeHint().width() <= area.viewport().width(), name
             assert window.grab().save(str(folder / f"{name}.png")), name
 
         assert window.family_table.rowCount() == 5

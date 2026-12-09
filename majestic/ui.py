@@ -216,7 +216,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         self.day = date.today()
         self.filters = {}
         self.avatar_cache = {}
-        self.avatar_pending = set()
+        self.avatar_pending = {}
         self.profile_key = None
         self.setWindowTitle(f"{SERVICE} · TEST" if test_profile else SERVICE)
         self.setMinimumSize(760, 520)
@@ -558,7 +558,8 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         super().set_state(state)
         self.inventory_revision += 1
         if state == "Подключён":
-            self.family_sync_note.clear()
+            self.family_snapshot = None
+            self.family_sync_note.setText("Discord подключён. Обновление состава…")
             self.inventory_retry.start()
         else:
             self.inventory_retry.stop()
@@ -740,13 +741,18 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         return card
 
     def show_avatar(self, widget, url):
-        if not url.startswith(("https://cdn.discordapp.com/", "https://media.discordapp.net/")):
+        widget.setToolTip("Аватар Discord недоступен · показаны инициалы")
+        if not url or not url.startswith(("https://cdn.discordapp.com/", "https://media.discordapp.net/")):
             return
         from PySide6.QtGui import QPixmap
         if url in self.avatar_cache:
             widget.setPixmap(self.avatar_cache[url])
+            widget.setToolTip("Аватар Discord")
             return
-        if url in self.avatar_pending or len(self.avatar_pending) > 16:
+        if url in self.avatar_pending:
+            self.avatar_pending[url].append(widget)
+            return
+        if len(self.avatar_pending) >= 16:
             return
         from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
         if not hasattr(self, "avatar_network"):
@@ -754,10 +760,10 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         request = QNetworkRequest(QUrl(url))
         request.setTransferTimeout(6000)
         reply = self.avatar_network.get(request)
-        self.avatar_pending.add(url)
+        self.avatar_pending[url] = [widget]
 
         def finish():
-            self.avatar_pending.discard(url)
+            targets = self.avatar_pending.pop(url, ())
             icon = QPixmap()
             if icon.loadFromData(reply.readAll()):
                 icon = icon.scaled(40, 40, Qt.AspectRatioMode.KeepAspectRatio,
@@ -766,8 +772,10 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
                     self.avatar_cache.clear()
                 self.avatar_cache[url] = icon
                 from shiboken6 import isValid
-                if isValid(widget):
-                    widget.setPixmap(icon)
+                for target in targets:
+                    if isValid(target):
+                        target.setPixmap(icon)
+                        target.setToolTip("Аватар Discord")
             reply.deleteLater()
         reply.finished.connect(finish)
 
@@ -2028,6 +2036,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
 
         def failed(message):
             if current():
+                self.family_sync_note.setText(f"Discord · {message} Показан последний сохранённый состав.")
                 self.channel_feedback(message, failed=True, retry=True)
 
         self.network(lambda active_worker: active_worker.inventory(), loaded, failed, operation="Загрузка каналов и ролей")
@@ -2058,7 +2067,10 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         self.server.blockSignals(False)
         self.apply_server()
         warnings = [row["warning"] for row in items if row.get("warning")]
-        self.family_sync_note.setText(self.inventory.get(self.current_guild(), {}).get("warning", ""))
+        item = self.inventory.get(self.current_guild(), {})
+        self.family_sync_note.setText(item.get("warning") or (
+            "" if self.status == "Подключён" and item.get("available") else
+            "Discord недоступен. Показан последний сохранённый состав."))
         self.channel_feedback("\n".join(warnings) or ("Каналы, роли и состав загружены." if items else
                               "Подключите Discord. После подключения здесь появятся серверы с ботом."),
                               failed=bool(warnings), retry=bool(warnings))

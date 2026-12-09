@@ -40,7 +40,7 @@ class FamilyPage:
         card, box = frame()
         self.family_list_card = card
         root.addWidget(card)
-        search = QLineEdit(placeholderText="Поиск по игровому нику или Static ID")
+        search = QLineEdit(placeholderText="Поиск по нику, Static ID или Discord ID")
         search.setAccessibleName("Поиск участников")
         box.addWidget(search)
         filters = horizontal(box)
@@ -141,7 +141,7 @@ class FamilyPage:
         selected_role = self.family_role.currentData()
         status = self.family_status.currentData()
         query = self.filters[FAMILY]["search"].text().strip().casefold()
-        rows = [p for p in players if query in f"{member_name(p)} {p['name']} {p['static_id'] or ''} {p['real_name'] or ''}".casefold()
+        rows = [p for p in players if query in f"{member_name(p)} {p['name']} {p['static_id'] or ''} {p['member']} {p['real_name'] or ''}".casefold()
                 and (not selected_role or selected_role in p["role_map"])
                 and (not status or p["family_status"] == status)]
         order = self.family_sort.currentData()
@@ -224,8 +224,12 @@ class FamilyPage:
         summary = "\n".join(f"{'Назначить' if role in selected else 'Снять'}: {names[role]}"
                             for role in sorted(current ^ selected))
         if self.confirm_dialog(f"Изменить роли · {member_name(player)}", summary):
+            def failed(message):
+                self.refresh()
+                self.warn(message)
+
             self.network(lambda worker: worker.change_family_roles(guild, member, current, selected),
-                         lambda _: self.refresh(), operation="Изменение ролей участника")
+                         lambda _: self.refresh(), failed, operation="Изменение ролей участника")
 
     def family_identity_dialog(self, player):
         if not self.owner_access():

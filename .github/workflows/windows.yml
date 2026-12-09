@@ -55,6 +55,7 @@ jobs:
           Add-Content -Encoding utf8 dist/TEST_REPORT.md "`n## Фактический результат Windows Runner`n`n| Проверка | Ожидалось | Фактически | Статус |`n|---|---|---|---|`n| Автоматические тесты | Набор завершается без ошибок | Набор прошёл на Windows Runner | PASS |`n| CramerHelper.exe | Запуск с --smoke-test и код 0 | Процесс завершился с кодом $($process.ExitCode) | PASS |"
           $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
           $size = (Get-Item $exe).Length
+          Write-Host "::notice title=CramerHelper.exe SHA-256::$hash"
           Add-Content -Encoding utf8 dist/UNIFIED_TEST_REPORT.md "`n## Windows Runner`n`n- Автотесты прошли. EXE завершил дымовую проверку с кодом $($process.ExitCode).`n- Размер EXE — $size байт.`n- SHA-256 — $hash.`n- Запуск сборки — $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             Add-Content -Encoding utf8 dist/UNIFIED_TEST_REPORT.md "- Релиз — $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/tag/$env:GITHUB_REF_NAME"
