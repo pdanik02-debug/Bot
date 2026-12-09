@@ -17,7 +17,7 @@ from .desktop_actions import DesktopActions
 from .store import Store
 
 SERVICE = "Cramer Helper"
-VERSION = "3.0.0-rc.1"
+VERSION = "3.0.0-rc.2"
 LEGACY_SERVICE = "Majestic Family Control"
 LOG = logging.getLogger(__name__)
 def log_traceback(message, error):
@@ -442,7 +442,7 @@ def migrate_data_directory(destination):
 def main():
     from logging.handlers import RotatingFileHandler
     from tempfile import TemporaryDirectory
-    from .ui import GarpiWindow, PAGES, STYLE
+    from .ui import GarpiWindow, NAVIGATION, PAGES, STYLE
 
     smoke = "--smoke-test" in sys.argv
     temporary = TemporaryDirectory() if smoke else None
@@ -471,13 +471,13 @@ def main():
         from .telegram import Telegram
 
         def check(index=0):
-            if not callable(Telegram) or window.stack.count() != len(PAGES):
+            if not callable(Telegram) or window.stack.count() != len(PAGES) or window.nav.count() != len(NAVIGATION):
                 app.exit(1)
                 return
             if index == len(PAGES):
                 window.quit()
                 return
-            window.nav.setCurrentRow(index)
+            window.go(PAGES[index])
             if window.stack.currentIndex() != index:
                 app.exit(1)
                 return
