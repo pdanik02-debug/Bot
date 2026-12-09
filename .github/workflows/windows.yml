@@ -49,6 +49,7 @@ jobs:
             throw 'EXE не завершил проверку за 90 секунд'
           }
           if ($process.ExitCode -ne 0) { throw "Ошибка запуска EXE: $($process.ExitCode)" }
+          Copy-Item CHANGELOG.md dist/CHANGELOG.md
           Copy-Item TEST_REPORT.md dist/TEST_REPORT.md
           Copy-Item UNIFIED_TEST_REPORT.md dist/UNIFIED_TEST_REPORT.md
           Add-Content -Encoding utf8 dist/TEST_REPORT.md "`n## Фактический результат Windows Runner`n`n| Проверка | Ожидалось | Фактически | Статус |`n|---|---|---|---|`n| Автоматические тесты | Набор завершается без ошибок | Набор прошёл на Windows Runner | PASS |`n| CramerHelper.exe | Запуск с --smoke-test и код 0 | Процесс завершился с кодом $($process.ExitCode) | PASS |"
@@ -79,11 +80,27 @@ jobs:
             dist/TEST_REPORT.md
             dist/UNIFIED_TEST_REPORT.md
             dist/CramerHelper-Screenshots.zip
+            dist/CHANGELOG.md
           if-no-files-found: error
 
+  load:
+    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/load_test.py > load-results.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cramer-release-load
+          path: load-results.json
+
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.')
+    needs: [windows, load]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -92,16 +109,14 @@ jobs:
         with:
           name: CramerHelper-Windows
           path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: cramer-release-load
+          path: release
       - name: Опубликовать релиз
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" release/* --clobber
-          else
-            flags=()
-            if [[ "$RELEASE_TAG" == *-rc.* ]]; then flags+=(--prerelease); fi
-            gh release create "$RELEASE_TAG" release/* --verify-tag --generate-notes "${flags[@]}"
-          fi
+          gh release create "$RELEASE_TAG" release/* --verify-tag --generate-notes --prerelease

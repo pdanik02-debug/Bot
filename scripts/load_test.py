@@ -18,7 +18,7 @@ def run(path):
     started = time.perf_counter()
     store = Store(path)
     now = int(time.time())
-    players = list(range(100, 200))
+    players = list(range(100, 250))
     events = []
     for guild in (11, 22):
         store.update_settings(guild, zone="Europe/Moscow" if guild == 11 else "UTC")
@@ -77,7 +77,7 @@ def run(path):
         queries[method] = round((time.perf_counter()-before)*200, 2)
     _, heap_peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
-    return {"players": 100, "events": 50, "guilds": 2, "parallel_actions": 30,
+    return {"players": len(players), "events": 50, "guilds": 2, "parallel_actions": 30,
             "operations": len(latencies), "elapsed_s": round(time.perf_counter()-started, 2),
             "median_ms": round(median(latencies), 2), "p95_ms": round(sorted(latencies)[int(len(latencies)*0.95)-1], 2),
             "max_ms": round(max(latencies), 2), "python_heap_peak_mib": round(heap_peak/2**20, 2), "mean_query_ms": queries}

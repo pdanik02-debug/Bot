@@ -3,6 +3,9 @@ import json
 import time
 from decimal import Decimal, InvalidOperation
 
+QUESTIONS_PER_STEP = 5
+PHOTO_QUESTION = {"id": "photo", "label": "Фотография игрового персонажа", "type": "image", "required": True}
+
 QUESTIONS = [
     {"id": key, "label": label, "required": required, "type": kind, "hint": ""}
     for key, label, required, kind in (
@@ -170,9 +173,12 @@ class FamilyFeatures:
             if not row or not photo:
                 raise ValueError("Сначала заполните анкету и прикрепите фотографию персонажа.")
             answers=json.loads(row["answers"])
-            if any(q["required"] and not answers.get(q["id"]) for q in json.loads(row["questions"])):
+            questions = json.loads(row["questions"])
+            if any(q["id"] not in answers for q in questions):
+                raise ValueError("Сначала пройдите все шаги анкеты, затем прикрепите фотографию.")
+            if any(q["required"] and not answers.get(q["id"]) for q in questions):
                 raise ValueError("Заполните все обязательные вопросы.")
-            for question in json.loads(row["questions"]):
+            for question in questions:
                 value = answers.get(question["id"], "")
                 if not isinstance(value, str) or value and question["type"] == "number" and (
                         not value.isascii() or not value.isdecimal()):
@@ -199,6 +205,12 @@ class FamilyFeatures:
     def recruitment_row(self,guild,number):
         with self.db() as db:
             row=db.execute("SELECT * FROM recruitment WHERE guild=? AND id=?",(guild,number)).fetchone()
+            return dict(row) if row else None
+
+    def recruitment_by_message(self, guild, channel, message):
+        with self.db() as db:
+            row = db.execute("SELECT * FROM recruitment WHERE guild=? AND channel=? AND message=?",
+                             (guild, channel, message)).fetchone()
             return dict(row) if row else None
 
     def recruitment_rows(self,guild):

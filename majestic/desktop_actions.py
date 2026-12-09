@@ -222,6 +222,9 @@ class DesktopActions:
         actor, _ = await self.operator(guild, administrator=True)
         if kind not in ("finance", "recruitment"):
             raise ValueError("Неизвестный раздел Discord.")
+        if kind == "recruitment" and "questions" in options:
+            from .family_features import validate_questions
+            validate_questions(options["questions"])
         for key in ("roles", "exclude_roles", "recruiter_roles", "lead_roles", "grant_roles"):
             for identifier in options.get(key, []):
                 role = guild.get_role(identifier)
@@ -235,6 +238,28 @@ class DesktopActions:
         await self.bot.call("audit", guild_id, None, actor.id, f"Обновлены настройки {kind}")
         if publish:
             await install_panel(self.bot, guild, kind)
+
+    async def diagnose_discord(self, guild_id):
+        from .diagnostics import CHECKS
+        guild = self.resolve_guild(guild_id)
+        await self.operator(guild, administrator=True)
+        roles = {role.id for role in await guild.fetch_roles()}
+        settings = await self.bot.call("settings", guild_id)
+        routes = {key: value for key, value in settings["channels"].items()
+                  if key in ("public", "capt", "control", "voice", "capt_voice", "history", "stats", "audit")}
+        configured = set(settings.get("family_roles", []))
+        for group in settings["access"].values():
+            configured.update(group)
+        for key in ("notification_roles", "capt_notification_roles", "statistics_roles", "rank_priorities", "capt_priorities"):
+            configured.update(settings.get(key, []))
+        warnings = await self.check_routes(guild_id, routes)
+        return {
+            CHECKS[0]: "Discord API ответил на запрос ролей",
+            CHECKS[1]: (f"Discord · замечаний: {len(warnings)}" if warnings else "Discord · настроенные каналы доступны")
+            if any(routes.values()) else "Каналы ещё не настроены",
+            CHECKS[2]: ("Discord · часть привязок ролей отсутствует" if configured - (roles - {guild.id})
+                        else "Discord · привязки ролей доступны") if configured else "Роли ещё не настроены",
+        }
 
     async def check_service(self, guild_id, kind, options):
         from .service_discord import private_channel, review_channel

@@ -234,6 +234,11 @@ class WorkspaceData:
                 target.close()
                 original.close()
             self.__class__(checked)
+            from contextlib import closing
+            with closing(sqlite3.connect(checked)) as probe:
+                if probe.execute("PRAGMA quick_check").fetchone()[0] != "ok" or probe.execute(
+                        "PRAGMA foreign_key_check").fetchone() is not None:
+                    raise ValueError("Копия не прошла проверку целостности после обновления схемы.")
             self.backup(path.with_name(f"{path.name}.pre-restore-{time.time_ns()}.sqlite3"))
             validated = sqlite3.connect(checked)
             try:

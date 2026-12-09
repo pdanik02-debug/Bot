@@ -29,7 +29,16 @@ from .service_ui import ServicePages
 
 PAGES = ("Главная", "Сборы", "Календарь", "Состав семьи", "Коллеры",
          "Статистика", "Шаблоны", "Каналы и права", "Оформление", "Подключения",
-         "Настройки", "Журнал действий", "Рекрутинг", "История")
+         "Настройки", "Журнал действий", "Рекрутинг", "Финансы", "Центр настроек", "Диагностика", "История")
+NAVIGATION = {
+    "Главная": ("Главная",),
+    "Мероприятия": ("Сборы", "Календарь", "Шаблоны", "История"),
+    "Состав семьи": ("Состав семьи",),
+    "Рекрутинг": ("Рекрутинг",),
+    "Финансы": ("Финансы",),
+    "Статистика": ("Статистика", "Коллеры"),
+    "Настройки": ("Центр настроек", "Подключения", "Каналы и права", "Оформление", "Настройки", "Диагностика", "Журнал действий"),
+}
 MONTHS = ("Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август",
           "Сентябрь", "Октябрь", "Ноябрь", "Декабрь")
 CHANNEL_KEYS = {"public": "Канал обычных сборов", "capt": "Канал каптов", "control": "Канал коллеров", "history": "История",
@@ -216,14 +225,14 @@ class GarpiWindow(ServicePages, BaseWindow):
         sidebar.setFixedWidth(234)
         menu = QVBoxLayout(sidebar)
         menu.setContentsMargins(13, 18, 13, 16)
-        menu.addWidget(label("CRAMER HELPER", "brand"))
+        menu.addWidget(label("CRAMER / 3.0", "brand"))
         self.server = self.combo([])
         self.server.setAccessibleName("Сервер Discord")
         menu.addWidget(self.server)
         self.server.currentIndexChanged.connect(self.select_server)
         self.nav = QListWidget()
         self.nav.setObjectName("navigation")
-        self.nav.addItems(PAGES)
+        self.nav.addItems(list(NAVIGATION))
         menu.addWidget(self.nav, 1)
         self.discord_badge = label(self.status, "muted")
         self.telegram_badge = label(self.telegram_status, "muted")
@@ -240,7 +249,16 @@ class GarpiWindow(ServicePages, BaseWindow):
             outer = QVBoxLayout(pane)
             outer.setContentsMargins(0, 0, 0, 0)
             box = wrap(outer)
-            box.addWidget(label(page, "heading"))
+            group = next(group for group, members in NAVIGATION.items() if page in members)
+            titles = {"Главная": "Обзор семьи", "Сборы": "Мероприятия", "Центр настроек": "Настройки", "Настройки": "Автоматизация"}
+            box.addWidget(label(titles.get(page, page), "heading"))
+            if group in ("Мероприятия", "Статистика") or group == "Настройки" and page != "Центр настроек":
+                bar = horizontal(box)
+                targets = NAVIGATION[group] if group != "Настройки" else ("Центр настроек",)
+                for target in targets:
+                    caption = {"Центр настроек": "‹ Все настройки", "Сборы": "Активные"}.get(target, target)
+                    bar.addWidget(self.button(caption, lambda target=target: self.go(target), target == page))
+                bar.addStretch()
             self.layouts[page] = box
             body = QVBoxLayout()
             body.setSpacing(12)
@@ -259,6 +277,9 @@ class GarpiWindow(ServicePages, BaseWindow):
         self.setup_connections()
         self.setup_settings()
         self.setup_logs()
+        self.setup_settings_center()
+        self.setup_finance_page()
+        self.setup_diagnostics()
         self.receive_inventory([])
         self.templates_body = QGridLayout()
         self.templates_body.setSpacing(12)
@@ -300,15 +321,94 @@ class GarpiWindow(ServicePages, BaseWindow):
 
     def navigate(self, index):
         if index >= 0:
-            if PAGES[index] in ("Каналы и права", "Оформление", "Настройки", "Журнал действий") and not self.owner_access():
-                self.nav.setCurrentRow(PAGES.index("Подключения"))
-                self.connection_status["Discord"].setText("Глобальные настройки доступны владельцу Cramer после подключения.")
-                return
-            self.stack.setCurrentIndex(index)
-            self.refresh()
+            self.go(tuple(NAVIGATION.values())[index][0])
 
     def go(self, name):
-        self.nav.setCurrentRow(PAGES.index(name))
+        if name in ("Каналы и права", "Оформление", "Настройки", "Журнал действий", "Финансы") and not self.owner_access():
+            name = "Подключения"
+            self.connection_status["Discord"].setText("Глобальные настройки доступны владельцу Cramer после подключения.")
+        group = next(group for group, members in NAVIGATION.items() if name in members)
+        with QSignalBlocker(self.nav):
+            self.nav.setCurrentRow(tuple(NAVIGATION).index(group))
+        self.stack.setCurrentIndex(PAGES.index(name))
+        self.refresh()
+
+    def setup_settings_center(self):
+        body = self.bodies["Центр настроек"]
+        search = QLineEdit()
+        search.setPlaceholderText("Найти настройку…")
+        body.addWidget(search)
+        cards = []
+        for title, description, action in (
+            ("Discord и подключения", "Подключение и состояние", lambda: self.go("Подключения")),
+            ("Каналы и роли", "Доступ, уведомления, приоритеты", lambda: self.go("Каналы и права")),
+            ("Оформление", "Карточки и кнопки", lambda: self.go("Оформление")),
+            ("Автоматизация", "Таймеры, периоды и запуск", lambda: self.go("Настройки")),
+            ("Резервные копии", "Копирование и восстановление", lambda: self.go("Настройки") if not self.owner_access() else self.backup_settings()),
+            ("Диагностика", "Проверки и экспорт отчёта", lambda: self.go("Диагностика")),
+            ("Журнал действий", "История изменений", lambda: self.go("Журнал действий")),
+        ):
+            card = self.row_card(body, title, description, "", action)
+            cards.append((card, f"{title} {description}".casefold()))
+        def filter_settings(value):
+            query = value.casefold().strip()
+            for card, text in cards:
+                card.setVisible(query in text)
+        search.textChanged.connect(filter_settings)
+
+    def setup_finance_page(self):
+        body = self.bodies["Финансы"]
+        body.addWidget(self.button("Настройки выплат Discord", lambda: self.service_settings("finance"), True))
+        self.finance_list = QVBoxLayout()
+        body.addLayout(self.finance_list)
+
+    def draw_finance_page(self):
+        clear(self.finance_list)
+        events, _ = self.store.finance_events(self.current_guild())
+        for event in events:
+            self.row_card(self.finance_list, event["title"],
+                          f"{self.local_date(event['completed_at'] or event['starts']):%d.%m %H:%M} · {event['players']} участников",
+                          "Выплата сохранена" if event["paid"] else "", None)
+        if not events:
+            self.finance_list.addWidget(label("Завершённых мероприятий пока нет.", "muted"))
+
+    def setup_diagnostics(self):
+        from .diagnostics import CHECKS
+        body = self.bodies["Диагностика"]
+        self.diagnostic_labels = {}
+        for name in CHECKS:
+            card, box = frame(horizontal=True)
+            box.addWidget(label(name, "title"), 1)
+            status = self.diagnostic_labels[name] = label("Не проверено", "muted")
+            box.addWidget(status, 1)
+            body.addWidget(card)
+        row = horizontal(body)
+        row.addWidget(self.button("Запустить диагностику", self.run_diagnostics, True))
+        row.addWidget(self.button("Экспорт отчёта", self.export_diagnostics))
+
+    def run_diagnostics(self):
+        from .diagnostics import CHECKS, local_diagnostics
+        guild = self.current_guild()
+        for widget in self.diagnostic_labels.values():
+            widget.setText("Не проверено")
+        def display(results):
+            for name, value in results.items():
+                self.diagnostic_labels[name].setText(value)
+        def local_done(results):
+            display(results)
+            if self.status == "Подключён" and guild:
+                self.job_continuation = lambda: self.network(
+                    lambda worker: worker.diagnose_discord(guild), display,
+                    lambda _: self.diagnostic_labels[CHECKS[0]].setText("Ошибка проверки Discord"),
+                    operation="Диагностика Discord")
+        self.submit(lambda: local_diagnostics(self.store, guild), local_done, operation="Диагностика SQLite")
+
+    def export_diagnostics(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Экспорт отчёта", "cramer-diagnostics.txt", "Текст (*.txt)")
+        if path:
+            report = "\n".join(f"{name} · {widget.text()}" for name, widget in self.diagnostic_labels.items())
+            self.submit(lambda: Path(path).write_text(f"CRAMER HELPER {VERSION}\n{report}\n", encoding="utf-8"),
+                        lambda _: None, operation="Экспорт диагностики")
 
     def network(self, make, done=lambda _: None, error=None, *, operation=""):
         worker = self.worker
@@ -337,7 +437,7 @@ class GarpiWindow(ServicePages, BaseWindow):
 
     def refresh(self):
         current = PAGES[self.stack.currentIndex()]
-        if current in ("Каналы и права", "Оформление", "Настройки", "Журнал действий") and not self.owner_access():
+        if current in ("Каналы и права", "Оформление", "Настройки", "Журнал действий", "Финансы") and not self.owner_access():
             self.go("Подключения")
             return
         self.discord_badge.setText(f"● Discord · {self.status}")
@@ -357,6 +457,8 @@ class GarpiWindow(ServicePages, BaseWindow):
                     self.show_profile(rows[0])
             else:
                 self.draw_list(page)
+        elif page == "Финансы":
+            self.draw_finance_page()
         elif page == "Рекрутинг":
             self.draw_recruitment()
         elif page == "Календарь":
@@ -394,14 +496,20 @@ class GarpiWindow(ServicePages, BaseWindow):
         for button in (self.start_button, self.stop_button, self.restart_button):
             controls.addWidget(button)
         self.controls()
-        self.home_metrics = horizontal(body)
+        self.home_metrics = [horizontal(body), horizontal(body)]
+        actions = QGridLayout()
+        body.addLayout(actions)
+        for i, (title, action) in enumerate((("Создать сбор", lambda: self.event_form()),
+                                             ("Создать капт", lambda: self.event_form({"event_type": "capt"})),
+                                             ("Заявки", lambda: self.go("Рекрутинг")), ("Финансы", lambda: self.go("Финансы")))):
+            actions.addWidget(self.button(title, action, i == 0), i//2, i%2)
+        self.home_details = horizontal(body)
         chart, box = frame()
         box.addWidget(label("Посещаемость", "title"))
         box.addWidget(label("Последние 7 дней", "muted"))
         self.home_chart = Bars()
         box.addWidget(self.home_chart)
         body.addWidget(chart)
-        self.home_details = horizontal(body)
 
     def series(self, rows, first, last):
         buckets = {}
@@ -419,28 +527,24 @@ class GarpiWindow(ServicePages, BaseWindow):
         today = datetime.now(self.zone()).date()
         directory = self.store.directory(self.current_guild())
         active = [row for row in rows if row["state"] == "active"]
-        upcoming = next((row for row in active if self.local_date(row["completed_at"] or row["starts"]).date() >= today), None)
-        clear(self.home_metrics)
-        self.metric_card(self.home_metrics, "Состав семьи", len(directory), "Состав семьи")
-        self.metric_card(self.home_metrics, "Активные сборы", len(active), "Сборы")
-        self.metric_card(self.home_metrics, "Посещаемость", percentage(attendance_rate(rows)), "Статистика")
-        self.metric_card(self.home_metrics, "Коллеры", len(self.store.directory(self.current_guild(), callers=True)), "Коллеры")
+        upcoming = [row for row in active if self.local_date(row["starts"]).date() >= today][:3]
+        metrics = (("Участники", len(directory), "Состав семьи"), ("Активные сборы", len(active), "Сборы"),
+                   ("Новые заявки", sum(row["status"] == "pending" for row in self.store.recruitment_rows(self.current_guild())), "Рекрутинг"),
+                   ("Коллеры", len(self.store.directory(self.current_guild(), callers=True)), "Коллеры"))
+        for line in self.home_metrics:
+            clear(line)
+        for i, (title, value, page) in enumerate(metrics):
+            self.metric_card(self.home_metrics[i//2], title, value, page)
         self.home_chart.set_data(self.series(rows, today-timedelta(days=6), today))
         clear(self.home_details)
         card, box = frame()
-        box.addWidget(label("Ближайший сбор", "title"))
-        if upcoming:
-            box.addWidget(label(f"{upcoming['title']} · {self.local_date(upcoming['starts']):%d.%m %H:%M} · "
-                                f"{upcoming['registered']}/{upcoming['capacity']}", "muted"))
-            bar = QProgressBar()
-            bar.setTextVisible(False)
-            bar.setFixedHeight(7)
-            bar.setRange(0, upcoming["capacity"])
-            bar.setValue(upcoming["registered"])
-            box.addWidget(bar)
-            box.addWidget(self.button("Открыть сбор", lambda: self.event_dialog(upcoming["id"])))
-        else:
-            box.addWidget(label("Предстоящих сборов нет", "muted"))
+        box.addWidget(label("Ближайшие мероприятия", "title"))
+        for event in upcoming:
+            text = (f"{self.local_date(event['starts']):%d.%m %H:%M} · {event['title']} · "
+                    f"{event['registered']}/{event['capacity']}")
+            box.addWidget(self.button(text, lambda event_id=event["id"]: self.event_dialog(event_id)))
+        if not upcoming:
+            box.addWidget(label("Предстоящих мероприятий нет", "muted"))
         box.addStretch()
         self.home_details.addWidget(card, 1)
         card, box = frame()
@@ -537,6 +641,7 @@ class GarpiWindow(ServicePages, BaseWindow):
             bar.addWidget(self.button("Фильтры", lambda: self.list_filter_dialog(page), True))
         if page == "Сборы":
             bar.addWidget(self.button("+ Создать сбор", lambda: self.event_form(), True))
+            bar.addWidget(self.button("+ Создать капт", lambda: self.event_form({"event_type": "capt"})))
         elif page == "Состав семьи":
             bar.addWidget(self.button("Обновить", self.refresh_family))
             self.family_sync_note = label("", "muted")
@@ -2562,9 +2667,9 @@ class GarpiWindow(ServicePages, BaseWindow):
             return
         folder = self.directory / "backups"
         folder.mkdir(exist_ok=True)
-        target = folder / f"cramer-{date.today().isoformat()}.sqlite3"
+        target = folder / f"cramer-{datetime.now(self.zone()).date().isoformat()}.sqlite3"
         if not target.exists():
-            self.store.backup(target)
+            self.backup_snapshot(target)
 
     def backup_settings(self):
         dialog, form = self.form_dialog("Резервное копирование")

@@ -1,6 +1,7 @@
-"""Capture the desktop using an isolated SQLite database without seeded data."""
+"""Capture the desktop using an isolated SQLite database with synthetic fixtures."""
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -17,7 +18,8 @@ PAGES = (
     ("05-callers", "Коллеры"), ("06-templates", "Шаблоны"), ("07-permissions", "Каналы и права"),
     ("08-design", "Оформление"), ("09-logs", "Журнал действий"), ("12-history", "История"),
     ("13-events", "Сборы"), ("14-statistics", "Статистика"), ("15-settings", "Настройки"),
-    ("16-connections", "Подключения"), ("17-recruitment", "Рекрутинг"),
+    ("16-connections", "Подключения"), ("21-finance", "Финансы"),
+    ("22-settings-center", "Центр настроек"), ("23-diagnostics", "Диагностика"), ("17-recruitment", "Рекрутинг"),
 )
 
 
@@ -30,16 +32,25 @@ def capture(folder):
     with tempfile.TemporaryDirectory() as local:
         directory = Path(local)
         store = Store(directory / "garpi.sqlite3")
+        store.update_settings(11, family_roles=[101,102])
+        store.update_directory(11, [(member, f"Игрок {member}", "Участник", "", member <= 2)
+                                    for member in range(1,13)])
+        for title, kind, limit, count, offset in (("БАНК · тест", "regular", 20, 12, 3600),
+                                                  ("КАПТ · тест", "capt", 10, 8, 5400)):
+            event = store.create(guild=11, channel=220, organizer=1, role=0, title=title, description="",
+                                 starts=int(time.time()) + offset, place="", kind=title, mandatory=False,
+                                 emergency=False, members=[], event_type=kind, registration={"capacity": limit})
+            for member in range(1, count+1):
+                store.signup(event, member, f"Игрок {member}", [101])
         window = GarpiWindow(store, directory, smoke=True)
         window.timer.stop()
         if app.platformName() == "windows":
             window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
         window.show()
         window.resize(1280, 820)
+        window.receive_inventory([{"id": 11, "name": "Тестовый сервер", "available": True,
+                                   "channels": [], "voice": [], "roles": []}])
         for name, page in PAGES:
-            if page == "Рекрутинг":
-                window.receive_inventory([{"id": 11, "name": "Тестовый сервер", "available": True,
-                                           "channels": [], "voice": [], "roles": []}])
             window.go(page)
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             app.processEvents()
@@ -70,6 +81,7 @@ def capture(folder):
 
         modal(window.role_pickers["family"].edit, "18-role-selector.png")
         modal(lambda: window.service_settings("finance"), "19-finance-settings.png")
+        modal(lambda: window.service_settings("recruitment"), "20-question-builder.png")
         window.hide()
 
 

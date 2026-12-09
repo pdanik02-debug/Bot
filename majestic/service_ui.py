@@ -7,9 +7,10 @@ from zoneinfo import ZoneInfo
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (QHeaderView, QInputDialog, QLineEdit, QMessageBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QHBoxLayout, QInputDialog, QLineEdit, QMessageBox, QTabWidget, QVBoxLayout, QWidget)
 
-from .family_features import QUESTIONS, validate_questions
+from .family_features import QUESTIONS
+from .question_builder import QuestionBuilder
 from .workspace import month_window
 from .widgets import MultiChoice
 
@@ -135,61 +136,6 @@ class ServicePages:
             form.addRow(self.button(f"№{row['id']} · {row['nick']}", lambda number=row["id"]: self.recruit_application(guild, number)))
         dialog.exec()
 
-    def question_editor(self, options, form):
-        from .widgets import ChoiceBox
-        fields = ("id", "label", "type", "required", "hint")
-        table = QTableWidget(0, len(fields))
-        table.setHorizontalHeaderLabels(("Ключ", "Вопрос", "Тип", "Обязательно", "Подсказка"))
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        table.setMinimumHeight(235)
-        form.addRow(table)
-
-        def insert(question, row):
-            table.insertRow(row)
-            for column, key in enumerate(fields):
-                if key == "type":
-                    picker = ChoiceBox()
-                    for value, name in (("text", "Короткий текст"), ("long", "Длинный текст"), ("number", "Число")):
-                        picker.addItem(name, value)
-                    picker.setCurrentIndex(max(0, picker.findData(question.get(key))))
-                    table.setCellWidget(row, column, picker)
-                elif key == "required":
-                    cell = QTableWidgetItem()
-                    cell.setCheckState(Qt.CheckState.Checked if question.get(key) else Qt.CheckState.Unchecked)
-                    table.setItem(row, column, cell)
-                else:
-                    table.setItem(row, column, QTableWidgetItem(question.get(key, "")))
-
-        def read(row):
-            return {"id": table.item(row,0).text().strip(), "label": table.item(row,1).text().strip(),
-                    "type": table.cellWidget(row,2).currentData(),
-                    "required": table.item(row,3).checkState() == Qt.CheckState.Checked,
-                    "hint": table.item(row,4).text().strip()}
-
-        def move(delta):
-            row = table.currentRow()
-            target = row + delta
-            if row >= 0 and 0 <= target < table.rowCount():
-                data = read(row)
-                table.removeRow(row)
-                insert(data, target)
-                table.setCurrentCell(target, 0)
-
-        tools = QWidget()
-        from PySide6.QtWidgets import QHBoxLayout
-        buttons = QHBoxLayout(tools)
-        buttons.setContentsMargins(0,0,0,0)
-        for title, callback in (
-            ("Добавить", lambda: insert({"id": "question", "type": "text"}, table.rowCount())),
-            ("Удалить", lambda: table.removeRow(table.currentRow())),
-            ("Выше", lambda: move(-1)), ("Ниже", lambda: move(1)),
-        ):
-            buttons.addWidget(self.button(title, callback))
-        form.addRow(tools)
-        for row, item in enumerate(options.get("questions", QUESTIONS)):
-            insert(item, row)
-        return lambda: validate_questions([read(row) for row in range(table.rowCount())])
-
     def service_settings(self, kind):
         from .ui import label
         guild = self.current_guild()
@@ -203,6 +149,9 @@ class ServicePages:
             channels = (("channel", "Закрытый канал выплат"),)
             roles = (("roles", "Доступ к выплатам"), ("exclude_roles", "Исключаемые роли"))
         else:
+            builder = QuestionBuilder(self, options.get("questions", QUESTIONS))
+            form.addRow(builder)
+            form = builder.settings_form
             channels = (("public", "Канал набора"), ("review", "Закрытый канал заявок"), ("voice", "Войс собеседований"))
             roles = (("recruiter_roles", "Рекрутеры"), ("lead_roles", "Руководство"), ("grant_roles", "Роли при принятии"))
         pickers, role_lists = {}, {}
@@ -252,12 +201,27 @@ class ServicePages:
             accent = QLineEdit(options.get("color", "#ff5365"))
             accent.setMaxLength(7)
             form.addRow("Акцент карточки", accent)
-            read_questions = self.question_editor(options, form)
-            form.addRow(label("Порядок вопросов соответствует списку. Фото запрашивается после всех вопросов.", "muted"))
+
+        if kind == "recruitment":
+            def snapshot():
+                return (builder.read(), description.text(), accent.text(),
+                        [(item.currentData(), item.currentText()) for item in pickers.values()],
+                        [self.checked_roles(item) for item in role_lists.values()])
+
+            initial = snapshot()
+            dialog.allow_reject = lambda: snapshot() == initial or self.confirm_dialog(
+                "Несохранённые изменения", "Закрыть конструктор без сохранения изменений?")
+
         publish = self.button("Сохранить и опубликовать", lambda: apply(True), True)
         action = self.button("Сохранить настройки", lambda: apply(False))
         form.addRow(self.button("Проверить права бота", lambda: apply(False, check=True)))
-        form.addRow(action, publish)
+        if kind == "recruitment":
+            footer = QHBoxLayout()
+            footer.addWidget(action, 1)
+            footer.addWidget(publish, 1)
+            dialog.layout().addLayout(footer)
+        else:
+            form.addRow(action, publish)
 
         def apply(post, *, check=False):
             try:
@@ -271,7 +235,7 @@ class ServicePages:
                     if not re.fullmatch(r"#[0-9A-Fa-f]{6}", accent.text().strip()):
                         raise ValueError("Укажите цвет в формате #RRGGBB.")
                     data.update(description=description.text().strip(), color=accent.text().strip(),
-                                questions=read_questions())
+                                questions=builder.read())
             except ValueError as error:
                 return self.warn(error)
             def saved(_):
@@ -282,6 +246,12 @@ class ServicePages:
                              lambda _: QMessageBox.information(dialog, "Права Discord", "Права Discord проверены."), self.warn,
                              operation="Проверка прав Discord")
                 return
+            if post:
+                from .service_discord import service_embed
+                preview = service_embed(kind, data)
+                target = pickers["channel" if kind == "finance" else "public"].currentText()
+                if not self.confirm_dialog("Предпросмотр публикации", f"{preview.title}\n\n{preview.description}\n\nКанал: {target}"):
+                    return
             self.network(lambda worker: worker.configure_service(guild, kind, data, post), saved, self.warn,
                          operation="Настройки Discord")
 

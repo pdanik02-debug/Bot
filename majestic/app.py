@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import sys
@@ -16,7 +17,7 @@ from .desktop_actions import DesktopActions
 from .store import Store
 
 SERVICE = "Cramer Helper"
-VERSION = "2.6.0-rc.1"
+VERSION = "3.0.0-rc.1"
 LEGACY_SERVICE = "Majestic Family Control"
 LOG = logging.getLogger(__name__)
 def log_traceback(message, error):
@@ -269,12 +270,17 @@ class Window(QMainWindow):
         except OSError:
             return ""
 
+    def backup_snapshot(self, destination):
+        self.store.backup(destination)
+        metadata = {"application_version": VERSION}
+        Path(str(destination) + ".json").write_text(json.dumps(metadata, ensure_ascii=False) + "\n", encoding="utf-8")
+
     def backup(self):
         path, _ = QFileDialog.getSaveFileName(self, "Резервная копия", "majestic-backup.sqlite3", "SQLite (*.sqlite3)")
         if path and Path(path).resolve() == Path(self.store.path).resolve():
             QMessageBox.warning(self, SERVICE, "Выберите отдельный файл для резервной копии.")
         elif path:
-            self.submit(lambda: self.store.backup(path),
+            self.submit(lambda: self.backup_snapshot(path),
                         lambda _: QMessageBox.information(self, SERVICE, "Резервная копия сохранена."))
 
     @staticmethod

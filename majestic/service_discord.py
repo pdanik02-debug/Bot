@@ -14,7 +14,7 @@ from PySide6.QtGui import QImageReader
 from .bot import QUIET
 from .channels import configured_text_channel
 from .control import SafeModal, SafeView, ConfirmView, add_button, reply
-from .family_features import QUESTIONS
+from .family_features import PHOTO_QUESTION, QUESTIONS, QUESTIONS_PER_STEP
 
 LIMIT = 8 * 1024 * 1024
 LOG = logging.getLogger(__name__)
@@ -283,6 +283,9 @@ class ServicePanel(SafeView):
                 settings=await bot.call("settings",interaction.guild_id)
                 draft=await bot.call("recruitment_draft",interaction.guild_id,interaction.user.id,
                                      settings.get("recruitment",{}).get("questions",QUESTIONS))
+                questions, answers = draft
+                if all(q["id"] in answers for q in questions):
+                    return await interaction.response.send_modal(ApplicationPhoto(bot, interaction.guild_id, interaction.user.id))
                 await interaction.response.send_modal(ApplicationStep(bot,*draft))
             add_button(self,"Подать заявку",apply,discord.ButtonStyle.success,custom_id="cramer:recruitment:apply")
 
@@ -294,6 +297,14 @@ async def validate_panel(bot,interaction,kind):
         raise ValueError("Откройте действующую карточку сервера.")
 
 
+def service_embed(kind, config):
+    title,description=("CRAMER | FINANCE","💰 **Калькулятор выплат**\nВыберите завершённое мероприятие.")
+    if kind=="recruitment":
+        title,description=("CRAMER | RECRUITMENT",config.get("description") or
+                           "Хочешь стать частью семьи? Заполни анкету. Фотография игрового персонажа обязательна.")
+    return discord.Embed(title=title, description=description, colour=int(config.get("color", "#ff5365")[1:], 16))
+
+
 async def install_panel(bot,guild,kind):
     await bot.require_guild(guild.id)
     config=(await bot.call("settings",guild.id)).get(kind,{})
@@ -301,15 +312,10 @@ async def install_panel(bot,guild,kind):
     channel=await configured_text_channel(bot,guild,identifier,kind)
     if kind=="finance":
         private_channel(channel, guild, set(config.get("roles", [])), "выплат")
-    title,description=("CRAMER | FINANCE","💰 **Калькулятор выплат**\nВыберите завершённое мероприятие.")
-    if kind=="recruitment":
+    if kind == "recruitment":
         await review_channel(bot,guild,config)
-        title,description=("CRAMER | RECRUITMENT",config.get("description") or
-                           "Хочешь стать частью семьи? Заполни анкету. Фотография игрового персонажа обязательна.")
-    embed=discord.Embed(title=title, description=description, colour=int(config.get("color", "#ff5365")[1:], 16))
+    embed = service_embed(kind, config)
     marker=f"cramer:{kind}:panel"
-    if kind != "finance":
-        embed.set_footer(text=marker)
     async with bot.event_lock(("service",guild.id,kind)):
         await upsert_message(bot,channel,embed,ServicePanel(bot,kind),marker,
                              await bot.call("service_panel",guild.id,kind),
@@ -327,9 +333,12 @@ async def upsert_message(bot, channel, embed, view, marker, existing, save, *, f
                 pass
         async for candidate in channel.history(limit=100):
             components = (child for row in getattr(candidate, "components", ()) for child in row.children)
-            same_panel = marker == "cramer:finance:panel" and any(
-                getattr(child, "custom_id", "") == "cramer:finance:find" for child in components)
-            if candidate.author.id==bot.user.id and (same_panel or any(e.footer.text==marker for e in candidate.embeds)):
+            panel_button = {"cramer:finance:panel": "cramer:finance:find",
+                            "cramer:recruitment:panel": "cramer:recruitment:apply"}.get(marker)
+            same_panel = panel_button and any(getattr(child, "custom_id", "") == panel_button for child in components)
+            same_review = marker.startswith("cramer:application:") and any(
+                e.title == embed.title for e in candidate.embeds)
+            if candidate.author.id==bot.user.id and (same_panel or same_review or any(e.footer.text==marker for e in candidate.embeds)):
                 await candidate.edit(embed=embed,view=view,allowed_mentions=QUIET)
                 await save(candidate.id)
                 break
@@ -349,12 +358,52 @@ async def upsert_message(bot, channel, embed, view, marker, existing, save, *, f
             file.close()
 
 
+class ApplicationPhoto(SafeModal, title="Фотография игрового персонажа"):
+    image = discord.ui.Label(
+        text="Изображение персонажа",
+        description="PNG, JPG, JPEG или WEBP. Максимум 8 МиБ.",
+        component=discord.ui.FileUpload(required=True, min_values=1, max_values=1),
+    )
+
+    def __init__(self, bot, guild, owner):
+        super().__init__()
+        self.bot, self.guild, self.owner = bot, guild, owner
+
+    async def on_submit(self, interaction):
+        if (interaction.guild_id, interaction.user.id) != (self.guild, self.owner):
+            raise ValueError("Откройте собственную анкету.")
+        files = self.image.component.values
+        if len(files) != 1:
+            raise ValueError("Прикрепите одно изображение персонажа.")
+        await submit_application_photo(self.bot, interaction, files[0])
+
+
+async def submit_application_photo(bot, interaction, photo):
+    await interaction.response.defer(ephemeral=True,thinking=True)
+    guild=interaction.guild
+    await bot.require_guild(guild.id)
+    config=(await bot.call("settings",guild.id)).get("recruitment",{})
+    await review_channel(bot,guild,config)
+    if photo.size>min(LIMIT,guild.filesize_limit):
+        raise ValueError("Фотография слишком велика.")
+    data=await photo.read()
+    filename=await asyncio.to_thread(photo_format,data,photo.filename)
+    number=await bot.call("recruitment_submit",guild.id,interaction.user.id,data,filename)
+    try:
+        async with bot.event_lock(("application",guild.id,number)):
+            await publish_review(bot,guild,number)
+    except (discord.HTTPException,OSError,ValueError):
+        LOG.warning("Заявка %s сохранена, доставка рекрутерам ожидает повтора",number)
+        return await reply(interaction,f"Заявка №{number} сохранена. Доставка в канал рассмотрения ожидает повтора.")
+    await reply(interaction,f"Заявка №{number} передана рекрутерам.")
+
+
 class ApplicationStep(SafeModal,title="Анкета кандидата"):
     def __init__(self,bot,questions,answers):
         super().__init__()
         self.bot,self.questions,self.answers=bot,questions,answers
         missing=[i for i,q in enumerate(questions) if q["id"] not in answers]
-        self.step=(missing or list(range(len(questions))))[:5]
+        self.step=(missing or list(range(len(questions))))[:QUESTIONS_PER_STEP]
         for i in self.step:
             q=questions[i]
             self.add_item(discord.ui.TextInput(label=q["label"],placeholder=q.get("hint") or None,required=q["required"],
@@ -377,7 +426,17 @@ class ApplicationStep(SafeModal,title="Анкета кандидата"):
             data[q["id"]]=value
         await self.bot.call("recruitment_draft",interaction.guild_id,interaction.user.id,answers=data)
         if all(q["id"] in data for q in self.questions):
-            return await reply(interaction,"Финальный этап. Введите /анкета_фото и прикрепите PNG, JPG, JPEG или WEBP персонажа.")
+            guild, owner = interaction.guild_id, interaction.user.id
+            upload = SafeView(timeout=300)
+
+            async def choose_photo(choose):
+                if (choose.guild_id, choose.user.id) != (guild, owner):
+                    raise ValueError("Откройте собственную анкету.")
+                await choose.response.send_modal(ApplicationPhoto(self.bot, guild, owner))
+
+            add_button(upload, "Прикрепить фотографию", choose_photo, discord.ButtonStyle.primary)
+            return await reply(interaction, f"**{PHOTO_QUESTION['label']}** · обязательный последний шаг. "
+                               "Также доступна команда /анкета_фото.", upload)
         owner=interaction.user.id
         view=SafeView(timeout=300)
         async def next_step(choose):
@@ -438,7 +497,6 @@ def review_embed(row):
         body.append(f"**Причина:** {row['reason']}")
     embed=discord.Embed(title=f"CRAMER | Заявка №{row['id']}",description="\n".join(body)[:4096],colour=0xff5365)
     embed.set_image(url="attachment://"+row["filename"])
-    embed.set_footer(text=f"cramer:application:{row['id']}")
     return embed
 
 
@@ -457,12 +515,9 @@ async def publish_review(bot,guild,number):
 async def locate_application(bot,interaction):
     config=await permission(bot,interaction,"recruitment")
     message=interaction.message
-    if not message or not message.embeds or not message.embeds[0].footer.text:
+    if not message:
         raise ValueError("Откройте карточку заявки.")
-    marker=message.embeds[0].footer.text
-    if not marker.startswith("cramer:application:") or not marker.rsplit(":",1)[-1].isdecimal():
-        raise ValueError("Откройте карточку заявки.")
-    row=await bot.call("recruitment_row",interaction.guild_id,int(marker.rsplit(":",1)[-1]))
+    row = await bot.call("recruitment_by_message", interaction.guild_id, interaction.channel_id, message.id)
     if not row or row["message"]!=message.id or row["channel"]!=interaction.channel_id:
         raise ValueError("Карточка заявки устарела.")
     return config,row
@@ -553,23 +608,7 @@ def register_services(bot):
     @bot.tree.command(name="анкета_фото",description="Отправить заполненную заявку с фотографией персонажа")
     @app_commands.guild_only()
     async def application_photo(interaction:discord.Interaction, фото:discord.Attachment):
-        await interaction.response.defer(ephemeral=True,thinking=True)
-        guild=interaction.guild
-        await bot.require_guild(guild.id)
-        config=(await bot.call("settings",guild.id)).get("recruitment",{})
-        await review_channel(bot,guild,config)
-        if фото.size>min(LIMIT,guild.filesize_limit):
-            raise ValueError("Фотография слишком велика.")
-        data=await фото.read()
-        filename=await asyncio.to_thread(photo_format,data,фото.filename)
-        number=await bot.call("recruitment_submit",guild.id,interaction.user.id,data,filename)
-        try:
-            async with bot.event_lock(("application",guild.id,number)):
-                await publish_review(bot,guild,number)
-        except (discord.HTTPException,OSError,ValueError):
-            LOG.warning("Заявка %s сохранена, доставка рекрутерам ожидает повтора",number)
-            return await reply(interaction,f"Заявка №{number} сохранена. Доставка в канал рассмотрения ожидает повтора.")
-        await reply(interaction,f"Заявка №{number} передана рекрутерам.")
+        await submit_application_photo(bot, interaction, фото)
 
     @bot.tree.command(name="рекрутер",description="Личная статистика или сводка руководства")
     @app_commands.guild_only()

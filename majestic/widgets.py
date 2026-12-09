@@ -76,6 +76,12 @@ def fitted_dialog(parent, title, preferences, key, size=None):
     from PySide6.QtWidgets import QDialog, QFormLayout, QLabel
 
     class FittedDialog(QDialog):
+        allow_reject = None
+
+        def reject(self):
+            if self.allow_reject is None or self.allow_reject():
+                super().reject()
+
         def showEvent(self, event):
             form = getattr(self, "content_form", None)
             if form:
