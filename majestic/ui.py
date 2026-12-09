@@ -26,6 +26,7 @@ from .widgets import ChoiceBox, MultiChoice, LIST_STYLE, PageDateEdit, PageDateT
 from .bot import STATES
 from .workspace import attendance_rate, date_bounds, month_window, percentage
 from .service_ui import ServicePages
+from .family_ui import FAMILY, FamilyPage
 
 PAGES = ("Главная", "Сборы", "Календарь", "Состав семьи", "Коллеры",
          "Статистика", "Шаблоны", "Каналы и права", "Оформление", "Подключения",
@@ -191,7 +192,7 @@ class Bars(QWidget):
                 painter.drawText(x, height + 21, key)
 
 
-class GarpiWindow(ServicePages, BaseWindow):
+class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
     def __init__(self, store, directory, *, smoke=False, test_profile=None):
         QMainWindow.__init__(self)
         self.smoke = smoke
@@ -303,8 +304,9 @@ class GarpiWindow(ServicePages, BaseWindow):
             self.bodies[page] = body
             self.stack.addWidget(pane)
         self.setup_home()
-        for page in ("Сборы", "История", "Состав семьи", "Коллеры"):
+        for page in ("Сборы", "История", "Коллеры"):
             self.setup_list(page)
+        self.setup_family_page()
         self.setup_calendar()
         self.setup_stats()
         self.setup_channels()
@@ -581,7 +583,8 @@ class GarpiWindow(ServicePages, BaseWindow):
                 rows = self.store.directory(guild, member=member)
                 if not rows:
                     self.close_profile()
-                elif dict(rows[0]) != self.profile_data or self.profile_status != self.status:
+                elif (dict(rows[0]) != self.profile_data or self.profile_status != self.status
+                      or self.profile_joined != self.inventory.get(guild, {}).get("member_joined", {}).get(member)):
                     self.show_profile(rows[0])
             else:
                 self.draw_list(page)
@@ -779,10 +782,6 @@ class GarpiWindow(ServicePages, BaseWindow):
         if page == "Сборы":
             bar.addWidget(self.button("+ Создать сбор", lambda: self.event_form(), True))
             bar.addWidget(self.button("+ Создать капт", lambda: self.event_form({"event_type": "capt"})))
-        elif page == "Состав семьи":
-            bar.addWidget(self.button("Обновить", self.refresh_family))
-            self.family_sync_note = label("", "muted")
-            body.addWidget(self.family_sync_note)
         elif page == "История":
             self.history_selected = set()
             self.history_mode = self.combo([("История", False), ("Корзина", True)])
@@ -981,6 +980,9 @@ class GarpiWindow(ServicePages, BaseWindow):
 
     def draw_list(self, page):
         cfg = self.filters[page]
+        if page == FAMILY:
+            self.draw_family_page()
+            return
         query = cfg["search"].text().casefold().strip()
         content = cfg["body"]
         clear(content)
@@ -1012,24 +1014,6 @@ class GarpiWindow(ServicePages, BaseWindow):
                     lambda flag, event=row["id"]: self.history_pick(event, flag))
                 self.row_card(content, row["title"], self.event_subtitle(row),
                               score, lambda event=row["id"]: self.event_dialog(event, trash=in_trash), select=picked)
-        else:
-            events = self.store.event_cards(guild) if page == "Коллеры" else []
-            for row in self.store.directory(guild, callers=page == "Коллеры"):
-                if cfg.get("rank", "").casefold() not in row["rank"].casefold():
-                    continue
-                if query not in " ".join(str(row[key] or "") for key in ("name", "nickname", "static_id", "real_name")).casefold():
-                    continue
-                if page == "Коллеры":
-                    owned = [event for event in events if event["organizer"] == row["member"] and (
-                             not cfg.get("days") or self.local_date(event["starts"]).date() >=
-                             datetime.now(self.zone()).date()-timedelta(days=cfg["days"]-1))]
-                    counts = Counter(event["state"] for event in owned)
-                    self.row_card(content, row["name"], f"Создано: {len(owned)} · Завершено: {counts['completed']} · Отменено: {counts['cancelled']}",
-                                  percentage(attendance_rate(owned)), lambda data=owned, name=row["name"]: self.caller_dialog(name, data), row["avatar"])
-                else:
-                    self.row_card(content, row["nickname"] or row["name"], f"Статик: {row['static_id'] or 'проверьте ник Discord'} · {row['rank'] or 'Участник'}",
-                                  percentage(row["present"]/row["eligible"]) if row["eligible"] else "—",
-                                  lambda player=dict(row): self.show_profile(player), row["avatar"])
         if not content.count():
             content.addWidget(label("Нет данных по выбранным условиям.", "muted"))
 
@@ -1202,20 +1186,30 @@ class GarpiWindow(ServicePages, BaseWindow):
 
     def show_profile(self, player):
         self.profile_key = (player["guild"], player["member"])
-        self.profile_data = dict(player)
+        self.profile_data = {key: value for key, value in dict(player).items() if key not in ("role_map", "family_status")}
         self.profile_status = self.status
         content = self.filters["Состав семьи"]["body"]
         clear(content)
-        toolbar = self.filters["Состав семьи"]["toolbar"]
-        for index in range(toolbar.count()):
-            widget = toolbar.itemAt(index).widget()
-            if widget:
-                widget.hide()
+        self.set_family_list_visible(False)
         back = self.button("‹ К составу семьи", self.close_profile)
         content.addWidget(back, alignment=Qt.AlignmentFlag.AlignLeft)
         title = player["nickname"] or player["name"]
-        self.row_card(content, title, f"Статик: {player['static_id'] or '—'} · Ранг: {player['rank'] or 'Участник'}",
+        self.row_card(content, title, f"Static ID: {player['static_id'] or '—'} · Discord ID: {player['member']}",
                       None, avatar_url=player["avatar"])
+        identity, identity_box = frame()
+        roles = ", ".join(value[0] for value in json.loads(player["roles"]).values())
+        joined = self.inventory.get(player["guild"], {}).get("member_joined", {}).get(player["member"])
+        self.profile_joined = joined
+        identity_box.addWidget(label(f"Роли · {roles or player['rank'] or 'Нет данных'}"))
+        joined_text = self.local_date(joined).strftime("%d.%m.%Y") if joined else "Нет данных Discord"
+        identity_box.addWidget(label(f"Вступление на сервер Discord · {joined_text}", "muted"))
+        actions = horizontal(identity_box)
+        for caption, action in (("Редактировать", self.family_identity_dialog),
+                                ("Изменить роли", self.family_role_dialog), ("История действий", self.family_log_dialog)):
+            button = self.button(caption, lambda method=action: method(player))
+            button.setEnabled(caption == "История действий" or self.owner_access())
+            actions.addWidget(button)
+        content.addWidget(identity)
         metrics = horizontal(content)
         start, end = month_window(self.store.settings(player["guild"])["zone"])
         period = [row for row in self.store.report(player["guild"], member=player["member"], since=start, until=end-1)
@@ -1257,13 +1251,9 @@ class GarpiWindow(ServicePages, BaseWindow):
 
     def close_profile(self):
         self.profile_key = None
-        toolbar = self.filters["Состав семьи"]["toolbar"]
-        for index in range(toolbar.count()):
-            widget = toolbar.itemAt(index).widget()
-            if widget:
-                widget.show()
-        self.draw_list("Состав семьи")
-
+        clear(self.family_profile)
+        self.set_family_list_visible(True)
+        self.draw_family_page()
 
     def profile_history(self, player):
         dialog, form = self.form_dialog("История игрока")

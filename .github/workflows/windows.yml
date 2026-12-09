@@ -2,7 +2,7 @@ name: Сборка Windows
 
 on:
   push:
-    branches: [main]
+    branches: [main, redesign-4.0-integration]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -70,6 +70,20 @@ jobs:
           python scripts/capture_ui.py dist/CramerHelper-Screenshots
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path dist/CramerHelper-Screenshots/*.png -DestinationPath dist/CramerHelper-Screenshots.zip
+      - name: Снять раздел «Состав семьи» в трёх масштабах
+        if: github.ref == 'refs/heads/redesign-4.0-integration'
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          foreach ($case in @(@{ Name='100'; Scale='1.00'; Width=1440; Height=900 },
+                              @{ Name='125'; Scale='1.25'; Width=1152; Height=720 },
+                              @{ Name='150'; Scale='1.50'; Width=960; Height=600 })) {
+            $env:QT_SCALE_FACTOR = $case.Scale
+            python scripts/capture_family.py "dist/Family/$($case.Name)" --width $case.Width --height $case.Height
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Compress-Archive -Path dist/Family/* -DestinationPath dist/CramerHelper-Family-Screenshots.zip
       - uses: actions/upload-artifact@v4
         with:
           name: CramerHelper-Windows
@@ -80,6 +94,7 @@ jobs:
             dist/TEST_REPORT.md
             dist/UNIFIED_TEST_REPORT.md
             dist/CramerHelper-Screenshots.zip
+            dist/CramerHelper-Family-Screenshots.zip
             dist/CHANGELOG.md
           if-no-files-found: error
 

@@ -273,7 +273,7 @@ class WorkspaceData:
                               WHERE json_extract(settings.data,'$.rank_priorities_enabled')
                               ORDER BY priority.key LIMIT 1),d.rank) AS rank,
                     COALESCE(o.nickname,dp.nickname,p.nickname) AS nickname,COALESCE(o.static_id,dp.static_id,p.static_id) AS static_id,
-                    COALESCE(o.real_name,dp.real_name,'') AS real_name,dp.member IS NOT NULL AS synced,
+                    COALESCE(o.real_name,dp.real_name,'') AS real_name,dp.member IS NOT NULL AS synced,COALESCE(dp.roles,'{}') AS roles,
                     (SELECT count(*) FROM participation p JOIN events e ON e.id=p.event
                      WHERE e.guild=d.guild AND e.state='completed' AND p.member=d.member
                      AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)) AS eligible,
@@ -378,6 +378,27 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("INSERT OR REPLACE INTO profile_overrides VALUES(?,?,?,?,?)",
                        (guild, member, nickname or None, static_id or None, real_name or None))
+
+    def family_history(self, guild, member):
+        with self.db() as db:
+            return db.execute("""SELECT stamp, actor, action FROM action_log WHERE guild=? AND
+                                 (actor=? OR action LIKE ?) ORDER BY id DESC LIMIT 150""",
+                              (guild, member, f"Участник {member} · %")).fetchall()
+
+    def save_family_identity(self, guild, member, actor, nickname, static_id):
+        nickname, static_id = nickname.strip(), static_id.strip()
+        if len(nickname) > 100 or len(static_id) > 32 or (static_id and
+                not (static_id.isascii() and static_id.isdecimal())):
+            raise ValueError("Укажите ник до 100 символов и числовой Static ID до 32 цифр.")
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM directory_members WHERE guild=? AND member=? AND family=1",
+                              (guild, member)).fetchone():
+                raise ValueError("Участник больше не входит в сохранённый состав семьи.")
+            db.execute("""INSERT INTO profile_overrides(guild,member,nickname,static_id) VALUES(?,?,?,?)
+                          ON CONFLICT(guild,member) DO UPDATE SET nickname=excluded.nickname,static_id=excluded.static_id""",
+                       (guild, member, nickname or None, static_id or None))
+            self._log(db, guild, None, actor, f"Участник {member} · Изменены никнейм и Static ID в личном деле")
 
     def remove_visit(self, guild, event, member, actor, reason=""):
         with self.db() as db:

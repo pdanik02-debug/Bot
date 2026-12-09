@@ -158,6 +158,9 @@ class BotThread(QThread, DesktopActions):
                                and application.owner.id == (configured_owner or application.owner.id))
             item.update(owner_access=local_owner,channels=text, voice=voice, channel_groups=groups,
                         organizer_name=owner.display_name if owner else "",
+                        member_joined={member.id: int(member.joined_at.timestamp())
+                                       for member in guild.members if member.joined_at},
+                        assignable_roles=[role.id for role in guild.roles if role.is_assignable()],
                         roles=[(role.id, role.name) for role in guild.roles if not role.is_default() and not role.is_bot_managed()],
                         role_colors={role.id: str(role.color) for role in guild.roles if role.color.value})
             if await bot.call("guild_enabled", guild.id):

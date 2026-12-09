@@ -1,4 +1,5 @@
 """Discord-side operations requested from the local operator console."""
+import logging
 import time
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -104,6 +105,56 @@ class DesktopActions:
         current_ids = {item.id for item in member.roles}
         current_ids = current_ids | {role_id} if add else current_ids - {role_id}
         await self.bot.call("set_directory_caller", guild_id, member.id, bool(current_ids.intersection(callers)))
+
+    async def change_family_roles(self, guild_id, member_id, baseline, selected):
+        guild = self.resolve_guild(guild_id)
+        operator, _ = await self.operator(guild, administrator=True)
+        baseline, selected = set(baseline), set(selected)
+        changed = baseline ^ selected
+        if not changed:
+            return
+        async with self.bot.event_lock(("family-roles", guild.id, member_id)):
+            member = await guild.fetch_member(member_id)
+            settings = await self.bot.call("settings", guild_id)
+            actual = {role.id for role in member.roles}
+            family = set(settings.get("family_roles", [])) - {guild.id}
+            if member.bot or member.pending or not family.intersection(actual):
+                raise ValueError("Участник больше не входит в состав семьи на сервере.")
+            if (member.id == guild.owner_id or not guild.me.guild_permissions.manage_roles
+                    or (guild.me.id != guild.owner_id and member.top_role >= guild.me.top_role)):
+                raise ValueError("Проверьте право «Управлять ролями» и положение бота выше участника.")
+            # Check the complete visible baseline before issuing any role mutations.
+            assignable = {role.id: role for role in guild.roles if role.is_assignable()}
+            if not changed <= assignable.keys():
+                raise ValueError("Доступ к одной из ролей изменился. Обновите состав.")
+            if actual.intersection(assignable) != baseline:
+                raise ValueError("Роли участника изменились в Discord. Обновите состав и повторите.")
+            applied = 0
+            try:
+                for identifiers, enabled in ((selected - baseline, True), (baseline - selected, False)):
+                    for identifier in sorted(identifiers):
+                        role = assignable[identifier]
+                        action = member.add_roles if enabled else member.remove_roles
+                        await action(role, reason=f"Cramer Helper · оператор {operator.id}")
+                        applied += 1
+                        await self.bot.call("audit", guild.id, None, operator.id,
+                                            f"Участник {member_id} · {'Назначена' if enabled else 'Снята'} роль «{role.name}»")
+            except discord.HTTPException as error:
+                raise ValueError(f"Discord прервал изменение ролей. Подтверждено изменений: {applied}. "
+                                 "Обновите состав перед повтором.") from error
+            finally:
+                # Fetch again so a delayed Gateway update cannot hide a confirmed change.
+                try:
+                    refreshed = await guild.fetch_member(member_id)
+                    async with self.bot.event_lock(("directory", guild.id)):
+                        await sync_directory(self.bot, guild, members=[refreshed])
+                except (discord.DiscordException, OSError, ValueError):
+                    logging.getLogger(__name__).warning("Не удалось повторно прочитать роли участника Discord")
+
+    async def edit_family_identity(self, guild_id, member_id, nickname, static_id):
+        guild = self.resolve_guild(guild_id)
+        operator, _ = await self.operator(guild, administrator=True)
+        await self.bot.call("save_family_identity", guild_id, member_id, operator.id, nickname, static_id)
 
     async def refresh_members(self, guild_id):
         guild = self.resolve_guild(guild_id)
