@@ -2,10 +2,10 @@
 import argparse
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLayout,
     QLineEdit, QMainWindow, QMenu, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -235,6 +235,8 @@ class Prototype(QMainWindow):
         self.scroll.setWidget(page)
         getattr(self, ("home", "events", "people", "recruit", "finance", "stats", "settings")[index])()
         self.content.addStretch()
+        self.content.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self.scroll.verticalScrollBar().setValue(0)
 
     def heading(self, title, description, actions=()):
         row = QHBoxLayout()
@@ -304,7 +306,7 @@ class Prototype(QMainWindow):
 
     def roles_form(self):
         dialog, form = self.dialog("Каналы и права")
-        dialog.resize(525, 535)
+        dialog.resize(525, 500)
         form.addRow("Канал сборов", self.filter(["Мероприятия / сборы", "Мероприятия / капты"]))
         search = QLineEdit()
         search.setPlaceholderText("Поиск семейных ролей")
@@ -508,6 +510,11 @@ def verify(window, app):
         page = window.scroll.widget()
         assert page.minimumSizeHint().width() <= window.scroll.viewport().width(), name
         assert window.scroll.horizontalScrollBar().maximum() == 0, name
+        for chart in page.findChildren(Chart):
+            assert chart.y() + chart.height() <= chart.parentWidget().height(), name
+        vertical = window.scroll.verticalScrollBar()
+        vertical.setValue(vertical.maximum())
+        assert page.height() - vertical.value() <= window.scroll.viewport().height() + 1, name
     window.search.setText("состав")
     window.search.returnPressed.emit()
     assert window.section == 2
@@ -539,9 +546,22 @@ def main():
         args.capture.mkdir(parents=True, exist_ok=True)
         for index in range(len(PAGES)):
             window.show_page(index)
+            window.buttons[index].setFocus()
             app.processEvents()
             if not window.grab().save(str(args.capture / f"{index+1:02}.png")):
                 raise RuntimeError(f"Не удалось снять экран {PAGES[index]}")
+        for filename, method in (("08-сбор", window.event_form), ("09-премия", window.finance_form),
+                                 ("10-роли", window.roles_form)):
+            result = []
+            def capture_dialog():
+                dialog = app.activeModalWidget()
+                if dialog is not None:
+                    result.append(dialog.grab().save(str(args.capture / f"{filename}.png")))
+                    dialog.reject()
+            QTimer.singleShot(70, capture_dialog)
+            method()
+            if result != [True]:
+                raise RuntimeError(f"Не удалось снять окно {filename}")
     if not (args.capture or args.verify):
         return app.exec()
     return 0
