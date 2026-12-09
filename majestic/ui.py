@@ -12,7 +12,7 @@ from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
 from PySide6.QtCore import QDate, QDateTime, QProcess, QSettings, QSignalBlocker, Qt, QTimeZone, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCalendarWidget, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
@@ -45,38 +45,44 @@ CHANNEL_KEYS = {"public": "Канал обычных сборов", "capt": "К�
                 "stats": "Статистика", "audit": "Журнал", "voice": "Войс обычных сборов", "capt_voice": "Войс каптов"}
 ROLE_KEYS = {"family": "Участники семьи", "notify": "Уведомления обычных сборов", "capt_notify": "Уведомления каптов", "statistics": "Роли статистики", "caller": "Коллеры", "lead": "Руководство", "admin": "Администраторы"}
 STYLE = """
-QWidget { background: #18181b; color: #f4f4f5; font: 14px 'Segoe UI'; }
-QWidget#sidebar, QListWidget#navigation { background: #202024; }
-QListWidget { border: 0; outline: 0; }
-QListWidget#navigation::item { padding: 12px 14px; border-radius: 9px; }
-QListWidget#navigation::item:selected { background: #54212a; color: #ff5365; }
+QWidget { background: #15151b; color: #f4f1f5; font: 13px 'Segoe UI'; }
+QWidget#sidebar { background: #1a1a22; border-right: 1px solid #30303a; }
+QWidget#topbar { background: #191921; border-bottom: 1px solid #30303a; }
+QListWidget#navigation { background: transparent; border: 0; outline: 0; padding: 5px 0; }
+QListWidget#navigation::item { padding: 10px 11px; margin: 2px 0; border-radius: 8px; color: #c7c5d0; }
+QListWidget#navigation::item:hover { background: #292934; }
+QListWidget#navigation::item:selected { background: #402330; color: #ff94a8; font-weight: bold; }
 QLabel { background: transparent; }
-QLabel#heading { font-size: 32px; font-weight: bold; color: #ff5365; }
-QLabel#brand { font-size: 23px; font-weight: bold; color: #ff5365; }
-QLabel#title { font-size: 18px; font-weight: bold; }
-QLabel#metric { color: #ff5365; font-size: 29px; font-weight: bold; }
-QLabel#muted { color: #a1a1aa; }
-QLabel#avatar { background: #3c3c45; color: #ff5365; border-radius: 20px; font-weight: bold; }
-QFrame#card { background: #28282e; border-radius: 11px; }
-QPushButton { background: #3e3e46; border: 0; border-radius: 7px; padding: 7px 13px; }
-QPushButton#primary { background: #a72134; }
-QPushButton#day { background: #28282e; text-align: left; }
-QPushButton#selectedDay { background: #a72134; text-align: left; }
-QPushButton:hover { background: #54212a; }
-QPushButton:focus, QLineEdit:focus, QComboBox:focus { border: 1px solid #ff5365; }
-QPushButton:disabled { color: #a1a1aa; }
+QLabel#heading { font-size: 27px; font-weight: bold; color: #f4f1f5; }
+QLabel#brand { font-size: 21px; font-weight: bold; color: #fff0f3; }
+QLabel#title { font-size: 16px; font-weight: bold; }
+QLabel#metric { color: #fc4c67; font-size: 28px; font-weight: bold; }
+QLabel#muted { color: #aaa9b5; }
+QLabel#avatar { background: #3c3c45; color: #fc4c67; border-radius: 20px; font-weight: bold; }
+QFrame#card { background: #202029; border: 1px solid #343440; border-radius: 13px; }
+QPushButton { background: #2a2a36; border: 1px solid #393947; border-radius: 8px; padding: 7px 13px; }
+QPushButton:hover { background: #373746; }
+QPushButton#primary { background: #bd2644; border-color: #db3957; color: #fff; font-weight: bold; }
+QPushButton#primary:hover { background: #d63051; }
+QPushButton#day { background: #202029; text-align: left; }
+QPushButton#selectedDay { background: #bd2644; text-align: left; }
+QPushButton:focus, QLineEdit:focus, QComboBox:focus { border: 1px solid #fc7187; }
+QPushButton:disabled { color: #777783; }
 QLineEdit, QComboBox, QDateEdit, QDateTimeEdit, QSpinBox, QTextEdit {
- background: #28282e; border: 1px solid #36363e; border-radius: 7px; padding: 6px 9px;
+ background: #242430; border: 1px solid #393947; border-radius: 8px; padding: 7px 10px;
 }
+QTableWidget { background: #202029; alternate-background-color: #242430; gridline-color: #32323c; selection-background-color: #49303f; border: 0; }
+QHeaderView::section { background: #282832; color: #c7c5d0; padding: 8px 6px; border: 0; }
 QScrollArea { border: 0; }
-QScrollBar:vertical { width: 11px; background: #202024; margin: 0; }
-QScrollBar::handle:vertical { background: #616167; border-radius: 5px; min-height: 25px; }
+QScrollBar:vertical { width: 9px; background: #191921; margin: 0; }
+QScrollBar::handle:vertical { background: #565666; border-radius: 4px; min-height: 25px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QProgressBar { border: 0; background: #44444c; border-radius: 4px; }
-QProgressBar::chunk { background: #ff5365; border-radius: 4px; }
+QProgressBar::chunk { background: #fc4c67; border-radius: 4px; }
 QTabWidget::pane { border: 0; }
-QTabBar::tab { background: #3e3e46; padding: 8px 16px; margin-right: 6px; border-radius: 6px; }
-QTabBar::tab:selected { background: #a72134; }
+QTabBar::tab { background: #2a2a36; padding: 8px 16px; margin-right: 6px; border-radius: 7px; }
+QTabBar::tab:selected { background: #bd2644; }
+QToolTip { color: #f4f1f5; background: #262631; border: 1px solid #434353; padding: 5px; }
 """
 
 
@@ -221,28 +227,57 @@ class GarpiWindow(ServicePages, BaseWindow):
         shell = QHBoxLayout(root)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
+
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(234)
+        sidebar.setFixedWidth(210)
         menu = QVBoxLayout(sidebar)
-        menu.setContentsMargins(13, 18, 13, 16)
-        menu.addWidget(label("CRAMER / TEST" if test_profile else "CRAMER / 3.0", "brand"))
+        menu.setContentsMargins(14, 18, 14, 16)
+        menu.setSpacing(9)
+        menu.addWidget(label("CRAMER", "brand"))
+        menu.addWidget(label("4.0 · TEST" if test_profile else "4.0 · CONTROL CENTER", "muted"))
+        menu.addSpacing(8)
         self.server = self.combo([])
         self.server.setAccessibleName("Сервер Discord")
         menu.addWidget(self.server)
         self.server.currentIndexChanged.connect(self.select_server)
+        menu.addWidget(label("ОСНОВНЫЕ РАЗДЕЛЫ", "muted"))
         self.nav = QListWidget()
         self.nav.setObjectName("navigation")
+        self.nav.setAccessibleName("Основные разделы")
         self.nav.addItems(list(NAVIGATION))
         menu.addWidget(self.nav, 1)
-        self.discord_badge = label(self.status, "muted")
-        self.telegram_badge = label(self.telegram_status, "muted")
-        menu.addWidget(self.discord_badge)
-        menu.addWidget(self.telegram_badge)
         shell.addWidget(sidebar)
+
+        workspace = QWidget()
+        workspace_layout = QVBoxLayout(workspace)
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
+        workspace_layout.setSpacing(0)
+        topbar = QWidget()
+        topbar.setObjectName("topbar")
+        topbar.setFixedHeight(64)
+        top_layout = QHBoxLayout(topbar)
+        top_layout.setContentsMargins(18, 9, 20, 9)
+        top_layout.setSpacing(12)
+        self.global_search = QLineEdit()
+        self.global_search.setMaximumWidth(440)
+        self.global_search.setPlaceholderText("Поиск по разделам и настройкам  ·  Ctrl+K")
+        self.global_search.setAccessibleName("Глобальный поиск разделов")
+        self.global_search.returnPressed.connect(self.find_page)
+        top_layout.addWidget(self.global_search, 1)
+        top_layout.addStretch(1)
+        self.discord_badge = label(f"● Discord · {self.status}", "muted")
+        self.telegram_badge = label(f"● Telegram · {self.telegram_status}", "muted")
+        top_layout.addWidget(self.discord_badge)
+        top_layout.addWidget(self.telegram_badge)
+        top_layout.addWidget(self.button("Настройки", lambda: self.go("Центр настроек")))
+        workspace_layout.addWidget(topbar)
+
         self.stack = QStackedWidget()
-        shell.addWidget(self.stack, 1)
+        workspace_layout.addWidget(self.stack, 1)
+        shell.addWidget(workspace, 1)
         self.setCentralWidget(root)
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=self.global_search.setFocus)
         self.layouts = {}
         self.bodies = {}
         for page in PAGES:
@@ -319,6 +354,22 @@ class GarpiWindow(ServicePages, BaseWindow):
     def owner_access(self):
         return self.smoke or bool(self.status == "Подключён" and
                                   self.inventory.get(self.current_guild(), {}).get("owner_access"))
+
+    def find_page(self):
+        query = self.global_search.text().strip().casefold()
+        if not query:
+            return
+        matches = [page for page in PAGES if query in page.casefold()]
+        if matches:
+            self.go(matches[0])
+            self.global_search.setToolTip(f"Открыт раздел: {matches[0]}")
+            return
+        groups = [group for group in NAVIGATION if query in group.casefold()]
+        if groups:
+            self.go(NAVIGATION[groups[0]][0])
+            self.global_search.setToolTip(f"Открыт раздел: {groups[0]}")
+            return
+        self.global_search.setToolTip("Раздел не найден. Попробуйте другое название.")
 
     def navigate(self, index):
         if index >= 0:
@@ -519,8 +570,8 @@ class GarpiWindow(ServicePages, BaseWindow):
             return
         self.discord_badge.setText(f"● Discord · {self.status}")
         self.telegram_badge.setText(f"● Telegram · {self.telegram_status}")
-        self.discord_badge.setStyleSheet("color:#4ee38a" if self.status == "Подключён" else "")
-        self.telegram_badge.setStyleSheet("color:#4ee38a" if self.telegram_status == "Подключён" else "")
+        self.discord_badge.setStyleSheet("color:#9be1c3" if self.status == "Подключён" else "color:#aaa9b5")
+        self.telegram_badge.setStyleSheet("color:#9be1c3" if self.telegram_status == "Подключён" else "color:#aaa9b5")
         page = PAGES[self.stack.currentIndex()]
         if page == "Главная":
             self.draw_home()
