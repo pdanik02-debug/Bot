@@ -9,6 +9,7 @@ from PySide6.QtGui import QDesktopServices, QPainter, QPixmap
 from PySide6.QtWidgets import (QDateEdit, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                               QTabWidget, QVBoxLayout, QWidget)
 
+from .compact_stats import CompactTrend, RoundAvatar
 from .recruitment_stats import UNKNOWN, ratio, statistics_csv
 from .workspace import date_bounds, month_window
 
@@ -84,7 +85,7 @@ class RecruitmentPages:
                 layout.addWidget(self.recruit_people_search)
             if name == "Статистика":
                 grouping = horizontal(layout)
-                self.recruit_group = self.combo([("Автоматически", None), ("По дням", "daily"), ("По месяцам", "monthly")])
+                self.recruit_group = self.combo([("По дням", "daily"), ("По месяцам", "monthly")])
                 self.recruit_group.setAccessibleName("Группировка графиков")
                 grouping.addWidget(self.recruit_group)
                 grouping.addStretch()
@@ -155,7 +156,7 @@ class RecruitmentPages:
         status = self.recruit_filter.currentData()
         # Keep a rendered page intact during unrelated periodic refreshes.
         group = self.recruit_group.currentData()
-        monthly = group == "monthly" or group is None and self.recruit_period.currentData() == "all"
+        monthly = group == "monthly"
         report = self.store.recruitment_report(guild, start, end, monthly=monthly)
         snapshot = (guild, name, start, end, monthly, query, people_query,
                     status, self.recruit_pages.get(name), rows, report)
@@ -225,13 +226,19 @@ class RecruitmentPages:
     def recruit_overview(self, layout, report, people):
         from .ui import frame, horizontal, label
         values = report["overall"]
-        for offset in range(0, len(COUNTS), 3):
-            row = horizontal(layout)
-            for title, key in COUNTS[offset:offset+3]:
-                self.metric_card(row, title, values[key])
-        row = horizontal(layout)
-        for title, key in (("Процент принятия", "acceptance"), ("Процент удержания", "retention")):
-            self.metric_card(row, title, rate(values[key]))
+        groups = (("Заявки", ("total", "waiting", "decided")),
+                  ("Результаты", ("accepted", "rejected", "interviews", "acceptance")),
+                  ("Удержание", ("retained", "left", "unknown", "retention")))
+        field_names = dict((key, title) for title, key in COUNTS) | {
+            "acceptance": "Принятие", "retention": "Удержание"}
+        for title, fields in groups:
+            card, content = frame()
+            content.addWidget(label(title, "title"))
+            row = horizontal(content)
+            for key in fields:
+                item = label(f"{field_names[key]}\n{rate(values[key]) if key in ('acceptance', 'retention') else values[key]}")
+                row.addWidget(item, 1)
+            layout.addWidget(card)
         layout.addWidget(self.button("Экспорт CSV", lambda: self.export_recruiters(people)))
         layout.addWidget(label("На графиках показаны до 14 последних периодов с записями. Удержание — текущий статус когорт по дате принятия.", "muted"))
         for title, field in (("Динамика поданных заявок", "total"), ("Принято по периодам", "accepted"),
@@ -368,19 +375,29 @@ class RecruitmentPages:
         period = self.store.recruitment_report(guild, start, end)
         person = next((p for p in period["people"] if p["member"] == item["member"]), item)
         history = list(period["history"].get(item["member"], {}).values())
-        dialog, form = self.form_dialog(person["name"], size=(700, 650))
-        photo = label(person["name"][:2].upper(), "avatar")
+        dialog, form = self.form_dialog(person["name"], size=(660, 540))
+        photo = RoundAvatar(person["name"][:2].upper(), objectName="avatar")
         photo.setFixedSize(40, 40)
         photo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.show_avatar(photo, person.get("avatar") or "")
         form.addRow(photo, label(person["name"], "title"))
-        for title, value in (("Discord ID", item["member"]), ("Static ID", person.get("static")),
-                             ("Должность", person.get("rank"))):
-            form.addRow(title, label(value or "—"))
-        for title, key in COUNTS[1:]:
-            form.addRow(title, label(person.get(key, 0)))
-        for title, key in (("Процент принятия", "acceptance"), ("Процент удержания", "retention")):
-            form.addRow(title, label(rate(person.get(key))))
+        form.addRow(label(f"Static ID: {person.get('static') or '—'} · {person.get('rank') or 'Должность не указана'}", "muted"))
+        form.addRow(self.button("Дополнительная информация",
+                                lambda: self.warn(f"Discord ID: {item['member']}")))
+        names = (("Рассмотрено", "decided"), ("Принято", "accepted"), ("Отказано", "rejected"),
+                 ("Интервью", "interviews"), ("В семье", "retained"), ("Вне семьи", "left"),
+                 ("Неизвестно", "unknown"), ("Принятие", "acceptance"), ("Удержание", "retention"))
+        compact = QWidget()
+        cells = QGridLayout(compact)
+        cells.setContentsMargins(0, 0, 0, 0)
+        from .ui import frame
+        for idx, (title, key) in enumerate(names):
+            card, box = frame()
+            value = rate(person.get(key)) if key in ("acceptance", "retention") else person.get(key, 0)
+            box.addWidget(label(title, "muted"))
+            box.addWidget(label(str(value), "title"))
+            cells.addWidget(card, idx//3, idx%3)
+        form.addRow(compact)
         duration = person.get("mean_seconds")
         form.addRow("Среднее время рассмотрения", label(f"{duration/60:.1f} мин" if duration is not None else "Нет данных"))
         form.addRow("Проведено интервью", label(person.get("finished") or "Нет данных о завершении интервью"))
@@ -389,7 +406,8 @@ class RecruitmentPages:
             if row["actor"] == item["member"] and row["decided"] and start <= row["decided"] < end:
                 date = self.local_date(row["decided"]).strftime("%Y-%m-%d")
                 timeline[date] = timeline.get(date, 0) + 1
-        form.addRow("Динамика решений", self.recruit_chart([(key[5:], val) for key, val in sorted(timeline.items())]))
+        form.addRow(label("Динамика · решения по датам", "title"))
+        form.addRow(CompactTrend([(key[5:], val) for key, val in sorted(timeline.items())]))
         if applications and (start, end) != (0, 2**62):
             form.addRow(self.button("Вся история рекрутера",
                                     lambda: self.recruiter_profile(guild, item, 0, 2**62)))

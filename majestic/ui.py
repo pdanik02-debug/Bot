@@ -26,6 +26,7 @@ from .widgets import ChoiceBox, MultiChoice, LIST_STYLE, PageDateEdit, PageDateT
 from .bot import STATES
 from .workspace import attendance_rate, date_bounds, month_window, percentage
 from .service_ui import ServicePages
+from .remote_desktop import RemoteActions, RemoteDesktop
 from .family_ui import FAMILY, FamilyPage
 
 PAGES = ("Главная", "Сборы", "Календарь", "Состав семьи", "Коллеры",
@@ -192,7 +193,7 @@ class Bars(QWidget):
                 painter.drawText(x, height + 21, key)
 
 
-class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
+class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
     def __init__(self, store, directory, *, smoke=False, test_profile=None):
         QMainWindow.__init__(self)
         self.smoke = smoke
@@ -313,6 +314,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         self.setup_recruitment()
         self.setup_design()
         self.setup_connections()
+        self.setup_remote_connection()
         self.setup_settings()
         self.setup_logs()
         self.setup_settings_center()
@@ -337,7 +339,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         self.timer = QTimer(self, interval=5000)
         self.timer.timeout.connect(self.refresh)
         self.timer.start()
-        if not smoke and sys.platform == "win32":
+        if not smoke and sys.platform == "win32" and not self.preferences.value("remote_address", ""):
             if self.preferences.value("autostart_bot", False, type=bool):
                 QTimer.singleShot(0, self.start_bot)
             elif not self.preferences.value("setup_shown", False, type=bool):
@@ -580,6 +582,8 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         row.addWidget(self.button("Экспорт отчёта", self.export_diagnostics))
 
     def run_diagnostics(self):
+        if getattr(self, "remote_connection", None):
+            return self.poll_remote()
         from .diagnostics import CHECKS, local_diagnostics
         guild = self.current_guild()
         for widget in self.diagnostic_labels.values():
@@ -604,6 +608,13 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
                         lambda _: None, operation="Экспорт диагностики")
 
     def network(self, make, done=lambda _: None, error=None, *, operation=""):
+        if connection := getattr(self, "remote_connection", None):
+            def completed(result):
+                self.store.cache.clear()
+                done(result)
+            self.submit(lambda: asyncio.run(make(RemoteActions(connection))), completed,
+                        on_error=error, operation=operation)
+            return
         worker = self.worker
         if not worker or not worker.loop or not worker.bot:
             QMessageBox.information(self, SERVICE, "Сначала подключите Discord-бота.")
@@ -966,7 +977,14 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         elif period:
             today = datetime.now(self.zone()).date()
             since, until = date_bounds(today-timedelta(days=period-1), today, self.zone().key)
-        events = self.store.analytics(guild, since, until)
+        events = []
+        for row in self.store.analytics(guild, since, until):
+            current = dict(row)
+            if row["state"] == "completed":
+                possible, attended, marks = self.store.event_scope(row["id"])
+                current.update(eligible=possible or 0, present=attended or 0,
+                               scope_known=possible is not None, marks=marks)
+            events.append(current)
         events_by_caller = {}
         for event in events:
             events_by_caller.setdefault(event["organizer"], []).append(event)
@@ -992,8 +1010,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             output.sort(key=lambda pair: len(pair[1]), reverse=True)
         elif sort == "rate":
             output.sort(key=lambda pair: pair[2] if pair[2] is not None else -1, reverse=True)
-        with self.store.db() as db:
-            activity = dict(db.execute("SELECT actor,MAX(stamp) FROM action_log WHERE guild=? GROUP BY actor", (guild,)))
+        activity = self.store.activity_by_actor(guild)
         for player, owned, rate in output:
             counts = Counter(row["state"] for row in owned)
             stat = player["static_id"] or "—"
@@ -1002,7 +1019,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             subtitle = (f"{player['rank']} · Статик: {stat} · Последняя активность: {stamp} · "
                         f"Создано: {len(owned)} · Проведено: {counts['completed']} · Отменено: {counts['cancelled']}")
             self.row_card(content, player["nickname"] or player["name"], subtitle, percentage(rate),
-                          lambda name=player["name"], rows=owned: self.caller_dialog(name, rows),
+                          lambda profile=player, rows=owned: self.caller_dialog(profile, rows),
                           player["avatar"])
         if not output:
             content.addWidget(label("Коллеры не найдены.", "muted"))
@@ -1269,9 +1286,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
                   if row["eligible"] and row["state"] == "completed"]
         eligible, present = len(period), sum(row["present"] for row in period)
         owned = [item for item in self.store.analytics(player["guild"], start, end-1) if item["organizer"] == player["member"]]
-        with self.store.db() as db:
-            activity = db.execute("SELECT MAX(stamp) FROM action_log WHERE guild=? AND actor=?",
-                                  (player["guild"], player["member"])).fetchone()[0]
+        activity = self.store.activity_by_actor(player["guild"]).get(player["member"])
         for title, value in (("Доступно сборов", eligible), ("Посетил", present),
                              ("Обычные сборы", sum(row["present"] for row in period if row["event_type"]=="regular")),
                              ("Капты", sum(row["present"] for row in period if row["event_type"]=="capt"))):
@@ -1328,21 +1343,47 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
                 form.addRow(self.button("Удалить посещение", lambda event=row["id"], title=row["title"]: remove(event, title)))
         dialog.exec()
 
-    def caller_dialog(self, name, events):
-        dialog, form = self.form_dialog(name)
-        form.addRow(label(f"Средняя явка · {percentage(attendance_rate(events))}", "title"))
+    def caller_dialog(self, profile, events):
+        from .compact_stats import CompactTrend, RoundAvatar
+        name = profile["nickname"] or profile["name"]
+        dialog, form = self.form_dialog(name, size=(690, 540))
+        avatar = RoundAvatar(name[:1].upper(), objectName="avatar")
+        avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        avatar.setFixedSize(40, 40)
+        self.show_avatar(avatar, profile["avatar"] or "")
+        form.addRow(avatar, label(name, "title"))
+        form.addRow(label(f"Static ID: {profile['static_id'] or '—'} · {profile['rank'] or 'Коллер'}", "muted"))
         completed = [row for row in events if row["state"] == "completed"]
-        counts = Counter(row["event_type"] for row in events)
-        form.addRow("Обычные сборы", label(str(counts["regular"])))
-        form.addRow("Капты", label(str(counts["capt"])))
-        form.addRow("Фактические отметки", label(str(sum(row["present"] for row in completed))))
-        chart = Bars()
-        chart.set_data([(self.local_date(row["completed_at"] or row["starts"]).strftime("%d.%m"),
-                         row["present"]/row["eligible"] if row["eligible"] else 0) for row in completed])
-        form.addRow(chart)
-        for row in events[::-1]:
-            form.addRow(self.button(f"{row['title']} · {self.event_subtitle(row)}",
-                                    lambda event=row["id"]: self.event_dialog(event)))
+        unique = set().union(*(row["marks"] for row in completed))
+        possible = sum(row["eligible"] for row in completed)
+        attended = sum(row["present"] for row in completed)
+        cards = (("Проведено", len(completed)), ("Обычные сборы", sum(r["event_type"] == "regular" for r in completed)),
+                 ("Капты", sum(r["event_type"] == "capt" for r in completed)),
+                 ("Средняя явка", percentage(attended/possible if possible else None)),
+                 ("Посещений", sum(len(row["marks"]) for row in completed)), ("Уникальных посетителей", len(unique)))
+        for offset in (0, 3):
+            row = QWidget()
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(0, 0, 0, 0)
+            for title, value in cards[offset:offset+3]:
+                self.metric_card(layout, title, value)
+            form.addRow(row)
+        unknown = sum(not row["scope_known"] for row in completed)
+        form.addRow(label(f"{attended} из {possible} возможных посещений · без снимка: {unknown}", "muted"))
+        form.addRow(label("Явка · последние 6 мероприятий с достоверным снимком", "title"))
+        items = sorted((row for row in completed if row["eligible"]), key=lambda row: row["starts"])
+        form.addRow(CompactTrend([(self.local_date(row["starts"]).strftime("%d.%m\n%H:%M"),
+                                    row["present"]*100/row["eligible"]) for row in items], percent=True))
+        if not completed:
+            form.addRow(label("Завершённых мероприятий за период нет.", "muted"))
+        for row in completed:
+            card, copy = frame()
+            copy.addWidget(label(row["title"], "title"))
+            kind = "Капт" if row["event_type"] == "capt" else "Обычный сбор"
+            copy.addWidget(label(f"{kind} · {self.local_date(row['starts']):%d.%m.%Y %H:%M} · "
+                                 f"Посещений: {len(row['marks'])} · Явка: {percentage(attendance_rate([row]))}", "muted"))
+            copy.addWidget(self.button("Открыть мероприятие", lambda event=row["id"]: self.event_dialog(event)))
+            form.addRow(card)
         dialog.exec()
 
     def setup_stats(self):
@@ -2109,7 +2150,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         worker = self.worker
         if self.exit_requested:
             return
-        if not worker or not worker.loop or not worker.bot:
+        if not getattr(self, "remote_connection", None) and (not worker or not worker.loop or not worker.bot):
             if not quiet:
                 self.channel_note.setText("Подключите Discord для синхронизации.")
             return
@@ -2278,7 +2319,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             self.warn("Для разделов требуются разные каналы.")
             return
 
-        if not self.worker or self.status != "Подключён":
+        if (not self.worker and not getattr(self, "remote_connection", None)) or self.status != "Подключён":
             self.guided_warning("Discord-бот не подключён. Привязки остаются сохранёнными.",
                                 "Подключения", lambda: self.go("Подключения"))
             return
@@ -2323,7 +2364,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             self.guided_warning("Выберите сервер, для которого сохранены настройки.", "Выбрать сервер",
                                 lambda: self.server.setFocus())
             return False
-        if not self.worker or self.status != "Подключён":
+        if (not self.worker and not getattr(self, "remote_connection", None)) or self.status != "Подключён":
             self.guided_warning("Discord-бот не подключён.", "Подключения", lambda: self.go("Подключения"))
             return False
         saved_routes = self.store.settings(guild)["channels"]
@@ -2735,6 +2776,8 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         self.style_preview()
 
     def style_upload(self, key):
+        if getattr(self, "remote_connection", None):
+            return self.warn("Локальные файлы оформления следует перенести на VPS при установке.")
         import hashlib
         from PySide6.QtGui import QImageReader
         path, _ = QFileDialog.getOpenFileName(self, "Изображение", "", "Изображения (*.png *.jpg *.jpeg *.webp)")
@@ -2908,6 +2951,8 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             self.backup_snapshot(target)
 
     def backup_settings(self):
+        if getattr(self, "remote_connection", None):
+            return self.warn("Резервные копии серверной базы управляются на VPS.")
         dialog, form = self.form_dialog("Резервное копирование")
         auto = QCheckBox("Создавать одну копию в день при запуске")
         auto.setChecked(self.preferences.value("daily_backup", False, type=bool))
@@ -2920,6 +2965,8 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             self.settings_status.setText("Параметры резервного копирования сохранены.")
 
     def restore_database(self):
+        if getattr(self, "remote_connection", None):
+            return self.warn("Восстановление серверной базы выполняется на VPS после остановки службы.")
         if not self.owner_access():
             self.warn("Восстановление доступно владельцу Cramer.")
             return
@@ -3077,17 +3124,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
     def audit_rows(self):
         guild = self.current_guild()
         members = {row["member"]: dict(row) for row in self.store.directory(guild)}
-        with self.store.db() as db:
-            rows = db.execute("""
-                SELECT a.*,e.title,COALESCE(dp.nickname,d.name,m.name,'Cramer') actor_name,
-                       COALESCE(dp.static_id,p.static_id,'') static_id,COALESCE(d.avatar,'') avatar
-                FROM action_log a LEFT JOIN events e ON e.id=a.event AND e.guild=a.guild
-                LEFT JOIN directory_members d ON d.guild=a.guild AND d.member=a.actor
-                LEFT JOIN members m ON m.guild=a.guild AND m.member=a.actor
-                LEFT JOIN profiles p ON p.guild=a.guild AND p.member=a.actor
-                LEFT JOIN discord_profiles dp ON dp.guild=a.guild AND dp.member=a.actor
-                WHERE a.guild=? ORDER BY a.id DESC LIMIT 150
-            """, (guild,)).fetchall()
+        rows = self.store.audit_details(guild)
         return [(dict(row), members.get(row["actor"])) for row in rows]
 
     def log_entries(self):

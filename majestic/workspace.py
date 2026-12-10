@@ -232,6 +232,23 @@ class WorkspaceData:
             db.execute(statement)
         db.execute("PRAGMA user_version=17")
 
+    def activity_by_actor(self, guild):
+        with self.db() as db:
+            return dict(db.execute("SELECT actor,MAX(stamp) FROM action_log WHERE guild=? GROUP BY actor", (guild,)))
+
+    def audit_details(self, guild):
+        with self.db() as db:
+            return db.execute("""
+                SELECT a.*,e.title,COALESCE(dp.nickname,d.name,m.name,'Cramer') actor_name,
+                       COALESCE(dp.static_id,p.static_id,'') static_id,COALESCE(d.avatar,'') avatar
+                FROM action_log a LEFT JOIN events e ON e.id=a.event AND e.guild=a.guild
+                LEFT JOIN directory_members d ON d.guild=a.guild AND d.member=a.actor
+                LEFT JOIN members m ON m.guild=a.guild AND m.member=a.actor
+                LEFT JOIN profiles p ON p.guild=a.guild AND p.member=a.actor
+                LEFT JOIN discord_profiles dp ON dp.guild=a.guild AND dp.member=a.actor
+                WHERE a.guild=? ORDER BY a.id DESC LIMIT 150
+            """, (guild,)).fetchall()
+
     def event_scope(self, event, *, role=None, member=None):
         from .attendance_scope import scope_totals
         with self.db() as db:

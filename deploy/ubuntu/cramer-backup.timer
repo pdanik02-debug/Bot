@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Cramer Helper SQLite snapshot
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

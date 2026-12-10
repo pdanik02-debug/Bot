@@ -121,6 +121,17 @@ def capture(folder, width, height):
         modal("10-finance", lambda: window.bonus_dialog(row), finance=True)
         window.go("История")
         shot("11-history")
+        window.go("Коллеры")
+        shot("12-callers")
+        player = dict(store.directory(guild, callers=True)[0])
+        history = []
+        for event in store.analytics(guild):
+            possible, attended, marks = store.event_scope(event["id"])
+            history.append(dict(event) | dict(eligible=possible or 0, present=attended or 0,
+                                              scope_known=possible is not None, marks=marks))
+        modal("13-caller-profile", lambda: window.caller_dialog(player, history))
+        window.go("Подключения")
+        shot("14-server-connection")
         window.hide()
         print(f"PASS: {app.platformName()}, DPR {window.devicePixelRatio():.2f}")
 

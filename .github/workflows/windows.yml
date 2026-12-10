@@ -120,10 +120,18 @@ jobs:
         with:
           python-version: '3.12'
       - run: python scripts/load_test.py > load-results.json
+      - name: Подготовить пакет Ubuntu
+        if: startsWith(github.ref, 'refs/tags/v4.0.0-rc.')
+        run: |
+          git archive HEAD majestic deploy/ubuntu scripts/server_backup.py | gzip -n > CramerHelper-Ubuntu.tar.gz
+          sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
       - uses: actions/upload-artifact@v4
         with:
           name: cramer-release-load
-          path: load-results.json
+          path: |
+            load-results.json
+            CramerHelper-Ubuntu.tar.gz
+            SHA256SUMS-Ubuntu.txt
 
   release:
     if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.')
@@ -146,4 +154,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" release/* --verify-tag --generate-notes --prerelease
+          if ! git_error=$(gh release create "$RELEASE_TAG" release/* --verify-tag --generate-notes --prerelease 2>&1); then
+            echo "$git_error"
+            summary=$(printf %s "$git_error" | tail -1)
+            echo "::error::$summary"
+            exit 1
+          fi
