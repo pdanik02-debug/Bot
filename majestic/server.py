@@ -1,0 +1,183 @@
+"""Headless single-instance Cramer process for a dedicated Linux host."""
+import argparse
+import asyncio
+from contextlib import contextmanager
+import hashlib
+import discord
+import hmac
+import logging
+import os
+from pathlib import Path
+import signal
+import ssl
+import time
+
+from aiohttp import web
+
+from .bot import FamilyBot
+from .discord_desktop import DiscordDesktopActions
+from .server_api import ACTIONS, PROTOCOL, READS, VERSION, WRITES, pack, unpack
+from .store import Store
+from .test_profile import TestProfile
+
+LOG = logging.getLogger(__name__)
+
+
+@contextmanager
+def token_lock(directory, token):
+    import fcntl
+
+    path = directory / (".discord-" + hashlib.sha256(token.encode()).hexdigest() + ".lock")
+    with path.open("a") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("Этот токен уже используется в данном каталоге блокировок.") from None
+        yield
+
+
+class Server(DiscordDesktopActions):
+    def __init__(self, store, secret, profile=None):
+        self.store = store
+        self.secret = secret
+        self.test_profile = profile
+        self.started = time.monotonic()
+        self.state = "Остановлен"
+        self.bot = None
+
+    def app(self):
+        @web.middleware
+        async def authenticate(request, handler):
+            expected = ("Bearer " + self.secret).encode()
+            presented = request.headers.get("Authorization", "").encode()
+            if not hmac.compare_digest(presented, expected):
+                raise web.HTTPUnauthorized()
+            return await handler(request)
+
+        app = web.Application(middlewares=[authenticate], client_max_size=12 * 1024 * 1024)
+        app.router.add_get("/v1/health", self.health)
+        app.router.add_post("/v1/rpc", self.rpc)
+        return app
+
+    async def health(self, _):
+        latest = max((item.stat().st_mtime for item in self.store.path.parent.glob("backups/*.sqlite3")), default=0)
+        return web.json_response(pack(dict(protocol=PROTOCOL, version=VERSION, discord=self.state,
+                                           uptime=round(time.monotonic()-self.started), last_backup=int(latest))))
+
+    async def rpc(self, request):
+        try:
+            version, kind, method, args, kwargs = unpack(await request.json())
+            if version != PROTOCOL or not isinstance(args, list) or not isinstance(kwargs, dict):
+                raise ValueError("Версии клиента и API несовместимы.")
+            allowed = {"read": READS, "write": WRITES, "discord": ACTIONS}.get(kind, ())
+            if method not in allowed:
+                raise ValueError("Операция API недоступна.")
+            if self.test_profile and kind == "write":
+                guild = args[0] if args else kwargs.get("guild")
+                if guild != self.test_profile.guild_id:
+                    raise ValueError("Запись вне TEST-сервера недоступна.")
+            if kind == "discord":
+                if method == "update_bot_identity":
+                    avatar = args[2] if len(args) > 2 else kwargs.get("avatar")
+                    if avatar is not None and (not isinstance(avatar, bytes) or len(avatar)>8*1024*1024):
+                        raise ValueError("Недопустимый размер изображений профиля.")
+                if not self.bot:
+                    raise ValueError("Discord ещё подключается.")
+                value = await getattr(self, method)(*args, **kwargs)
+            else:
+                value = await asyncio.to_thread(getattr(self.store, method), *args, **kwargs)
+            return web.json_response(pack(value))
+        except ValueError as error:
+            return web.json_response(pack({"error": str(error)}), status=409)
+        except (TypeError, KeyError):
+            return web.json_response(pack({"error": "Неверные параметры запроса."}), status=409)
+        except Exception as error:
+            LOG.error("Ошибка операции API (%s)", type(error).__name__)
+            raise web.HTTPInternalServerError() from None
+
+
+async def refresh_directory(service):
+    while True:
+        await asyncio.sleep(240)
+        bot = service.bot
+        if bot and bot.is_ready():
+            for guild in bot.guilds:
+                if service.test_profile and guild.id != service.test_profile.guild_id:
+                    continue
+                try:
+                    if await bot.call("guild_enabled", guild.id):
+                        await service.sync_directory(guild)
+                except (ValueError, OSError, discord.DiscordException):
+                    LOG.warning("Синхронизация состава задержана")
+
+
+async def serve(args, token, secret, profile):
+    path = args.database.resolve()
+    if profile:
+        profile.check_database(path)
+    service = Server(Store(path), secret, profile)
+    ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
+    ssl_context.load_cert_chain(args.cert, args.key)
+    runner = web.AppRunner(service.app(), access_log=None)
+    await runner.setup()
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+    async with FamilyBot(service.store, lambda state: setattr(service, "state", state),
+                         test_guild=profile.guild_id if profile else None) as bot:
+        try:
+            service.bot = bot
+            await web.TCPSite(runner, args.host, args.port, ssl_context=ssl_context).start()
+            service.state = "Подключение"
+            start = profile.connect(bot, token, reconnect=True) if profile else bot.start(token, reconnect=True)
+            gateway = asyncio.create_task(start)
+            shutdown = asyncio.create_task(stop.wait())
+            directory_refresh = asyncio.create_task(refresh_directory(service))
+            try:
+                done, _ = await asyncio.wait((gateway, shutdown), return_when=asyncio.FIRST_COMPLETED)
+                if gateway in done:
+                    await gateway
+                    raise RuntimeError("Discord-соединение неожиданно завершилось.")
+            finally:
+                await bot.close()
+                gateway.cancel()
+                shutdown.cancel()
+                directory_refresh.cancel()
+                await asyncio.gather(gateway, shutdown, directory_refresh, return_exceptions=True)
+        finally:
+            await runner.cleanup()
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--database", type=Path, required=True)
+    parser.add_argument("--lock-dir", type=Path, required=True)
+    parser.add_argument("--cert", type=Path, required=True)
+    parser.add_argument("--key", type=Path, required=True)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8443)
+    parser.add_argument("--test-guild", type=int)
+    parser.add_argument("--test-bot", type=int)
+    args = parser.parse_args()
+    if bool(args.test_guild) != bool(args.test_bot):
+        parser.error("Для TEST укажите одновременно --test-guild и --test-bot.")
+    profile = TestProfile(args.test_guild, args.test_bot) if args.test_guild else None
+    credential_dir = Path(os.environ["CREDENTIALS_DIRECTORY"])
+    token = (credential_dir / "discord-token").read_text().strip()
+    secret = (credential_dir / "owner-key").read_text().strip()
+    if not token or len(secret) < 43 or not secret.isascii():
+        parser.error("Нужны токен Discord и отдельный ключ владельца не короче 43 символов.")
+    logging.basicConfig(level=logging.INFO)
+    with token_lock(args.lock_dir, token):
+        try:
+            asyncio.run(serve(args, token, secret, profile))
+        except Exception as error:
+            LOG.error("Сервер остановлен (%s)", type(error).__name__)
+            raise SystemExit(1) from None
+
+
+if __name__ == "__main__":
+    main()

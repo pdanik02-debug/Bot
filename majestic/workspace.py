@@ -62,15 +62,19 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 16:
+            if version == 17:
                 return
             path = Path(self.path)
             if version >= 9 or db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
                     "SELECT 1 FROM settings LIMIT 1").fetchone():
                 release = "3.0" if version >= 15 else "2.6" if version >= 14 else "2.5" if version >= 13 else "2.2"
                 self.backup(path.with_name(f"{path.name}.pre-{release}-{time.time_ns()}.sqlite3"))
+            if version == 16:
+                self._version_final_polish(db)
+                return
             if version == 15:
                 self._version_recruitment_drafts(db)
+                self._version_final_polish(db)
                 return
             if version == 14:
                 db.execute("""UPDATE replacement_offers SET state='expired'
@@ -79,6 +83,7 @@ class WorkspaceData:
                                         "(SELECT 1 FROM guild_registry g WHERE g.guild=events.guild AND g.disabled=1)").fetchall():
                     self._rebalance(db, event)
                 self._version_recruitment_drafts(db)
+                self._version_final_polish(db)
                 return
             for statement in (*DDL, *GUILD_SCHEMA):
                 db.execute(statement)
@@ -212,6 +217,42 @@ class WorkspaceData:
             for (event,) in db.execute("SELECT id FROM events WHERE state='completed'").fetchall():
                 self.freeze_finance(db,event)
             self._version_recruitment_drafts(db)
+            self._version_final_polish(db)
+
+    @staticmethod
+    def _version_final_polish(db):
+        for statement in (
+            "CREATE TABLE IF NOT EXISTS directory_freshness(guild INTEGER PRIMARY KEY, stamp INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS attendance_capture(event INTEGER PRIMARY KEY REFERENCES events, state TEXT NOT NULL)",
+            """CREATE TABLE IF NOT EXISTS attendance_scope(event INTEGER REFERENCES events,
+                member INTEGER NOT NULL, roles TEXT NOT NULL, PRIMARY KEY(event,member))""",
+            """CREATE TABLE IF NOT EXISTS application_lifecycle(application INTEGER PRIMARY KEY REFERENCES recruitment,
+                interview_finished INTEGER, archived INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0)""",
+        ):
+            db.execute(statement)
+        db.execute("PRAGMA user_version=17")
+
+    def activity_by_actor(self, guild):
+        with self.db() as db:
+            return dict(db.execute("SELECT actor,MAX(stamp) FROM action_log WHERE guild=? GROUP BY actor", (guild,)))
+
+    def audit_details(self, guild):
+        with self.db() as db:
+            return db.execute("""
+                SELECT a.*,e.title,COALESCE(dp.nickname,d.name,m.name,'Cramer') actor_name,
+                       COALESCE(dp.static_id,p.static_id,'') static_id,COALESCE(d.avatar,'') avatar
+                FROM action_log a LEFT JOIN events e ON e.id=a.event AND e.guild=a.guild
+                LEFT JOIN directory_members d ON d.guild=a.guild AND d.member=a.actor
+                LEFT JOIN members m ON m.guild=a.guild AND m.member=a.actor
+                LEFT JOIN profiles p ON p.guild=a.guild AND p.member=a.actor
+                LEFT JOIN discord_profiles dp ON dp.guild=a.guild AND dp.member=a.actor
+                WHERE a.guild=? ORDER BY a.id DESC LIMIT 150
+            """, (guild,)).fetchall()
+
+    def event_scope(self, event, *, role=None, member=None):
+        from .attendance_scope import scope_totals
+        with self.db() as db:
+            return scope_totals(db, event, role=role, member=member)
 
     @staticmethod
     def _version_recruitment_drafts(db):
@@ -273,7 +314,7 @@ class WorkspaceData:
                               WHERE json_extract(settings.data,'$.rank_priorities_enabled')
                               ORDER BY priority.key LIMIT 1),d.rank) AS rank,
                     COALESCE(o.nickname,dp.nickname,p.nickname) AS nickname,COALESCE(o.static_id,dp.static_id,p.static_id) AS static_id,
-                    COALESCE(o.real_name,dp.real_name,'') AS real_name,dp.member IS NOT NULL AS synced,
+                    COALESCE(o.real_name,dp.real_name,'') AS real_name,dp.member IS NOT NULL AS synced,COALESCE(dp.roles,'{}') AS roles,
                     (SELECT count(*) FROM participation p JOIN events e ON e.id=p.event
                      WHERE e.guild=d.guild AND e.state='completed' AND p.member=d.member
                      AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)) AS eligible,
@@ -296,6 +337,7 @@ class WorkspaceData:
             if replace:
                 db.execute("DELETE FROM directory_members WHERE guild=?", (guild,))
                 db.execute("INSERT OR IGNORE INTO directory_snapshots VALUES(?)", (guild,))
+                db.execute("INSERT OR REPLACE INTO directory_freshness VALUES(?,?)", (guild, int(time.time())))
             else:
                 db.executemany("DELETE FROM directory_members WHERE guild=? AND member=?",
                                ((guild, member) for member in departed))
@@ -342,6 +384,7 @@ class WorkspaceData:
                 LEFT JOIN discord_profiles dp ON dp.guild=e.guild AND dp.member=e.organizer
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=e.organizer
                 WHERE (:guild IS NULL OR e.guild=:guild) AND EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)=:trash
+                  AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
                 ORDER BY e.starts,e.id
             """, {"guild": guild, "trash": trash, "role": role}).fetchall()
 
@@ -378,6 +421,27 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("INSERT OR REPLACE INTO profile_overrides VALUES(?,?,?,?,?)",
                        (guild, member, nickname or None, static_id or None, real_name or None))
+
+    def family_history(self, guild, member):
+        with self.db() as db:
+            return db.execute("""SELECT stamp, actor, action FROM action_log WHERE guild=? AND
+                                 (actor=? OR action LIKE ?) ORDER BY id DESC LIMIT 150""",
+                              (guild, member, f"Участник {member} · %")).fetchall()
+
+    def save_family_identity(self, guild, member, actor, nickname, static_id):
+        nickname, static_id = nickname.strip(), static_id.strip()
+        if len(nickname) > 100 or len(static_id) > 32 or (static_id and
+                not (static_id.isascii() and static_id.isdecimal())):
+            raise ValueError("Укажите ник до 100 символов и числовой Static ID до 32 цифр.")
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM directory_members WHERE guild=? AND member=? AND family=1",
+                              (guild, member)).fetchone():
+                raise ValueError("Участник больше не входит в сохранённый состав семьи.")
+            db.execute("""INSERT INTO profile_overrides(guild,member,nickname,static_id) VALUES(?,?,?,?)
+                          ON CONFLICT(guild,member) DO UPDATE SET nickname=excluded.nickname,static_id=excluded.static_id""",
+                       (guild, member, nickname or None, static_id or None))
+            self._log(db, guild, None, actor, f"Участник {member} · Изменены никнейм и Static ID в личном деле")
 
     def remove_visit(self, guild, event, member, actor, reason=""):
         with self.db() as db:

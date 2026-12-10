@@ -76,7 +76,7 @@ class FamilyFeaturesTests(unittest.TestCase):
 
     def test_recruitment_photo_duplicate_decision_and_period(self):
         answers = {q["id"]: ("20" if q["type"]=="number" else "Player") for q in QUESTIONS}
-        self.store.update_settings(11,recruitment={"recruiter_roles":[56]})
+        self.store.update_settings(11,family_roles=[57],recruitment={"recruiter_roles":[56]})
         self.store.update_directory(11,[(7,"Recruiter","","",0,1),(1,"Player","","",0,1)],
                                     profiles=[(7,"Recruiter","","",{56:["Recruiter",""]},"Recruiter","")])
         self.store.recruitment_draft(11,1,QUESTIONS,answers)

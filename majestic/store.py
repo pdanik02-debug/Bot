@@ -181,6 +181,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
                           config.get("check_before", 15), config.get("check_after", 60)))
             if "extras" in config:
                 db.execute("INSERT INTO registration_extras VALUES(?,?)", (event, json.dumps(config["extras"])))
+            db.execute("INSERT INTO attendance_capture VALUES(?,'waiting')", (event,))
             return event
 
     @staticmethod
@@ -233,6 +234,8 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
             changed = db.execute("UPDATE events SET state=?,completed_at=? WHERE id=? AND state='active'",
                                  (state, int(time.time()) if state=="completed" else None, event)).rowcount == 1
             if changed and state == "completed":
+                from .attendance_scope import freeze_scope
+                freeze_scope(db, event)
                 db.execute("INSERT OR IGNORE INTO finalized_rosters VALUES(?)", (event,))
                 db.execute("""INSERT INTO completed_lineup SELECT event,member FROM signups
                               WHERE event=? AND reserved=0""", (event,))
