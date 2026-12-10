@@ -38,7 +38,7 @@ class Registration:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16):
+            if version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17):
                 return
             if version != 0:
                 raise RuntimeError("Неподдерживаемая версия базы данных.")
@@ -262,6 +262,9 @@ class Registration:
             action = "Запись в резерв" if reserved else "Запись на сбор"
             self._log(db, row["guild"], event, added_by or member,
                       f"{action} вручную · {member}" if added_by is not None else action)
+            if added_by is not None:
+                from .attendance_scope import enroll_late
+                enroll_late(db, event, member, json.dumps(sorted(set(roles))))
             self._rebalance(db, row, added_by or member)
             return bool(db.execute("SELECT reserved FROM signups WHERE event=? AND member=?", (event, member)).fetchone()[0])
 
@@ -370,7 +373,14 @@ class Registration:
             return True
 
     def auto_close(self, now):
+        from .attendance_scope import freeze_scope
         with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for (event,) in db.execute("""SELECT e.id FROM events e JOIN attendance_capture k ON k.event=e.id
+                WHERE e.state='active' AND starts<=? AND k.state='waiting'
+                AND NOT EXISTS(SELECT 1 FROM guild_registry g WHERE g.guild=e.guild AND g.disabled=1)""",
+                                       (now,)).fetchall():
+                freeze_scope(db, event, now)
             rows = db.execute("""
                 UPDATE registration_config SET closed=1 WHERE closed=0
                 AND event IN (SELECT id FROM events WHERE state='active' AND (starts<=? OR closes<=?)

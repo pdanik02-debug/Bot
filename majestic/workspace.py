@@ -62,15 +62,19 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 16:
+            if version == 17:
                 return
             path = Path(self.path)
             if version >= 9 or db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
                     "SELECT 1 FROM settings LIMIT 1").fetchone():
                 release = "3.0" if version >= 15 else "2.6" if version >= 14 else "2.5" if version >= 13 else "2.2"
                 self.backup(path.with_name(f"{path.name}.pre-{release}-{time.time_ns()}.sqlite3"))
+            if version == 16:
+                self._version_final_polish(db)
+                return
             if version == 15:
                 self._version_recruitment_drafts(db)
+                self._version_final_polish(db)
                 return
             if version == 14:
                 db.execute("""UPDATE replacement_offers SET state='expired'
@@ -79,6 +83,7 @@ class WorkspaceData:
                                         "(SELECT 1 FROM guild_registry g WHERE g.guild=events.guild AND g.disabled=1)").fetchall():
                     self._rebalance(db, event)
                 self._version_recruitment_drafts(db)
+                self._version_final_polish(db)
                 return
             for statement in (*DDL, *GUILD_SCHEMA):
                 db.execute(statement)
@@ -212,6 +217,25 @@ class WorkspaceData:
             for (event,) in db.execute("SELECT id FROM events WHERE state='completed'").fetchall():
                 self.freeze_finance(db,event)
             self._version_recruitment_drafts(db)
+            self._version_final_polish(db)
+
+    @staticmethod
+    def _version_final_polish(db):
+        for statement in (
+            "CREATE TABLE IF NOT EXISTS directory_freshness(guild INTEGER PRIMARY KEY, stamp INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS attendance_capture(event INTEGER PRIMARY KEY REFERENCES events, state TEXT NOT NULL)",
+            """CREATE TABLE IF NOT EXISTS attendance_scope(event INTEGER REFERENCES events,
+                member INTEGER NOT NULL, roles TEXT NOT NULL, PRIMARY KEY(event,member))""",
+            """CREATE TABLE IF NOT EXISTS application_lifecycle(application INTEGER PRIMARY KEY REFERENCES recruitment,
+                interview_finished INTEGER, archived INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0)""",
+        ):
+            db.execute(statement)
+        db.execute("PRAGMA user_version=17")
+
+    def event_scope(self, event, *, role=None, member=None):
+        from .attendance_scope import scope_totals
+        with self.db() as db:
+            return scope_totals(db, event, role=role, member=member)
 
     @staticmethod
     def _version_recruitment_drafts(db):
@@ -296,6 +320,7 @@ class WorkspaceData:
             if replace:
                 db.execute("DELETE FROM directory_members WHERE guild=?", (guild,))
                 db.execute("INSERT OR IGNORE INTO directory_snapshots VALUES(?)", (guild,))
+                db.execute("INSERT OR REPLACE INTO directory_freshness VALUES(?,?)", (guild, int(time.time())))
             else:
                 db.executemany("DELETE FROM directory_members WHERE guild=? AND member=?",
                                ((guild, member) for member in departed))
@@ -342,6 +367,7 @@ class WorkspaceData:
                 LEFT JOIN discord_profiles dp ON dp.guild=e.guild AND dp.member=e.organizer
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=e.organizer
                 WHERE (:guild IS NULL OR e.guild=:guild) AND EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)=:trash
+                  AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
                 ORDER BY e.starts,e.id
             """, {"guild": guild, "trash": trash, "role": role}).fetchall()
 

@@ -13,7 +13,7 @@ def ratio(numerator, denominator):
 
 
 def metrics():
-    return dict(total=0, accepted=0, rejected=0, interviews=0, retained=0, left=0, unknown=0,
+    return dict(total=0, waiting=0, accepted=0, rejected=0, interviews=0, finished=0, retained=0, left=0, unknown=0,
                 duration=0, timed=0)
 
 
@@ -33,12 +33,20 @@ def summarize(rows, profiles, active, membership, start, end, zone, *, decision_
         if start <= row["created"] < end:
             overall["total"] += 1
             bucket(row["created"])["total"] += 1
+            if row["status"] in ("pending", "processing"):
+                overall["waiting"] += 1
         status, decided, interviewer, interview = (row[key] for key in ("status", "decided", "interviewer", "interview_at"))
         if interview is not None and minimum <= interview < end:
             overall["interviews"] += 1
             bucket(interview)["interviews"] += 1
             if interviewer:
                 people.setdefault(interviewer, metrics())["interviews"] += 1
+                history.setdefault(interviewer, {})[row["id"]] = row
+        finished = row["interview_finished"]
+        if finished is not None and minimum <= finished < end:
+            overall["finished"] += 1
+            if interviewer:
+                people.setdefault(interviewer, metrics())["finished"] += 1
                 history.setdefault(interviewer, {})[row["id"]] = row
         if status not in ("accepted", "rejected") or decided is None or not minimum <= decided < end:
             continue

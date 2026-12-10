@@ -30,7 +30,7 @@ class FamilyPage:
         root.addWidget(self.family_sync_note)
         self.family_metrics = horizontal(root)
         self.family_numbers = []
-        for title in ("Участники", "Активные", "Коллеры", "Без роли"):
+        for title in ("Всего в семье", "Коллеры"):
             card, box = frame()
             box.addWidget(label(title, "muted"))
             value = label("0", "metric")
@@ -45,17 +45,16 @@ class FamilyPage:
         box.addWidget(search)
         filters = horizontal(box)
         self.family_role = self.combo([("Все роли", None)])
-        self.family_status = self.combo([("Все статусы", None), ("Активен", "Активен"), ("Без роли", "Без роли")])
         self.family_sort = self.combo([("По игровому нику", "name"), ("По Static ID", "static"), ("Коллеры сначала", "caller")])
-        for control, name in ((self.family_role, "Роль"), (self.family_status, "Статус"), (self.family_sort, "Сортировка")):
+        for control, name in ((self.family_role, "Роль"), (self.family_sort, "Сортировка")):
             control.setAccessibleName(name)
             control.setMinimumContentsLength(8)
             control.setSizeAdjustPolicy(control.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             filters.addWidget(control, 1)
             control.currentIndexChanged.connect(self.reset_family_page)
-        self.family_table = QTableWidget(0, 6)
+        self.family_table = QTableWidget(0, 5)
         self.family_table.setAccessibleName("Таблица состава семьи")
-        self.family_table.setHorizontalHeaderLabels(("Фото", "Игровой ник", "Static ID", "Роль", "Статус", "Явка"))
+        self.family_table.setHorizontalHeaderLabels(("Аватар", "Игровой ник", "Static ID", "Роль", "Профиль"))
         self.family_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.family_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self.family_table.setColumnWidth(0, 50)
@@ -116,16 +115,15 @@ class FamilyPage:
         self.family_edit_roles.setEnabled(self.owner_access())
 
     def draw_family_page(self):
-        from .workspace import percentage
         if self.profile_key:
             return
         guild = self.current_guild()
         players = [dict(row) for row in self.store.directory(guild)] if guild else []
         for player in players:
             player["role_map"] = json.loads(player["roles"])
-            player["family_status"] = ("Активен" if player["role_map"] or player["rank"] else "Без роли")
-        counts = (len(players), sum(p["family_status"] == "Активен" for p in players),
-                  sum(bool(p["caller"]) for p in players), sum(p["family_status"] == "Без роли" for p in players))
+        family = {str(role) for role in self.store.settings(guild).get("family_roles", ()) if role != guild}
+        players = [p for p in players if not p["synced"] or family.intersection(p["role_map"])]
+        counts = (len(players), sum(bool(p["caller"]) for p in players))
         for widget, count in zip(self.family_numbers, counts):
             widget.setText(str(count))
         role_names = {key: value[0] for p in players for key, value in p["role_map"].items()}
@@ -139,11 +137,9 @@ class FamilyPage:
                     self.family_role.addItem(role_names[key], key)
                 self.family_role.setCurrentIndex(max(0, self.family_role.findData(selected_role)))
         selected_role = self.family_role.currentData()
-        status = self.family_status.currentData()
         query = self.filters[FAMILY]["search"].text().strip().casefold()
         rows = [p for p in players if query in f"{member_name(p)} {p['name']} {p['static_id'] or ''} {p['member']} {p['real_name'] or ''}".casefold()
-                and (not selected_role or selected_role in p["role_map"])
-                and (not status or p["family_status"] == status)]
+                and (not selected_role or selected_role in p["role_map"])]
         order = self.family_sort.currentData()
         def sort_key(player):
             name = member_name(player).casefold()
@@ -178,12 +174,13 @@ class FamilyPage:
             avatar.setToolTip(member_name(player))
             self.family_table.setCellWidget(number, 0, avatar)
             self.show_avatar(avatar, player["avatar"] or "")
-            values = (member_name(player), player["static_id"] or "—", player["rank"] or "—",
-                      player["family_status"], percentage(player["present"]/player["eligible"] if player["eligible"] else None))
+            values = (member_name(player), player["static_id"] or "—", player["rank"] or "—")
             for column, value in enumerate(values, 1):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
                 self.family_table.setItem(number, column, item)
+            open_profile = self.button("Открыть", lambda index=number: self.open_family_member(index))
+            self.family_table.setCellWidget(number, 4, open_profile)
             if player["member"] == selected:
                 self.family_table.selectRow(number)
         self.family_table.setFixedHeight(self.family_table.horizontalHeader().sizeHint().height() + max(1, len(visible))*45 + 4)

@@ -504,7 +504,9 @@ async def review_channel(bot,guild,config):
 
 def review_embed(row):
     answers=json.loads(row["answers"])
-    body=[f"**{STATES[row['status']]}** · <@{row['member']}>"]
+    caption = ("Собеседование завершено · ждёт решения" if row["status"] == "interview"
+               and row.get("interview_finished") else STATES[row["status"]])
+    body=[f"**{caption}** · <@{row['member']}>"]
     body.extend(f"**{q['label']}:** {answers[q['id']][:300]}" for q in json.loads(row["questions"]) if answers.get(q["id"]))
     if row["reason"]:
         body.append(f"**Причина:** {row['reason']}")
@@ -519,7 +521,7 @@ async def publish_review(bot,guild,number):
         raise ValueError("Заявка недоступна.")
     config=(await bot.call("settings",guild.id)).get("recruitment",{})
     channel=await review_channel(bot,guild,config)
-    view=ReviewPanel(bot) if row["status"] in ("pending","interview","processing") else None
+    view=ReviewPanel(bot) if row["status"] in ("pending","interview","processing") and not row.get("archived") else None
     attachment=discord.File(io.BytesIO(row["photo"]),filename=row["filename"])
     await upsert_message(bot,channel,review_embed(row),view,f"cramer:application:{number}",row,
                          lambda msg:bot.call("recruitment_message",guild.id,number,channel.id,msg),file=attachment)
@@ -554,8 +556,12 @@ async def process_application(bot, guild, number, actor, action, reason="", *, a
     async with bot.event_lock(("application", guild.id, number)):
         config = await authorize()
         row = await bot.call("recruitment_row", guild.id, number)
-        if not row or action not in ("accepted", "rejected", "interview", "pending"):
+        if not row or action not in ("accepted", "rejected", "interview", "pending", "finish_interview", "archive", "delete"):
             raise ValueError("Заявка или действие недоступны.")
+        if action in ("finish_interview", "archive", "delete"):
+            await bot.call("recruitment_lifecycle", guild.id, number, actor, action)
+            if action == "delete":
+                return "Заявка удалена из списка. История решений сохранена."
         if action == "pending":
             await bot.call("recruitment_action", guild.id, number, actor, action)
         if action=="accepted":
@@ -592,6 +598,8 @@ async def process_application(bot, guild, number, actor, action, reason="", *, a
         text = {"accepted": "Ваша заявка принята.", "rejected": f"Заявка отклонена. Причина: {reason}"}.get(action)
         status = "Статус заявки сохранён."
         if action == "interview":
+            if row.get("interview_finished"):
+                raise ValueError("Собеседование по этой заявке уже завершено.")
             from .interviews import invitation
             candidate = guild.get_member(row["member"]) or await guild.fetch_member(row["member"])
             text, status = await invitation(bot, guild, candidate, config)

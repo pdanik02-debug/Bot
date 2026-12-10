@@ -398,6 +398,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             ("Каналы и роли", "Доступ, уведомления, приоритеты", lambda: self.go("Каналы и права")),
             ("Оформление", "Карточки и кнопки", lambda: self.go("Оформление")),
             ("Автоматизация", "Таймеры, периоды и запуск", lambda: self.go("Настройки")),
+            ("Старые скрытые мероприятия", "Удаление старых скрытых записей после подтверждения", self.delete_legacy_history),
             ("Резервные копии", "Копирование и восстановление", lambda: self.go("Настройки") if not self.owner_access() else self.backup_settings()),
             ("Диагностика", "Проверки и экспорт отчёта", lambda: self.go("Диагностика")),
             ("Журнал действий", "История изменений", lambda: self.go("Журнал действий")),
@@ -464,13 +465,62 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         percent.setMaxLength(10)
         form.addRow("Прибыль", profit)
         form.addRow("Процент участникам", percent)
-        recipients = MultiChoice({row["member"]: f"{row['nickname']} · {row['static_id'] or 'нет статика'}" for row in roster},
-                                 [row["member"] for row in roster if row["member"] not in excluded],
-                                 title="Получатели премии", noun="получателей")
-        form.addRow("Получатели", recipients)
+        form.addRow(label(title, "title"))
+        recipients = QListWidget()
+        recipients.setAccessibleName("Получатели премии")
+        recipients.setMinimumHeight(140)
+        for player in roster:
+            item = QListWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, player["member"])
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked if player["member"] in excluded else Qt.CheckState.Checked)
+            recipients.addItem(item)
+        totals = QWidget()
+        numbers = QHBoxLayout(totals)
+        numbers.setContentsMargins(0, 0, 0, 0)
+        payout_summary = QWidget()
+        payout_totals = QHBoxLayout(payout_summary)
+        payout_totals.setContentsMargins(0, 0, 0, 0)
+        result_cards = {}
+        for key, caption in (("fund", "Фонд выплат"), ("rest", "Остаток прибыли"), ("each", "Каждому"), ("total", "Всего к выплате")):
+            card, layout = frame()
+            layout.addWidget(label(caption, "muted"))
+            display = label("—", "metric")
+            layout.addWidget(display)
+            result_cards[key] = display
+            (numbers if key in ("fund", "rest") else payout_totals).addWidget(card)
+        form.addRow(totals)
         result_label = label("", "muted")
+        form.addRow("Получатели", recipients)
+        form.addRow(payout_summary)
         form.addRow(result_label)
-        all_ids = {row["member"] for row in roster}
+        profit.setPlaceholderText("0")
+        percent.setPlaceholderText("0–100")
+        def options():
+            return dict(profit=profit.text().strip(), percent=percent.text().strip().replace(",", "."),
+                        excluded=[recipients.item(i).data(Qt.ItemDataRole.UserRole) for i in range(recipients.count())
+                                  if recipients.item(i).checkState() != Qt.CheckState.Checked])
+
+        def update():
+            data = None
+            try:
+                data = self.store._bonus(title, roster, **options())
+            except ValueError as error:
+                result_label.setText(str(error) if profit.text() and percent.text() else "Введите прибыль и процент.")
+            if data:
+                result_label.setText(f"Получателей: {len(data['recipients'])} из {len(roster)}")
+            for key, widget in result_cards.items():
+                widget.setText(f"{data[key]} $" if data else "—")
+            with QSignalBlocker(recipients):
+                for index, person in enumerate(roster):
+                    item = recipients.item(index)
+                    amount = f" · {data['each']:,} $" if data and person["member"] in data["recipients"] else ""
+                    item.setText(f"{person['nickname']} · {person['static_id'] or 'Нет Static ID'}{amount}")
+            return data
+        profit.textChanged.connect(update)
+        percent.textChanged.connect(update)
+        recipients.itemChanged.connect(update)
+        update()
 
         def save_file(result):
             data, created = result
@@ -485,15 +535,16 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             self.draw_finance_page()
 
         def preview():
-            options = dict(profit=profit.text().strip(), percent=percent.text().strip().replace(",", "."),
-                           excluded=sorted(all_ids - set(recipients.selected)))
+            if not update():
+                return
+            arguments = options()
             def confirm(data):
                 text = finance_text(data).replace("**", "")
                 if self.confirm_dialog("Подтверждение премии", text):
                     self.job_continuation = lambda: self.network(
-                        lambda worker: worker.desktop_bonus(guild, number, **options, export=True),
+                        lambda worker: worker.desktop_bonus(guild, number, **arguments, export=True),
                         save_file, operation="Сохранение премии")
-            self.network(lambda worker: worker.desktop_bonus(guild, number, **options), confirm, operation="Расчёт премии")
+            self.network(lambda worker: worker.desktop_bonus(guild, number, **arguments), confirm, operation="Расчёт премии")
 
         form.addRow(self.button("Предпросмотр премии", preview, True))
         if event["paid"]:
@@ -792,18 +843,10 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             bar.addWidget(self.button("+ Создать капт", lambda: self.event_form({"event_type": "capt"})))
         elif page == "История":
             self.history_selected = set()
-            self.history_mode = self.combo([("История", False), ("Корзина", True)])
-            self.history_mode.currentIndexChanged.connect(self.history_mode_changed)
-            bar.addWidget(self.history_mode)
             tools = horizontal(body)
+            tools.addWidget(self.button("Выбрать все", self.select_visible_history))
+            tools.addWidget(self.button("Удалить выбранные сборы", lambda: self.history_operation("delete"), True))
             tools.addWidget(self.button("Очистить историю сборов", self.clear_history_dialog))
-            self.history_action = self.button("В корзину", lambda: self.history_operation("trash"), True)
-            self.history_restore = self.button("Восстановить", lambda: self.history_operation("restore"))
-            self.history_purge = self.button("Удалить окончательно", lambda: self.history_operation("purge"), True)
-            self.history_empty = self.button("Очистить корзину", lambda: self.history_operation("purge", all_rows=True))
-            for item in (self.history_action, self.history_restore, self.history_purge, self.history_empty):
-                tools.addWidget(item)
-            self.history_mode_changed()
         content = QVBoxLayout()
         options = {"search": search, "body": content, "toolbar": bar}
         if page == "Коллеры":
@@ -999,7 +1042,9 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             self.draw_callers(cfg, guild)
             return
         if page in ("Сборы", "История"):
-            in_trash = page == "История" and bool(self.history_mode.currentData())
+            in_trash = False
+            if page == "История":
+                self.history_visible = []
             rows = self.store.event_cards(guild, trash=in_trash)
             if page == "История":
                 rows = rows[::-1]
@@ -1016,6 +1061,8 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
                     continue
                 if query not in f"{row['title']} {row['organizer_name']} {row['place']}".casefold():
                     continue
+                if page == "История":
+                    self.history_visible.append(row["id"])
                 score = (f"{row['present']}/{row['eligible']}" if row["eligible"] else "—") if page == "История" else f"{row['registered']}/{row['capacity']}"
                 picked = None if page != "История" else (
                     row["id"] in self.history_selected,
@@ -1026,32 +1073,17 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             content.addWidget(label("Нет данных по выбранным условиям.", "muted"))
 
     def clear_history_dialog(self):
-        if not self.owner_access():
-            self.warn("Очистка истории доступна владельцу Cramer.")
-            return
         guild = self.current_guild()
-        if not guild:
-            self.warn("Выберите сервер Discord.")
-            return
-        dialog, form = self.form_dialog("Очистить историю сборов")
-        operation = self.combo([("Переместить завершённые сборы в корзину", "history"),
-                                ("Сбросить статистику текущего месяца", "reset")])
-        form.addRow(operation)
-        form.addRow(label("Действие применяется к выбранному серверу. Сообщения Discord не удаляются.", "muted"))
-        form.addRow(self.button("Создать резервную копию", self.backup))
-        if self.accept(dialog, form, ok="Продолжить") and self.confirm_dialog(
-                "Подтверждение", f"Применить к выбранному серверу «{operation.currentText()}»?"):
-            self.network(lambda worker: worker.attendance_admin(guild, operation.currentData()),
-                         lambda _: self.refresh(), operation="Очистка истории и статистики")
+        self.history_operation("delete", ids=[row["id"] for row in self.store.event_cards(guild)
+                                               if row["state"] != "active"] if guild else [])
 
-    def history_mode_changed(self, *_):
-        self.history_selected.clear()
-        trash = bool(self.history_mode.currentData())
-        self.history_action.setVisible(not trash)
-        for item in (self.history_restore, self.history_purge, self.history_empty):
-            item.setVisible(trash)
-        if "История" in self.filters:
-            self.draw_list("История")
+    def delete_legacy_history(self):
+        guild = self.current_guild()
+        self.history_operation("delete", ids=[row["id"] for row in self.store.event_cards(guild, trash=True)] if guild else [])
+
+    def select_visible_history(self):
+        self.history_selected.update(self.history_visible)
+        self.draw_list("История")
 
     def history_pick(self, event, checked):
         if checked:
@@ -1059,23 +1091,24 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         else:
             self.history_selected.discard(event)
 
-    def history_operation(self, action, *, all_rows=False, ids=None, done=None):
+    def history_operation(self, action, *, ids=None, done=None):
         guild = self.current_guild()
+        if not guild or not self.owner_access():
+            return self.warn("Удаление доступно владельцу Cramer.")
         selected = list(ids if ids is not None else self.history_selected)
-        if all_rows:
-            selected = [row["id"] for row in self.store.event_cards(guild, trash=True)]
         if not selected:
-            self.warn("Выберите сборы.")
-            return
-        verb = {"trash": "Переместить в корзину", "restore": "Восстановить", "purge": "Удалить окончательно"}[action]
-        if not self.confirm_dialog(verb, f"{verb} выбранные сборы ({len(selected)})?"):
+            return self.warn("Выберите сборы.")
+        if not self.confirm_dialog("Удалить сборы", f"Будет удалено мероприятий: {len(selected)}. "
+                "Действие необратимо. Сначала создаётся резервная копия. "
+                "Аудит и ранее оформленные выплаты сохранятся."):
             return
         def complete(_):
             self.history_selected.difference_update(selected)
             if done:
                 done()
             self.refresh()
-        self.network(lambda worker: worker.manage_trash(guild, selected, action), complete)
+        self.network(lambda worker: worker.manage_trash(guild, selected, action), complete,
+                     operation="Окончательное удаление мероприятий")
 
     def setup_calendar(self):
         body = self.bodies["Календарь"]
@@ -1328,7 +1361,8 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         tools.addWidget(self.stats_caller)
         tools.addWidget(self.stats_role)
         tools.addWidget(self.stats_event_type)
-        self.stats_metrics = horizontal(body)
+        self.stats_metrics = QVBoxLayout()
+        body.addLayout(self.stats_metrics)
         card, box = frame()
         box.addWidget(label("Активность по дням", "title"))
         self.stats_chart = Bars()
@@ -1402,12 +1436,17 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             member = None
             if self.stats_member.currentText().strip():
                 raise ValueError("Выберите участника из результатов поиска.")
-        people = [row for row in self.store.report(guild, member=member, since=begin, until=end, role=self.stats_role.currentData())
-                  if row["member"] is not None and row["id"] in {event["id"] for event in rows}]
-        if member:
-            eligible = {row["id"]: row["present"] for row in people if row["eligible"]}
-            rows = [dict(row) | {"eligible": 1, "present": eligible[row["id"]]}
-                    for row in rows if row["id"] in eligible]
+        people = []
+        scoped = []
+        for event in rows:
+            eligible, present, marks = self.store.event_scope(
+                event["id"], role=self.stats_role.currentData(), member=member)
+            if member and not eligible and not marks:
+                continue
+            people.extend({"member": marker, "id": event["id"]} for marker in marks)
+            scoped.append(dict(event) | {"scope_known": eligible is not None, "eligible": eligible or 0,
+                                         "present": present or 0, "actual_marks": len(marks)})
+        rows = scoped
         return rows, people, first, last
 
     def draw_stats(self):
@@ -1444,11 +1483,25 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             self.stats_error.setText(str(exc))
             self.stats_chart.set_data([])
             return
-        self.stats_error.setText("Засчитанные посещения / доступные завершённые сборы. Учитываются только фактические отметки.")
-        self.metric_card(self.stats_metrics, "Проведено", len(rows))
-        self.metric_card(self.stats_metrics, "Посещаемость", percentage(attendance_rate(rows)))
-        self.metric_card(self.stats_metrics, "Участники", len({row["member"] for row in people}))
-        self.stats_chart.set_data(self.series(rows, first, last))
+        known = [row for row in rows if row["scope_known"]]
+        eligible = sum(row["eligible"] for row in known)
+        present = sum(row["present"] for row in known)
+        note = f"{present} из {eligible} возможных посещений" if eligible else "Нет данных о возможных посещениях."
+        if len(known) != len(rows):
+            note += f" Без достоверного снимка: {len(rows) - len(known)}."
+        self.stats_error.setText(note)
+        regular = sum(row["event_type"] == "regular" for row in rows)
+        values = (("Проведено", len(rows)), ("Обычные сборы", regular), ("Капты", len(rows)-regular),
+                  ("Средняя явка", percentage(present / eligible if eligible else None)),
+                  ("Уникальные посетители", len({row["member"] for row in people})), ("Всего посещений", len(people)))
+        for start in (0, 3):
+            column = QHBoxLayout()
+            self.stats_metrics.addLayout(column)
+            for title, value in values[start:start+3]:
+                self.metric_card(column, title, value)
+        values = [(row["title"][:12], row["present"] / row["eligible"])
+                  for row in reversed(rows) if row["eligible"]]
+        self.stats_chart.set_data(values)
 
     def export_stats(self):
         try:
@@ -1489,7 +1542,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         layout.addWidget(label(f"{kind} · {self.event_subtitle(row)}", "muted"))
         count = row["eligible"] if row["state"] == "completed" else row["registered"]
         capacity = row["capacity"] or "без лимита"
-        layout.addWidget(label(f"Участников: {count} · Вместимость: {capacity} · "
+        layout.addWidget(label(f"Участников: {row.get('actual_marks', count)} · Вместимость: {capacity} · "
                                f"Участие: {percentage(attendance_rate([row]))}"))
         layout.addWidget(self.button("Открыть мероприятие", lambda: self.event_dialog(row["id"])))
         return card
@@ -1546,9 +1599,20 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         form.addRow(label(self.event_subtitle(row), "muted"))
         form.addRow("Место", label(row["place"]))
         form.addRow("Описание", label(row["description"] or "—"))
-        form.addRow("Участники", label(f"{row['registered']}/{row['capacity']} · Резерв: {row['reserve']}"))
-        if row["state"] == "completed":
-            form.addRow("Участие в сборе", label(percentage(attendance_rate([row]))))
+        eligible, present, marks = self.store.event_scope(event)
+        values = (("Допущено", eligible if eligible is not None else "Нет данных"),
+                  ("Записалось", row["registered"]+row["reserve"]), ("Отметилось", len(marks)),
+                  ("Основной состав", row["registered"]), ("Резерв", row["reserve"]),
+                  ("Явка", percentage(present / eligible if eligible else None)))
+        for offset in (0, 3):
+            metrics = QWidget()
+            grid = QHBoxLayout(metrics)
+            grid.setContentsMargins(0, 0, 0, 0)
+            for title, value in values[offset:offset+3]:
+                self.metric_card(grid, title, value)
+            form.addRow(metrics)
+        form.addRow(label(f"Фактическая посещаемость: {present} из {eligible}" if eligible else
+                          "Точный процент недоступен: нет достоверного снимка или допущенных игроков.", "muted"))
         if row["message"]:
             url = QUrl(f"https://discord.com/channels/{row['guild']}/{row['channel']}/{row['message']}")
             form.addRow(self.button("Открыть в Discord", lambda: QDesktopServices.openUrl(url)))
@@ -1569,15 +1633,21 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         else:
             if row["state"] == "completed" and not trash:
                 form.addRow(self.button("Выплата за контракт", lambda: self.contract_dialog(row), True))
-            actions = (("Восстановить", "restore"), ("Удалить окончательно", "purge")) if trash else (
-                       ("В корзину", "trash"),)
-            for title, key in actions:
-                form.addRow(self.button(title, lambda action=key: self.history_operation(
-                            action, ids=[event], done=dialog.accept)))
+            if not trash and self.owner_access():
+                form.addRow(self.button("Удалить сбор", lambda: self.history_operation("delete", ids=[event], done=dialog.accept)))
         for player in self.store.event_detail(event):
             static = player["static_id"] or "Static ID отсутствует"
             form.addRow(label(f"{player['name']} · {static} · {'Резерв' if player['reserved'] else 'Основной состав'}", "title"))
-            form.addRow(label(f"Готовность: {'да' if player['ready'] else 'нет'} · Отметка: {'да' if player['present'] else 'нет'}", "muted"))
+            text = ("Готов к продвижению" if player["ready"] else "Резерв") if player["reserved"] else (
+                "Посетил" if player["member"] in marks else "Без отметки")
+            form.addRow(label(text, "muted"))
+            if player["member"] in marks and self.owner_access():
+                def exclude(member=player["member"]):
+                    reason, ok = QInputDialog.getText(dialog, "Исключить отметку", "Причина")
+                    if ok and self.confirm_dialog("Исключить отметку", "Отметка будет исключена из статистики. Контракт сохранится."):
+                        self.network(lambda worker: worker.attendance_admin(row["guild"], "remove", event, member, reason),
+                                     lambda _: (dialog.accept(), self.refresh()), operation="Исключение отметки")
+                form.addRow(self.button("Исключить отметку", exclude))
             if row["state"] == "active":
                 form.addRow(self.button(f"Удалить из записи · {player['name']}",
                     lambda member=player["member"]: action(f"kick:{member}", "Удалить игрока")))
@@ -2962,7 +3032,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
         log_filters.setContentsMargins(0,0,0,0)
         self.log_action = self.combo([("Все действия", ""), ("Создание", "Создан"), ("Редактирование", "Измен"),
                                       ("Регистрация", "Запись"), ("Выход", "Выход"), ("Отметки", "Отметка"),
-                                      ("Корзина", "корзин"), ("Удаление", "удалён"), ("Роли и права", "рол")])
+                                      ("Удаление", "удалён"), ("Роли и права", "рол")])
         self.log_event = QLineEdit()
         self.log_event.setPlaceholderText("Название сбора")
         self.log_date = PageDateEdit(QDate.currentDate(), calendarPopup=True)

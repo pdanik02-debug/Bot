@@ -72,7 +72,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path dist/CramerHelper-Screenshots/*.png -DestinationPath dist/CramerHelper-Screenshots.zip
       - name: Снять раздел «Состав семьи» в трёх масштабах
-        if: github.ref == 'refs/heads/redesign-4.0-integration'
+        if: github.ref == 'refs/heads/redesign-4.0-integration' || startsWith(github.ref, 'refs/tags/v4.0.0-rc.')
         shell: pwsh
         env:
           QT_QPA_PLATFORM: windows
@@ -88,6 +88,11 @@ jobs:
           }
           Compress-Archive -Path dist/Recruitment/* -DestinationPath dist/CramerHelper-Recruitment-Screenshots.zip
           Compress-Archive -Path dist/Family/* -DestinationPath dist/CramerHelper-Family-Screenshots.zip
+      - name: Подготовить отчёт кандидата
+        if: github.ref == 'refs/heads/redesign-4.0-integration' || startsWith(github.ref, 'refs/tags/v4.0.0-rc.')
+        shell: pwsh
+        run: |
+          Copy-Item docs/FINAL_POLISH_REPORT.md,docs/VPS_PLAN.md dist/
       - uses: actions/upload-artifact@v4
         with:
           name: CramerHelper-Windows
@@ -100,6 +105,8 @@ jobs:
             dist/CramerHelper-Screenshots.zip
             dist/CramerHelper-Family-Screenshots.zip
             dist/CramerHelper-Recruitment-Screenshots.zip
+            dist/FINAL_POLISH_REPORT.md
+            dist/VPS_PLAN.md
             dist/CHANGELOG.md
           if-no-files-found: error
 

@@ -246,7 +246,9 @@ class FamilyFeatures:
 
     def recruitment_row(self,guild,number):
         with self.db() as db:
-            row=db.execute("SELECT * FROM recruitment WHERE guild=? AND id=?",(guild,number)).fetchone()
+            row=db.execute("""SELECT r.*,l.interview_finished,COALESCE(l.archived,0) archived
+                FROM recruitment r LEFT JOIN application_lifecycle l ON l.application=r.id
+                WHERE r.guild=? AND r.id=? AND COALESCE(l.deleted,0)=0""",(guild,number)).fetchone()
             return dict(row) if row else None
 
     def recruitment_by_message(self, guild, channel, message):
@@ -257,8 +259,10 @@ class FamilyFeatures:
 
     def recruitment_rows(self,guild):
         with self.db() as db:
-            return db.execute("""SELECT id,member,nick,static,status,actor,created,decided,reason,interviewer,interview_at,answers
-                                 FROM recruitment WHERE guild=? ORDER BY id DESC""",(guild,)).fetchall()
+            return db.execute("""SELECT r.id,r.member,r.nick,r.static,r.status,r.actor,r.created,r.decided,r.reason,r.interviewer,r.interview_at,r.answers,
+                                 l.interview_finished,COALESCE(l.archived,0) archived FROM recruitment r
+                                 LEFT JOIN application_lifecycle l ON l.application=r.id
+                                 WHERE r.guild=? AND COALESCE(l.deleted,0)=0 ORDER BY r.id DESC""",(guild,)).fetchall()
 
     def recruitment_pending_messages(self):
         with self.db() as db:
@@ -268,6 +272,32 @@ class FamilyFeatures:
     def recruitment_message(self,guild,number,channel,message):
         with self.db() as db:
             db.execute("UPDATE recruitment SET channel=?,message=?,needs_sync=0 WHERE guild=? AND id=?",(channel,message,guild,number))
+
+    def recruitment_lifecycle(self, guild, number, actor, action):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT r.status,l.interview_finished,COALESCE(l.archived,0) archived
+                FROM recruitment r LEFT JOIN application_lifecycle l ON l.application=r.id
+                WHERE r.guild=? AND r.id=? AND COALESCE(l.deleted,0)=0""", (guild, number)).fetchone()
+            if not row:
+                raise ValueError("Заявка недоступна.")
+            db.execute("INSERT OR IGNORE INTO application_lifecycle(application) VALUES(?)", (number,))
+            if action == "finish_interview" and row["status"] == "interview" and not row["interview_finished"]:
+                db.execute("UPDATE application_lifecycle SET interview_finished=? WHERE application=?", (int(time.time()), number))
+                caption = "собеседование завершено"
+            elif action in ("archive", "delete") and row["status"] in ("accepted", "rejected"):
+                if action == "archive" and row["archived"]:
+                    raise ValueError("Заявка уже в архиве.")
+                column = "archived" if action == "archive" else "deleted"
+                db.execute(f"UPDATE application_lifecycle SET {column}=1 WHERE application=?", (number,))
+                caption = "архивирована" if action == "archive" else "удалена из списка"
+            else:
+                raise ValueError("Действие недоступно для текущего состояния заявки.")
+            if action != "delete":
+                db.execute("UPDATE recruitment SET needs_sync=1 WHERE guild=? AND id=?", (guild, number))
+            else:
+                db.execute("UPDATE recruitment SET needs_sync=0 WHERE guild=? AND id=?", (guild, number))
+            self._log(db, guild, None, actor, f"Рекрутинг · заявка №{number} · {caption}")
 
     def recruitment_action(self,guild,number,actor,action,reason="", *, recover=False):
         with self.db() as db:
@@ -290,7 +320,8 @@ class FamilyFeatures:
                 db.execute("UPDATE recruitment SET status='rejected',actor=?,decided=?,reason=?,needs_sync=1 WHERE id=?",(actor,now,reason[:1000],number))
             elif action=="interview" and row["status"]=="pending":
                 db.execute("UPDATE recruitment SET status='interview',interviewer=COALESCE(interviewer,?),interview_at=COALESCE(interview_at,?),needs_sync=1 WHERE id=?",(actor,now,number))
-            elif action == "pending" and row["status"] == "interview":
+            elif action == "pending" and row["status"] == "interview" and not db.execute(
+                    "SELECT 1 FROM application_lifecycle WHERE application=? AND interview_finished IS NOT NULL", (number,)).fetchone():
                 db.execute("UPDATE recruitment SET status='pending',needs_sync=1 WHERE id=?", (number,))
             else:
                 raise ValueError("Действие недоступно для текущего состояния заявки.")
@@ -302,15 +333,22 @@ class FamilyFeatures:
         settings = self.settings(guild)
         with self.db() as db:
             db.execute("BEGIN")
-            rows = db.execute("""SELECT id,member,nick,static,status,actor,created,decided,reason,interviewer,
-                                 interview_at FROM recruitment WHERE guild=? ORDER BY id DESC""", (guild,)).fetchall()
+            rows = db.execute("""SELECT r.id,r.member,r.nick,r.static,r.status,r.actor,r.created,r.decided,r.reason,r.interviewer,
+                                 r.interview_at,l.interview_finished FROM recruitment r LEFT JOIN application_lifecycle l
+                                 ON l.application=r.id WHERE r.guild=? ORDER BY r.id DESC""", (guild,)).fetchall()
             profiles = {row["member"]: dict(name=row["nickname"], static=row["static_id"],
-                                           avatar=row["avatar"], rank=row["rank"] or next((role[0] for role in json.loads(row["roles"]).values()), None))
+                                           avatar=row["avatar"], rank=row["rank"] or next(
+                                               (role[0] for role in json.loads(row["roles"]).values()), None))
                         for row in db.execute("""SELECT p.member,
                          COALESCE(o.nickname, NULLIF(p.nickname,''),d.name) nickname,
                          COALESCE(o.static_id,p.static_id) static_id,p.avatar,d.rank,p.roles
                          FROM discord_profiles p LEFT JOIN directory_members d USING(guild,member)
                          LEFT JOIN profile_overrides o USING(guild,member) WHERE p.guild=?""", (guild,))}
+            observed = set(profiles)
+            for legacy in db.execute("""SELECT member,nickname,static_id FROM profiles WHERE guild=?
+                                         AND nickname<>''""", (guild,)):
+                if not profiles.get(legacy["member"], {}).get("name"):
+                    profiles[legacy["member"]] = dict(name=legacy["nickname"], static=legacy["static_id"])
             active = {row[0] for row in db.execute("""SELECT DISTINCT p.member FROM discord_profiles p
                 JOIN settings s ON s.guild=p.guild JOIN json_each(p.roles) actual
                 JOIN json_each(s.data,'$.recruitment.recruiter_roles') wanted
@@ -320,7 +358,7 @@ class FamilyFeatures:
                                (guild, f"Рекрутинг · сброс статистики · {start}")).fetchone()[0]
             membership = {}
             if set(settings.get("family_roles", ())) - {guild}:
-                membership = dict.fromkeys(profiles, "left")
+                membership = dict.fromkeys(observed, "left")
                 membership.update((row[0], "left") for row in db.execute(
                     "SELECT member FROM recruitment_departed WHERE guild=?", (guild,)))
                 membership.update((row[0], "retained") for row in db.execute(

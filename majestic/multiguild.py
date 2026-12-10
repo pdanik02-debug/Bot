@@ -1,5 +1,6 @@
 """Server lifecycle, scoped history and profiles."""
 import time
+from pathlib import Path
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS guild_registry(
@@ -43,15 +44,19 @@ class MultiGuild:
             return row[0] if row else ""
 
     def trash_operation(self, guild, ids, actor, action):
-        if action not in ("trash", "restore", "purge"):
+        if action not in ("trash", "restore", "purge", "delete"):
             raise ValueError("Неизвестное действие с историей.")
+        if action in ("delete", "purge"):
+            path = Path(self.path)
+            self.backup(path.with_name(f"{path.name}.before-delete-{time.time_ns()}.sqlite3"))
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             for event in dict.fromkeys(ids):
                 row = db.execute("""SELECT e.title,h.event IS NOT NULL AS hidden
                    FROM events e LEFT JOIN hidden_events h ON h.event=e.id
-                   WHERE e.id=? AND e.guild=? AND e.state<>'active'""", (event,guild)).fetchone()
-                if not row or (action == "trash") == bool(row["hidden"]):
+                   WHERE e.id=? AND e.guild=? AND e.state<>'active'
+                     AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)""", (event,guild)).fetchone()
+                if not row or (action != "delete" and (action == "trash") == bool(row["hidden"])):
                     raise ValueError("Один из выбранных сборов недоступен. Обновите список.")
                 if action == "trash":
                     db.execute("INSERT INTO hidden_events VALUES(?)", (event,))
@@ -61,14 +66,20 @@ class MultiGuild:
                     db.execute("DELETE FROM trash_details WHERE event=?", (event,))
                     db.execute("DELETE FROM hidden_events WHERE event=?", (event,))
                     display = "Восстановлен из корзины"
-                    if action == "purge":
+                    if action in ("purge", "delete"):
                         db.execute("INSERT INTO purged_events VALUES(?,?,?)", (event,guild,int(time.time())))
-                        for table in ("registration_extras", "registration_config", "event_pages", "finalized_rosters", "completed_lineup",
+                        paid = db.execute("""SELECT 1 FROM bonus_exports WHERE event=? UNION ALL
+                                             SELECT 1 FROM contract_payouts WHERE event=?""", (event,event)).fetchone()
+                        for table in ("attendance_scope", "attendance_capture", "registration_extras", "registration_config", "event_pages", "finalized_rosters", "completed_lineup",
                                       "signups", "checkins", "event_moderators", "notification_queue", "telegram_cards",
                                       "event_member_roles", "attendance_removals", "statistics_reset", "replacement_offers",
-                                      "replacement_runs", "contract_payouts", "finance_lineup", "bonus_exports",
+                                      "replacement_runs",
                                       "replies", "reply_history", "attendance", "attendance_absences", "roster", "deliveries"):
                             db.execute(f"DELETE FROM {table} WHERE event=?", (event,))
-                        db.execute("DELETE FROM events WHERE id=?", (event,))
+                        if paid:
+                            db.execute("INSERT INTO hidden_events VALUES(?)", (event,))
+                        else:
+                            db.execute("DELETE FROM finance_lineup WHERE event=?", (event,))
+                            db.execute("DELETE FROM events WHERE id=?", (event,))
                         display = "Окончательно удалён"
                 self._log(db, guild, event, actor, f"{display} · {row['title']}")

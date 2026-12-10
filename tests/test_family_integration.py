@@ -108,7 +108,7 @@ class FamilyIntegrationTests(unittest.TestCase):
             try:
                 window.go("Состав семьи")
                 app.processEvents()
-                self.assertEqual([value.text() for value in window.family_numbers], ["10", "9", "1", "1"])
+                self.assertEqual([value.text() for value in window.family_numbers], ["10", "1"])
                 self.assertEqual(window.family_table.rowCount(), 8)
                 window.family_next.click()
                 self.assertEqual(window.family_table.rowCount(), 2)
@@ -137,7 +137,7 @@ class FamilyIntegrationTests(unittest.TestCase):
                 self.assertEqual(window.profile_joined, 1700000000)
                 window.close_profile()
                 window.family_role.setCurrentIndex(0)
-                window.family_status.setCurrentIndex(window.family_status.findData("Без роли"))
+                search.setText("Игрок 00")
                 self.assertEqual(window.family_table.rowCount(), 1)
                 self.assertEqual(window.family_table.item(0, 1).text(), "Игрок 00")
                 area = window.stack.currentWidget().findChild(QScrollArea)

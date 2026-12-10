@@ -4,9 +4,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from PySide6.QtCore import QDate, QTimer, Qt
-from PySide6.QtGui import QPainter, QPixmap
-from PySide6.QtWidgets import (QDateEdit, QFileDialog, QInputDialog, QLineEdit,
+from PySide6.QtCore import QDate, QTimer, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QPainter, QPixmap
+from PySide6.QtWidgets import (QDateEdit, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QInputDialog, QLineEdit,
                               QTabWidget, QVBoxLayout, QWidget)
 
 from .recruitment_stats import UNKNOWN, ratio, statistics_csv
@@ -15,10 +15,15 @@ from .workspace import date_bounds, month_window
 STATUS = {"pending": "На рассмотрении", "processing": "Принятие начато",
           "interview": "Собеседование", "accepted": "Принята", "rejected": "Отклонена"}
 MEMBERSHIP = {"retained": "В семье", "left": "Вне семьи", "unknown": "Нет подтверждения"}
-COUNTS = (("Заявок подано", "total"), ("Рассмотрено", "decided"), ("Принято", "accepted"),
+COUNTS = (("Заявок подано", "total"), ("Ожидают", "waiting"), ("Рассмотрено", "decided"), ("Принято", "accepted"),
           ("Отказано", "rejected"), ("Назначено интервью", "interviews"), ("Остались в семье", "retained"),
           ("Вне семьи", "left"), ("Членство неизвестно", "unknown"))
 PAGE_SIZE = 10
+
+
+def application_status(row):
+    return ("Интервью завершено · ждёт решения" if row["status"] == "interview" and row["interview_finished"]
+            else STATUS[row["status"]])
 
 
 def rate(value):
@@ -71,7 +76,7 @@ class RecruitmentPages:
             if name == "Заявки":
                 toolbar = horizontal(layout)
                 self.recruit_search = QLineEdit(placeholderText="Ник, Static ID, Discord ID или № заявки")
-                self.recruit_filter = self.combo([("Все статусы", None), *((v, k) for k, v in STATUS.items())])
+                self.recruit_filter = self.combo([("Активные", "active"), ("Завершённые", "done"), ("Архив", "archive")])
                 toolbar.addWidget(self.recruit_search, 1)
                 toolbar.addWidget(self.recruit_filter)
             if name == "Рекрутеры":
@@ -160,15 +165,27 @@ class RecruitmentPages:
         clear(layout)
 
         if name == "Заявки":
-            visible = [row for row in rows if (not status or status == row["status"])
+            from .ui import horizontal
+            terminal = ("accepted", "rejected")
+            period_rows = [row for row in rows if any(stamp is not None and start <= stamp < end
+                           for stamp in (row["created"], row["decided"], row["interview_at"]))]
+            metrics = horizontal(layout)
+            for title, states in (("Ожидают", ("pending", "processing")), ("Собеседование", ("interview",)),
+                                  ("Принято", ("accepted",)), ("Отказано", ("rejected",))):
+                self.metric_card(metrics, title, sum(row["status"] in states for row in period_rows))
+            visible = [row for row in period_rows
+                       if (status == ("archive" if row["archived"] else "done" if row["status"] in terminal else "active"))
                        and any(stamp is not None and start <= stamp < end
                                for stamp in (row["created"], row["decided"], row["interview_at"]))
                        and query in f"{row['id']} {row['nick']} {row['static']} {row['member']}".casefold()]
             if not visible:
                 layout.addWidget(label("Заявки не найдены.", "muted"))
             for row in self.recruit_slice(layout, name, visible):
-                self.row_card(layout, f"№{row['id']} · {row['nick']} | {row['static']}",
-                              STATUS[row["status"]], None, lambda n=row["id"]: self.recruit_application(guild, n))
+                avatar = report["profiles"].get(row["member"], {}).get("avatar") or ""
+                card = self.row_card(layout, row["nick"], f"Static ID: {row['static']}\n{application_status(row)}",
+                                     "", lambda n=row["id"]: self.recruit_application(guild, n), avatar)
+                if not avatar:
+                    card.findChild(QWidget, "avatar").setText("●")
             return
 
         people = sorted(report["people"], key=lambda p: (-p["accepted"], -p["decided"], p["name"].casefold(), p["member"]))
@@ -257,9 +274,20 @@ class RecruitmentPages:
         row = self.store.recruitment_row(guild, number)
         if not row:
             return
-        dialog, form = self.form_dialog(f"Заявка №{number}", size=(700, 660))
-        form.addRow(label(f"Заявка №{number} · {row['nick']}", "title"))
-        form.addRow("Статус", label(STATUS[row["status"]]))
+        dialog, outer = self.form_dialog(f"Заявка №{number}", size=(850, 620))
+        outer.addRow(label(row["nick"], "title"))
+        outer.addRow(label(f"Static ID: {row['static']} · Заявка №{number} · {application_status(row)}", "muted"))
+        split = QWidget()
+        columns = QHBoxLayout(split)
+        columns.setContentsMargins(0, 0, 0, 0)
+        left = QWidget()
+        form = QFormLayout(left)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        right = QWidget()
+        photo_column = QVBoxLayout(right)
+        columns.addWidget(left, 1)
+        columns.addWidget(right, 1)
+        outer.addRow(split)
         for title, value in (("Игровой ник", row["nick"]), ("Static ID", row["static"]), ("Discord ID", row["member"]),
                              ("Дата подачи", row["created"]), ("Назначение собеседования", row["interview_at"]),
                              ("Дата решения", row["decided"])):
@@ -282,21 +310,25 @@ class RecruitmentPages:
                 continue
             form.addRow(item["label"], label(answers.get(key) or "—"))
         image = QPixmap()
+        photo_column.addWidget(label("Фото персонажа", "title"))
         if row["photo"] and image.loadFromData(row["photo"]):
-            form.addRow("Фото персонажа", CandidatePhoto(image, 230))
+            photo_column.addWidget(CandidatePhoto(image, 230))
             def zoom():
                 viewer, zoom_form = self.form_dialog("Фотография персонажа", size=(950, 690))
                 zoom_form.addRow(CandidatePhoto(image, 450))
                 viewer.exec()
-            form.addRow(self.button("Увеличить фото", zoom))
+            photo_column.addWidget(self.button("Увеличить фото", zoom))
         else:
-            form.addRow("Фото персонажа", label("Фотография недоступна", "muted"))
+            photo_column.addWidget(label("Фотография недоступна", "muted"))
+        photo_column.addStretch()
         actions = {"pending": ("accepted", "rejected", "interview"),
-                   "interview": ("accepted", "rejected", "interview", "pending"),
-                   "processing": ("accepted",)}.get(row["status"], ())
+                   "interview": ("accepted", "rejected") if row["interview_finished"] else
+                                ("accepted", "rejected", "finish_interview", "pending"),
+                   "processing": ("accepted",)}.get(row["status"], ("delete",) if row["archived"] else ("archive", "delete"))
         captions = {"accepted": "Принять", "rejected": "Отказать",
                     "interview": "Назначить собеседование" if row["status"] == "pending" else "Пригласить повторно",
-                    "pending": "Изменить статус · На рассмотрении"}
+                    "pending": "Вернуть на рассмотрение", "finish_interview": "Завершить собеседование",
+                    "archive": "Архивировать заявку", "delete": "Удалить заявку"}
 
         def decide(action):
             reason = ""
@@ -304,17 +336,25 @@ class RecruitmentPages:
                 reason, accepted = QInputDialog.getText(dialog, "Причина отказа", "Причина")
                 if not accepted or not reason.strip():
                     return
-            if self.confirm_dialog("Подтвердите действие", f"{captions[action]} · заявка №{number}?"):
+            notice = " Запись исключается из списка. Итог решения остаётся в статистике." if action == "delete" else ""
+            if self.confirm_dialog("Подтвердите действие", f"{captions[action]} · заявка №{number}?{notice}"):
                 def done(message):
                     dialog.accept()
                     self.refresh()
                     self.warn(message)
                 self.network(lambda worker: worker.review_recruitment(guild, number, action, reason.strip()), done,
                              operation="Решение по заявке")
-        for action in actions:
+        footer = QGridLayout()
+        for index, action in enumerate(actions):
             button = self.button(captions[action], lambda value=action: decide(value), action == "accepted")
             button.setEnabled(self.status == "Подключён")
-            form.addRow(button)
+            footer.addWidget(button, index//2, index % 2)
+        if row["channel"] and row["message"]:
+            url = QUrl(f"https://discord.com/channels/{guild}/{row['channel']}/{row['message']}")
+            index = len(actions)
+            footer.addWidget(self.button("Открыть в Discord", lambda: QDesktopServices.openUrl(url)),
+                             index//2, index % 2)
+        dialog.layout().addLayout(footer)
         dialog.exec()
 
     def recruiter_profile(self, guild, item, start, end, *, applications=True):
@@ -339,7 +379,7 @@ class RecruitmentPages:
             form.addRow(title, label(rate(person.get(key))))
         duration = person.get("mean_seconds")
         form.addRow("Среднее время рассмотрения", label(f"{duration/60:.1f} мин" if duration is not None else "Нет данных"))
-        form.addRow("Проведено интервью", label("Нет данных о завершении интервью"))
+        form.addRow("Проведено интервью", label(person.get("finished") or "Нет данных о завершении интервью"))
         timeline = {}
         for row in history:
             if row["actor"] == item["member"] and row["decided"] and start <= row["decided"] < end:
