@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from PySide6.QtCore import QDate, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPainter, QPixmap
-from PySide6.QtWidgets import (QDateEdit, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QInputDialog, QLineEdit,
+from PySide6.QtWidgets import (QDateEdit, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                               QTabWidget, QVBoxLayout, QWidget)
 
 from .recruitment_stats import UNKNOWN, ratio, statistics_csv
@@ -185,7 +185,11 @@ class RecruitmentPages:
                 card = self.row_card(layout, row["nick"], f"Static ID: {row['static']}\n{application_status(row)}",
                                      "", lambda n=row["id"]: self.recruit_application(guild, n), avatar)
                 if not avatar:
-                    card.findChild(QWidget, "avatar").setText("●")
+                    card.findChild(QLabel, "avatar").setText("●")
+                status_color = {"accepted": "#9be1c3", "rejected": "#ff94a8",
+                                "interview": "#f7c586"}.get(row["status"])
+                if status_color:
+                    card.findChild(QLabel, "muted").setStyleSheet(f"color:{status_color}")
             return
 
         people = sorted(report["people"], key=lambda p: (-p["accepted"], -p["decided"], p["name"].casefold(), p["member"]))

@@ -18,7 +18,7 @@ from .desktop_actions import DesktopActions
 from .store import Store
 
 SERVICE = "Cramer Helper"
-VERSION = "4.0.0-rc.1"
+VERSION = "4.0.0-rc.2"
 LEGACY_SERVICE = "Majestic Family Control"
 LOG = logging.getLogger(__name__)
 def log_traceback(message, error):

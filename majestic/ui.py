@@ -459,16 +459,25 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
             title, roster, excluded = self.store.finance_defaults(guild, number)
         except ValueError as error:
             return self.warn(error)
-        dialog, form = self.form_dialog(f"Премия · {title}", size=(700, 490))
+        dialog, form = self.form_dialog(f"Премия · {title}", size=(700, 515))
         profit, percent = QLineEdit(), QLineEdit()
         profit.setMaxLength(16)
         percent.setMaxLength(10)
-        form.addRow("Прибыль", profit)
-        form.addRow("Процент участникам", percent)
-        form.addRow(label(title, "title"))
+        form.addRow(label("Расчёт премии", "title"))
+        form.addRow(label(title, "muted"))
+        inputs = QWidget()
+        input_row = QHBoxLayout(inputs)
+        input_row.setContentsMargins(0, 0, 0, 0)
+        for caption, field in (("Общая прибыль", profit), ("Процент участникам", percent)):
+            column = QVBoxLayout()
+            column.setSpacing(3)
+            column.addWidget(label(caption, "muted"))
+            column.addWidget(field)
+            input_row.addLayout(column, 1)
+        form.addRow(inputs)
         recipients = QListWidget()
         recipients.setAccessibleName("Получатели премии")
-        recipients.setMinimumHeight(140)
+        recipients.setFixedHeight(105)
         for player in roster:
             item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, player["member"])
@@ -516,6 +525,7 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
                     item = recipients.item(index)
                     amount = f" · {data['each']:,} $" if data and person["member"] in data["recipients"] else ""
                     item.setText(f"{person['nickname']} · {person['static_id'] or 'Нет Static ID'}{amount}")
+                    item.setToolTip(item.text())
             return data
         profit.textChanged.connect(update)
         percent.textChanged.connect(update)
@@ -546,11 +556,13 @@ class GarpiWindow(FamilyPage, ServicePages, BaseWindow):
                         save_file, operation="Сохранение премии")
             self.network(lambda worker: worker.desktop_bonus(guild, number, **arguments), confirm, operation="Расчёт премии")
 
-        form.addRow(self.button("Предпросмотр премии", preview, True))
+        footer = QHBoxLayout()
+        footer.addWidget(self.button("Предпросмотр премии", preview, True), 1)
+        footer.addWidget(self.button("Выплата за контракт", lambda: self.contract_dialog(event)), 1)
+        dialog.layout().addLayout(footer)
         if event["paid"]:
-            form.addRow(self.button("Скачать сохранённый TXT", lambda: self.network(
+            dialog.layout().addWidget(self.button("Скачать сохранённый TXT", lambda: self.network(
                 lambda worker: worker.desktop_bonus(guild, number, export=True), save_file, operation="Скачать TXT")))
-        form.addRow(self.button("Выплата за контракт", lambda: self.contract_dialog(event)))
         dialog.exec()
 
     def setup_diagnostics(self):

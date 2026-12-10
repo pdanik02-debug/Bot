@@ -1,4 +1,4 @@
-# Cramer Helper 4.0 RC.1
+# Cramer Helper 4.0 RC.2
 
 Тестовый кандидат из ветки `redesign-4.0-integration`. Рабочие данные, токены и семейный Discord не использовались.
 
