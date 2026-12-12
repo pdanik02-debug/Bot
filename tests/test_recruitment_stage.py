@@ -86,7 +86,7 @@ class RecruitmentStageTests(unittest.TestCase):
             present=3, scope_known=True, actual_marks=3, capacity=6)])
         self.assertEqual([table.item(0, i).text() for i in (0, 1, 3, 4, 5, 6, 7)],
                          ["Вечерний сбор", "Капт", "Коллер", "3", "4", "75%", "6"])
-        table.cellWidget(0, 8).click()
+        table.cellActivated.emit(0, 0)
         opened.assert_called_once_with(42)
         window.close()
         app.processEvents()

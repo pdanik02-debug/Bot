@@ -1356,7 +1356,7 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
         self.draw_family_page()
 
     def profile_history(self, player):
-        dialog, form = self.form_dialog("История игрока")
+        dialog, form = self.form_dialog("История игрока", size=(760, 530))
         rows = self.store.report(player["guild"], member=player["member"])
         form.addRow(label(f"Регистраций: {sum(row['registered'] for row in rows)}", "title"))
         def remove(event, title):
@@ -1384,7 +1384,7 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
     def caller_dialog(self, profile, events):
         from .compact_stats import CompactTrend, RoundAvatar
         name = profile["nickname"] or profile["name"]
-        dialog, form = self.form_dialog(name, size=(690, 540))
+        dialog, form = self.form_dialog(name, size=(860, 580))
         avatar = RoundAvatar(name[:1].upper(), objectName="avatar")
         avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         avatar.setFixedSize(40, 40)
@@ -1636,18 +1636,17 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
                     table.setItem(index, column, item)
         table.setMinimumHeight(34 + min(len(rows), 6) * 44)
         if open_row:
-            table.cellDoubleClicked.connect(lambda index, _: open_row(index))
+            table.cellActivated.connect(lambda index, _: open_row(index))
         return table
 
     def statistics_table(self, rows):
         values = [(row["title"], "Капт" if row["event_type"] == "capt" else "Сбор",
-                   self.local_date(row["starts"]).strftime("%d.%m.%Y %H:%M"), row["organizer_name"],
+                   self.local_date(row["starts"]).strftime("%d.%m.%Y"), row["organizer_name"],
                    row.get("actual_marks", len(row.get("marks", ()))),
                    row["eligible"] if row.get("scope_known") else "Нет данных",
-                   percentage(attendance_rate([row])), row["capacity"] or "Без лимита",
-                   self.button("Открыть", lambda event=row["id"]: self.event_dialog(event))) for row in rows]
+                   percentage(attendance_rate([row])), row["capacity"] or "Без лимита") for row in rows]
         return self.detail_table(
-            ("Мероприятие", "Тип", "Дата", "Организатор", "Отметки", "Допуск", "Явка", "Вместимость", ""),
+            ("Мероприятие", "Тип", "Дата", "Организатор", "Отметки", "Допуск", "Явка", "Мест"),
             values, accessible_name="История мероприятий",
             open_row=lambda index: self.event_dialog(rows[index]["id"]))
 
@@ -1657,8 +1656,9 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
         except ValueError as exc:
             self.warn(exc)
             return
-        dialog, form = self.form_dialog("Детализация")
+        dialog, form = self.form_dialog("Детализация", size=(900, 490))
         if rows:
+            form.addRow(label("Выберите строку и нажмите Enter или дважды щёлкните, чтобы открыть мероприятие.", "muted"))
             form.addRow(self.statistics_table(rows))
         else:
             form.addRow(label("За этот период завершённых сборов нет.", "muted"))
@@ -1726,11 +1726,13 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
                     if row["id"] == event), None)
         if not row:
             return
-        dialog, form = self.form_dialog(row["title"], key="event-details")
+        dialog, form = self.form_dialog(row["title"], key="event-details", size=(880, 620))
         form.addRow(label(row["title"], "title"))
         form.addRow(label(self.event_subtitle(row), "muted"))
-        form.addRow("Место", label(row["place"]))
-        form.addRow("Описание", label(row["description"] or "—"))
+        if row["place"]:
+            form.addRow("Место", label(row["place"]))
+        if row["description"]:
+            form.addRow("Описание", label(row["description"]))
         eligible, present, marks = self.store.event_scope(event)
         values = (("Допущено", eligible if eligible is not None else "Нет данных"),
                   ("Записалось", row["registered"]+row["reserve"]), ("Отметилось", len(marks)),

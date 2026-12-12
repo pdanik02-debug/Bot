@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QBuffer, QTimer, Qt
 from PySide6.QtGui import QColor, QPixmap
-from PySide6.QtWidgets import QApplication, QLineEdit, QScrollArea
+from PySide6.QtWidgets import QApplication, QLineEdit, QScrollArea, QTableWidget
 
 from majestic.app import configure_fonts
 from majestic.family_features import QUESTIONS
@@ -99,6 +99,9 @@ def capture(folder, width, height):
                         inputs = dialog.findChildren(QLineEdit)
                         inputs[0].setText("100000")
                         inputs[1].setText("35")
+                        recipients = dialog.findChild(QTableWidget)
+                        for index in range(1, recipients.rowCount()):
+                            recipients.item(index, 0).setCheckState(Qt.CheckState.Unchecked)
                     area = dialog.findChild(QScrollArea)
                     if bottom and area:
                         area.verticalScrollBar().setValue(area.verticalScrollBar().maximum())
@@ -123,7 +126,8 @@ def capture(folder, width, height):
         shot("08-event-statistics")
         modal("17-statistics-detail", window.stats_detail)
         modal("09-event-detail", lambda: window.event_dialog(events[0]))
-        row = store.finance_events(guild)[0][0]
+        modal("18-event-roster", lambda: window.event_dialog(events[0]), bottom=True)
+        row = next(row for row in store.finance_events(guild)[0] if row["id"] == events[0])
         modal("10-finance", lambda: window.bonus_dialog(row), finance=True)
         window.go("История")
         shot("11-history")
