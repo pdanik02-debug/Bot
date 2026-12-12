@@ -48,7 +48,7 @@ class EventOperations:
             return bool(db.execute("SELECT 1 FROM replacement_offers WHERE event=? AND state='pending' AND expires>? AND (? IS NULL OR member=?)",
                                    (event,int(time.time()),member,member)).fetchone())
 
-    def contract_payout(self, guild, event, actor):
+    def contract_payout(self, guild, event, actor, *, static_ids=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT title FROM events WHERE id=? AND guild=? AND state='completed' AND NOT EXISTS (SELECT 1 FROM hidden_events WHERE event=events.id)",
@@ -71,11 +71,13 @@ class EventOperations:
                 WHERE f.event=? ORDER BY s.id,f.member""", (guild,guild,event)).fetchall()
             if not players:
                 raise ValueError("Итоговый основной состав пуст.")
+            if static_ids:
+                players = self._current_static(db, guild, event, players, static_ids, kind="contract")
             identifiers = []
             missing = []
             for player in players:
                 nickname = player["server_nickname"]
-                static = player["static_id"] or (parse_nickname(nickname)[1] if nickname is not None else "")
+                static = player["static_id"] or (parse_nickname(nickname)[1] if static_ids is None and nickname else "")
                 if not static:
                     missing.append(nickname or player["name"] or str(player["member"]))
                 identifiers.append(static)

@@ -1,0 +1,26 @@
+[Unit]
+Description=Cramer Helper Discord API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cramer
+Group=cramer
+WorkingDirectory=/opt/cramer/current
+StateDirectory=cramer
+LoadCredential=discord-token:/etc/cramer/discord-token
+LoadCredential=owner-key:/etc/cramer/owner-key
+LoadCredential=tls-key:/etc/cramer/tls-key.pem
+EnvironmentFile=/etc/cramer/server.env
+ExecStart=/opt/cramer/current/.venv/bin/python -m majestic.server --database /var/lib/cramer/main.sqlite3 --lock-dir /var/lib/cramer --cert /etc/cramer/tls-cert.pem --key %d/tls-key --host ${CRAMER_BIND} --port 8443 $CRAMER_TEST_ARGS
+Restart=on-failure
+RestartSec=8
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,142 +1,19 @@
 """Desktop settings and reporting for recruitment and finance."""
 import json
-from collections import Counter
 import re
-from datetime import datetime
-from zoneinfo import ZoneInfo
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (QHBoxLayout, QInputDialog, QLineEdit, QMessageBox, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QHBoxLayout, QInputDialog, QLineEdit, QMessageBox, QVBoxLayout, QWidget)
 
 from .family_features import QUESTIONS
 from .interviews import VOICE_FIELDS
 from .question_builder import QuestionBuilder
-from .workspace import month_window
 from .widgets import MultiChoice
 
-STATUS = {"pending": "На рассмотрении", "processing": "Принятие начато", "interview": "Собеседование",
-          "accepted": "Принят", "rejected": "Отказано"}
+from .recruitment_ui import RecruitmentPages
 
 
-class ServicePages:
-    def setup_recruitment(self):
-        from .ui import horizontal
-        body = self.bodies["Рекрутинг"]
-        toolbar = horizontal(body)
-        self.recruit_period = self.combo([("Этот месяц", 0), ("Прошлый месяц", -1), ("Вся история", None)])
-        toolbar.addWidget(self.recruit_period)
-        self.recruit_search = QLineEdit()
-        self.recruit_search.setPlaceholderText("Ник, Static ID, Discord ID или номер заявки")
-        toolbar.addWidget(self.recruit_search, 1)
-        self.recruit_filter = self.combo([("Все статусы", None), *((value, key) for key, value in STATUS.items())])
-        toolbar.addWidget(self.recruit_filter)
-        toolbar.addWidget(self.button("Настройки рекрутинга", lambda: self.service_settings("recruitment")))
-        self.recruit_period.currentIndexChanged.connect(self.draw_recruitment)
-        self.recruit_search.textChanged.connect(self.draw_recruitment)
-        self.recruit_filter.currentIndexChanged.connect(self.draw_recruitment)
-        tabs = QTabWidget()
-        self.recruit_lists = {}
-        for name in ("Заявки", "Рекрутеры", "Статистика"):
-            widget = QWidget()
-            self.recruit_lists[name] = QVBoxLayout(widget)
-            self.recruit_lists[name].setAlignment(Qt.AlignmentFlag.AlignTop)
-            tabs.addTab(widget, name)
-        body.addWidget(tabs)
-
-    def draw_recruitment(self):
-        from .ui import clear, horizontal, label
-        for layout in self.recruit_lists.values():
-            clear(layout)
-        guild = self.current_guild()
-        apps, recruiters, summary = self.recruit_lists.values()
-        if not guild or not self.owner_access():
-            apps.addWidget(label("Выберите сервер с доступом владельца Cramer.", "muted"))
-            return
-        zone = self.store.settings(guild)["zone"]
-        period = self.recruit_period.currentData()
-        start, end = month_window(zone, period) if period is not None else (0, 2**62)
-        status = self.recruit_filter.currentData()
-        query = self.recruit_search.text().strip().casefold()
-        rows = self.store.recruitment_rows(guild)
-        visible = [row for row in rows if (not status or status == row["status"])
-                   and start <= (row["decided"] or row["created"]) < end
-                   and query in f"{row['id']} {row['nick']} {row['static']} {row['member']}".casefold()]
-        metrics = horizontal(apps)
-        period_rows = [row for row in rows if start <= (row["decided"] or row["created"]) < end]
-        for title, count in (
-            ("Ожидают", sum(row["status"] in ("pending", "interview", "processing") for row in period_rows)),
-            ("Принято", sum(row["status"] == "accepted" for row in period_rows)),
-            ("Отказано", sum(row["status"] == "rejected" for row in period_rows)),
-        ):
-            self.metric_card(metrics, title, count)
-        if not visible:
-            apps.addWidget(label("Заявки не найдены.", "muted"))
-        for row in visible:
-            self.row_card(apps, f"№{row['id']} · {row['nick']} | {row['static']}", STATUS[row["status"]], None,
-                          lambda number=row["id"]: self.recruit_application(guild, number))
-        stats = self.store.recruiter_stats(guild, start, end)
-        for item in sorted(stats, key=lambda row: row["name"].casefold()):
-            details = f"Принято: {item['accepted']} · Отказано: {item['rejected']} · Собеседования: {item['interviews']} · Остались: {item['retained']}"
-            self.row_card(recruiters, item["name"], details, None,
-                          lambda item=item: self.recruiter_profile(guild, item, start, end))
-        for text, key in (("Принято", "accepted"), ("Отказано", "rejected"),
-                          ("Собеседования", "interviews"), ("Остались", "retained")):
-            self.metric_card(summary, text, sum(row[key] for row in stats))
-
-    def recruit_application(self, guild, number):
-        from .ui import label
-        if guild != self.current_guild() or not self.owner_access():
-            return
-        row = self.store.recruitment_row(guild, number)
-        dialog, form = self.form_dialog(f"Заявка №{number}", size=(660, 620))
-        answers = json.loads(row["answers"])
-        form.addRow("Статус", label(STATUS[row["status"]]))
-        form.addRow("Discord ID", label(str(row["member"])))
-        for item in json.loads(row["questions"]):
-            form.addRow(item["label"], label(answers.get(item["id"]) or "—"))
-        if row["actor"]:
-            form.addRow("Рекрутер", label(str(row["actor"])))
-        if row["reason"]:
-            form.addRow("Причина отказа", label(row["reason"]))
-        image = QPixmap()
-        if image.loadFromData(row["photo"]):
-            widget = label("")
-            widget.setPixmap(image.scaled(480, 270, Qt.AspectRatioMode.KeepAspectRatio,
-                                          Qt.TransformationMode.SmoothTransformation))
-            form.addRow("Фото персонажа", widget)
-        dialog.exec()
-
-    def recruiter_profile(self, guild, item, start, end):
-        from .ui import Bars, label
-        if guild != self.current_guild() or not self.owner_access():
-            return
-        dialog, form = self.form_dialog(item["name"], size=(650, 590))
-        decided = item["accepted"] + item["rejected"]
-        for title, value in (
-            ("Рассмотрено", decided), ("Принято", item["accepted"]), ("Отказано", item["rejected"]),
-            ("Собеседования", item["interviews"]), ("Остались в семье", item["retained"]),
-            ("Покинули семью", item["accepted"] - item["retained"]),
-            ("Процент принятия", f"{item['accepted']/decided:.1%}" if decided else "Нет статистики"),
-        ):
-            form.addRow(title, label(str(value)))
-        zone = ZoneInfo(self.store.settings(guild)["zone"])
-        activity = Counter()
-        history = []
-        for row in self.store.recruitment_rows(guild):
-            decision = row["actor"] == item["member"] and row["decided"] and start <= row["decided"] < end
-            interview = row["interviewer"] == item["member"] and row["interview_at"] and start <= row["interview_at"] < end
-            if decision:
-                activity[datetime.fromtimestamp(row["decided"], zone).date()] += 1
-            if decision or interview:
-                history.append(row)
-        chart = Bars()
-        chart.set_data([(day.strftime("%d.%m"), count) for day, count in sorted(activity.items())], counts=True)
-        form.addRow(chart)
-        for row in history:
-            form.addRow(self.button(f"№{row['id']} · {row['nick']}", lambda number=row["id"]: self.recruit_application(guild, number)))
-        dialog.exec()
-
+class ServicePages(RecruitmentPages):
     def service_settings(self, kind):
         from .ui import label
         guild = self.current_guild()

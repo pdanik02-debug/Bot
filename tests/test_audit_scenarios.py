@@ -156,6 +156,8 @@ class AuditScenarios(unittest.TestCase):
                     await stale.callback(Interaction(self.guild, self.admin, source=499))
                 actions = EventControl(bot, number)
                 for button in actions.children:
+                    if not isinstance(button, discord.ui.Button):
+                        continue
                     interaction = Interaction(self.guild, self.admin)
                     await button.callback(interaction)
                     if button.label in ("Закрыть с тегом", "Закрыть бесшумно", "Открыть регистрацию",
@@ -230,6 +232,6 @@ class AuditScenarios(unittest.TestCase):
         cfg = window.filters["Коллеры"]
         with patch.object(window, "metric_card") as metric:
             cfg["role"].setCurrentIndex(cfg["role"].findData("Лидер"))
-            self.assertIn(("Средняя явка", "100%"), [call.args[1:3] for call in metric.call_args_list])
+            self.assertIn(("Средняя явка", "Нет данных"), [call.args[1:3] for call in metric.call_args_list])
         window.hide()
         app.processEvents()

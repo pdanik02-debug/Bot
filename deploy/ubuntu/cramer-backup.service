@@ -1,0 +1,15 @@
+[Unit]
+Description=Cramer Helper verified SQLite snapshot
+
+[Service]
+Type=oneshot
+User=cramer
+Group=cramer
+StateDirectory=cramer
+WorkingDirectory=/opt/cramer/current
+ExecStart=/opt/cramer/current/.venv/bin/python scripts/server_backup.py /var/lib/cramer/main.sqlite3 /var/lib/cramer/backups
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+UMask=0077

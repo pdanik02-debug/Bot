@@ -121,7 +121,7 @@ class QtTests(unittest.TestCase):
                 window.go(page)
                 app.processEvents()
                 self.assertEqual(window.stack.currentIndex(), index)
-            self.assertFalse(window.findChildren(QTableWidget))
+            self.assertEqual(window.findChildren(QTableWidget), [window.family_table])
             window.go("Шаблоны")
             window.resize(1028, 749)
             app.processEvents()

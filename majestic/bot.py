@@ -439,6 +439,7 @@ class FamilyBot(commands.Bot):
     async def reminder_tick(self):
         now = int(time.time())
         self.dirty.update(await self.call("auto_close", now))
+        self.dirty.update(await self.call("auto_finish", now))
         changes, _ = await self.call("process_replacements", now)
         self.dirty.update(changes)
         from .service_discord import publish_review
@@ -506,18 +507,20 @@ def register(bot):
     @tree.command(name="выплата", description="Получить приватный файл выплаты за завершённый сбор")
     @app_commands.guild_only()
     async def contract(interaction: discord.Interaction, номер: int):
-        event = await bot.checked_event(interaction, номер)
-        if event["state"] != "completed" or not await bot.can_manage(interaction, event["organizer"]):
-            raise ValueError("Выплата доступна создателю завершённого сбора и руководству.")
+        async def authorize(current):
+            event = await bot.checked_event(current, номер)
+            if event["state"] != "completed" or not await bot.can_manage(current, event["organizer"]):
+                raise ValueError("Выплата доступна создателю завершённого сбора и руководству.")
+
+        await authorize(interaction)
         await interaction.response.defer(ephemeral=True, thinking=True)
         from .discord_profiles import sync_directory
-        async with bot.event_lock(("directory",interaction.guild_id)):
+        async with bot.event_lock(("directory", interaction.guild_id)):
             if not interaction.guild.chunked:
                 await interaction.guild.chunk()
             await sync_directory(bot, interaction.guild)
-        data, _ = await bot.call("contract_payout", interaction.guild_id, номер, interaction.user.id)
-        await interaction.followup.send(file=discord.File(io.BytesIO(data.encode("utf-8")),filename=f"contract-{номер}.txt"),
-                                       ephemeral=True, allowed_mentions=QUIET)
+        from .service_discord import confirm_contract
+        await confirm_contract(bot, interaction, номер, authorize)
 
     @contract.autocomplete("номер")
     async def finished_contracts(interaction: discord.Interaction, current: str):

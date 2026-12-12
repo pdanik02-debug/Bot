@@ -130,20 +130,47 @@ class FamilyFeatures:
             self._finance_rows(db, guild, event)
             return db.execute("SELECT COALESCE(MAX(revision),0) FROM bonus_exports WHERE event=?", (event,)).fetchone()[0]
 
-    def finance_defaults(self, guild, event):
+    def finance_defaults(self, guild, event, *, kind="bonus"):
         title, players = self.finance_lineup(guild, event)
         config = self.settings(guild).get("finance", {})
         ids = set(config.get("exclude_users", []))
         roles = set(config.get("exclude_roles", []))
         excluded = [player["member"] for player in players
                     if player["member"] in ids or roles.intersection(json.loads(player["roles"]))]
+        with self.db() as db:
+            players = self._current_static(db, guild, event, players, kind=kind)
         return title, players, excluded
 
-    def bonus_preview(self, guild, event, profit, percent, excluded=None):
+    @staticmethod
+    def _current_static(db, guild, event, players, accepted=None, *, kind="bonus"):
+        current = dict(db.execute("""SELECT member,static_id FROM discord_profiles p WHERE p.guild=?
+            AND NOT EXISTS(SELECT 1 FROM recruitment_departed x WHERE x.guild=p.guild AND x.member=p.member)""", (guild,)))
+        sql = "SELECT 1 FROM contract_payouts WHERE event=?" if kind == "contract" else "SELECT 1 FROM bonus_exports WHERE event=?"
+        paid = db.execute(sql, (event,)).fetchone()
+        output = []
+        for player in players:
+            item = dict(player)
+            live = current.get(item["member"]) or ""
+            snapshot = item["static_id"] or ""
+            valid = live.isascii() and live.isdecimal()
+            item["suggested_static"] = live if valid and not snapshot and not paid else ""
+            item["static_conflict"] = live if valid and snapshot and live != snapshot else ""
+            if accepted and item["member"] in accepted:
+                if not item["suggested_static"] or accepted[item["member"]] != item["suggested_static"]:
+                    raise ValueError("Профиль Discord изменился или выплата уже оформлена. Откройте расчёт заново.")
+                item["static_id"] = item["suggested_static"]
+            output.append(item)
+        if accepted and not accepted.keys() <= {item["member"] for item in output}:
+            raise ValueError("Дополнение Static ID разрешено только для итогового состава.")
+        return output
+
+    def bonus_preview(self, guild, event, profit, percent, excluded=None, *, static_ids=None):
         if excluded is None:
             title, players, excluded = self.finance_defaults(guild, event)
         else:
             title, players = self.finance_lineup(guild, event)
+        with self.db() as db:
+            players = self._current_static(db, guild, event, players, static_ids)
         return self._bonus(title, players, profit, percent, excluded)
 
     @staticmethod
@@ -164,7 +191,7 @@ class FamilyFeatures:
                       excluded=sorted(excluded),text="".join(f"{p['static_id']};{result['each']};{title}\r\n" for p in recipients))
         return result
 
-    def bonus_export(self,guild,event,actor,profit=None,percent=None,excluded=(),*,correct=False,expected=None):
+    def bonus_export(self,guild,event,actor,profit=None,percent=None,excluded=(),*,correct=False,expected=None,static_ids=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             title,players=self._finance_rows(db,guild,event)
@@ -175,6 +202,7 @@ class FamilyFeatures:
                 raise ValueError("Сначала сформируйте TXT для этого мероприятия.")
             if correct and (not previous or expected is not None and expected != previous["revision"]):
                 raise ValueError("Расчёт изменился. Откройте исправление заново.")
+            players = self._current_static(db, guild, event, players, static_ids)
             data=self._bonus(title,players,profit,percent,excluded)
             db.execute("""INSERT INTO bonus_exports SELECT ?,COALESCE(MAX(revision),0)+1,?,?,?
                           FROM bonus_exports WHERE event=?""",(event,actor,int(time.time()),json.dumps(data),event))
@@ -246,7 +274,9 @@ class FamilyFeatures:
 
     def recruitment_row(self,guild,number):
         with self.db() as db:
-            row=db.execute("SELECT * FROM recruitment WHERE guild=? AND id=?",(guild,number)).fetchone()
+            row=db.execute("""SELECT r.*,l.interview_finished,COALESCE(l.archived,0) archived
+                FROM recruitment r LEFT JOIN application_lifecycle l ON l.application=r.id
+                WHERE r.guild=? AND r.id=? AND COALESCE(l.deleted,0)=0""",(guild,number)).fetchone()
             return dict(row) if row else None
 
     def recruitment_by_message(self, guild, channel, message):
@@ -257,8 +287,10 @@ class FamilyFeatures:
 
     def recruitment_rows(self,guild):
         with self.db() as db:
-            return db.execute("""SELECT id,member,nick,static,status,actor,created,decided,reason,interviewer,interview_at,answers
-                                 FROM recruitment WHERE guild=? ORDER BY id DESC""",(guild,)).fetchall()
+            return db.execute("""SELECT r.id,r.member,r.nick,r.static,r.status,r.actor,r.created,r.decided,r.reason,r.interviewer,r.interview_at,r.answers,
+                                 l.interview_finished,COALESCE(l.archived,0) archived FROM recruitment r
+                                 LEFT JOIN application_lifecycle l ON l.application=r.id
+                                 WHERE r.guild=? AND COALESCE(l.deleted,0)=0 ORDER BY r.id DESC""",(guild,)).fetchall()
 
     def recruitment_pending_messages(self):
         with self.db() as db:
@@ -268,6 +300,32 @@ class FamilyFeatures:
     def recruitment_message(self,guild,number,channel,message):
         with self.db() as db:
             db.execute("UPDATE recruitment SET channel=?,message=?,needs_sync=0 WHERE guild=? AND id=?",(channel,message,guild,number))
+
+    def recruitment_lifecycle(self, guild, number, actor, action):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT r.status,l.interview_finished,COALESCE(l.archived,0) archived
+                FROM recruitment r LEFT JOIN application_lifecycle l ON l.application=r.id
+                WHERE r.guild=? AND r.id=? AND COALESCE(l.deleted,0)=0""", (guild, number)).fetchone()
+            if not row:
+                raise ValueError("Заявка недоступна.")
+            db.execute("INSERT OR IGNORE INTO application_lifecycle(application) VALUES(?)", (number,))
+            if action == "finish_interview" and row["status"] == "interview" and not row["interview_finished"]:
+                db.execute("UPDATE application_lifecycle SET interview_finished=? WHERE application=?", (int(time.time()), number))
+                caption = "собеседование завершено"
+            elif action in ("archive", "delete") and row["status"] in ("accepted", "rejected"):
+                if action == "archive" and row["archived"]:
+                    raise ValueError("Заявка уже в архиве.")
+                column = "archived" if action == "archive" else "deleted"
+                db.execute(f"UPDATE application_lifecycle SET {column}=1 WHERE application=?", (number,))
+                caption = "архивирована" if action == "archive" else "удалена из списка"
+            else:
+                raise ValueError("Действие недоступно для текущего состояния заявки.")
+            if action != "delete":
+                db.execute("UPDATE recruitment SET needs_sync=1 WHERE guild=? AND id=?", (guild, number))
+            else:
+                db.execute("UPDATE recruitment SET needs_sync=0 WHERE guild=? AND id=?", (guild, number))
+            self._log(db, guild, None, actor, f"Рекрутинг · заявка №{number} · {caption}")
 
     def recruitment_action(self,guild,number,actor,action,reason="", *, recover=False):
         with self.db() as db:
@@ -289,30 +347,53 @@ class FamilyFeatures:
             elif action=="rejected" and row["status"]!="processing" and reason.strip():
                 db.execute("UPDATE recruitment SET status='rejected',actor=?,decided=?,reason=?,needs_sync=1 WHERE id=?",(actor,now,reason[:1000],number))
             elif action=="interview" and row["status"]=="pending":
-                db.execute("UPDATE recruitment SET status='interview',interviewer=?,interview_at=?,needs_sync=1 WHERE id=?",(actor,now,number))
+                db.execute("UPDATE recruitment SET status='interview',interviewer=COALESCE(interviewer,?),interview_at=COALESCE(interview_at,?),needs_sync=1 WHERE id=?",(actor,now,number))
+            elif action == "pending" and row["status"] == "interview" and not db.execute(
+                    "SELECT 1 FROM application_lifecycle WHERE application=? AND interview_finished IS NOT NULL", (number,)).fetchone():
+                db.execute("UPDATE recruitment SET status='pending',needs_sync=1 WHERE id=?", (number,))
             else:
                 raise ValueError("Действие недоступно для текущего состояния заявки.")
-            self._log(db,guild,None,actor,f"Рекрутинг · заявка №{number} · { {'claim':'начато принятие','accepted':'принята','rejected':'отклонена','interview':'собеседование'}[action]}")
+            self._log(db,guild,None,actor,f"Рекрутинг · заявка №{number} · { {'claim':'начато принятие','accepted':'принята','rejected':'отклонена','interview':'собеседование','pending':'возвращена на рассмотрение'}[action]}")
 
-    def recruiter_stats(self,guild,start,end):
+    def recruitment_report(self, guild, start, end, *, monthly=False):
+        from .recruitment_stats import summarize
+
+        settings = self.settings(guild)
         with self.db() as db:
-            active={row[0]:row[1] for row in db.execute("""SELECT p.member,p.nickname FROM discord_profiles p
-                 JOIN settings s ON s.guild=p.guild JOIN json_each(p.roles) actual
-                 JOIN json_each(s.data,'$.recruitment.recruiter_roles') wanted
-                 LEFT JOIN recruitment_departed x ON x.guild=p.guild AND x.member=p.member
-                 WHERE p.guild=? AND x.member IS NULL AND CAST(actual.key AS INTEGER)=wanted.value""",(guild,))}
+            db.execute("BEGIN")
+            rows = db.execute("""SELECT r.id,r.member,r.nick,r.static,r.status,r.actor,r.created,r.decided,r.reason,r.interviewer,
+                                 r.interview_at,l.interview_finished FROM recruitment r LEFT JOIN application_lifecycle l
+                                 ON l.application=r.id WHERE r.guild=? ORDER BY r.id DESC""", (guild,)).fetchall()
+            profiles = {row["member"]: dict(name=row["nickname"], static=row["static_id"],
+                                           avatar=row["avatar"], rank=row["rank"] or next(
+                                               (role[0] for role in json.loads(row["roles"]).values()), None))
+                        for row in db.execute("""SELECT p.member,
+                         COALESCE(o.nickname, NULLIF(p.nickname,''),d.name) nickname,
+                         COALESCE(o.static_id,p.static_id) static_id,p.avatar,d.rank,p.roles
+                         FROM discord_profiles p LEFT JOIN directory_members d USING(guild,member)
+                         LEFT JOIN profile_overrides o USING(guild,member) WHERE p.guild=?""", (guild,))}
+            observed = set(profiles)
+            for legacy in db.execute("""SELECT member,nickname,static_id FROM profiles WHERE guild=?
+                                         AND nickname<>''""", (guild,)):
+                if not profiles.get(legacy["member"], {}).get("name"):
+                    profiles[legacy["member"]] = dict(name=legacy["nickname"], static=legacy["static_id"])
+            active = {row[0] for row in db.execute("""SELECT DISTINCT p.member FROM discord_profiles p
+                JOIN settings s ON s.guild=p.guild JOIN json_each(p.roles) actual
+                JOIN json_each(s.data,'$.recruitment.recruiter_roles') wanted
+                LEFT JOIN recruitment_departed x ON x.guild=p.guild AND x.member=p.member
+                WHERE p.guild=? AND x.member IS NULL AND CAST(actual.key AS INTEGER)=wanted.value""", (guild,))}
             reset = db.execute("SELECT MAX(stamp) FROM action_log WHERE guild=? AND action=?",
                                (guild, f"Рекрутинг · сброс статистики · {start}")).fetchone()[0]
-            if reset is not None:
-                start = reset + 1
-            residents={r[0] for r in db.execute("SELECT member FROM directory_members WHERE guild=? AND family=1",(guild,))}
-            totals={member:dict(member=member,name=name,accepted=0,rejected=0,interviews=0,retained=0) for member,name in active.items()}
-            for row in self.recruitment_rows(guild):
-                for key, stamp, member in ((row["status"],row["decided"],row["actor"]),("interviews",row["interview_at"],row["interviewer"])):
-                    if key not in ("accepted","rejected","interviews") or stamp is None or not start<=stamp<end:
-                        continue
-                    item=totals.setdefault(member,dict(member=member,name=str(member),accepted=0,rejected=0,interviews=0,retained=0))
-                    item[key]+=1
-                    if key=="accepted" and row["member"] in residents:
-                        item["retained"]+=1
-            return list(totals.values())
+            membership = {}
+            if set(settings.get("family_roles", ())) - {guild}:
+                membership = dict.fromkeys(observed, "left")
+                membership.update((row[0], "left") for row in db.execute(
+                    "SELECT member FROM recruitment_departed WHERE guild=?", (guild,)))
+                membership.update((row[0], "retained") for row in db.execute(
+                    "SELECT member FROM directory_members WHERE guild=? AND family=1", (guild,)))
+        return summarize(rows, profiles, active, membership, start, end, settings["zone"],
+                         decision_start=max(start, reset + 1) if reset is not None else start, monthly=monthly)
+
+    def recruiter_stats(self, guild, start, end):
+        return [{key: row[key] for key in ("member", "name", "accepted", "rejected", "interviews", "retained")}
+                for row in self.recruitment_report(guild, start, end)["people"]]

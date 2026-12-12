@@ -44,7 +44,7 @@ class ReleaseThreeTests(unittest.TestCase):
         self.assertEqual(self.store.mark_player(event, 3), ("attendance", True))
         self.assertEqual(self.store.mark_player(event, 3), ("attendance", False))
 
-    def test_voice_waits_when_full_and_reserves_pending_moves(self):
+    def test_voice_invites_to_waiting_without_moving(self):
         class Voice:
             def __init__(self, identifier, members):
                 self.id, self.members, self.name = identifier, members, str(identifier)
@@ -60,18 +60,10 @@ class ReleaseThreeTests(unittest.TestCase):
             candidates = [NS(id=identifier, voice=NS(channel=waiting), move_to=AsyncMock()) for identifier in (2,3)]
             with patch("majestic.interviews.discord.VoiceChannel", Voice):
                 async with FamilyBot(self.store) as bot:
-                    _, status = await invitation(bot, guild, candidates[0], config)
-                    self.assertIn("направлен", status)
-                    first.members.clear()
                     message, status = await invitation(bot, guild, candidates[0], config)
-                    self.assertIsNone(message)
-                    self.assertIn("уже запрошен", status)
-                    first.members.extend([NS(id=90), NS(id=91)])
-                    candidates[0].move_to.assert_awaited_once()
-                    message, status = await invitation(bot, guild, candidates[1], config)
                     self.assertIn("<#1>", message)
-                    self.assertIn("обе", status.casefold())
-                    candidates[1].move_to.assert_not_awaited()
+                    self.assertIn("ожидания", status)
+                    candidates[0].move_to.assert_not_awaited()
                     second.user_limit = 3
                     with self.assertRaisesRegex(ValueError, "лимит 2"):
                         interview_channels(guild, config)

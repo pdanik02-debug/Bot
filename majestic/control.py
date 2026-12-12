@@ -22,6 +22,17 @@ def card(title, text):
     return discord.Embed(title=f"CRAMER | {title}", description=text, color=RED)
 
 
+async def wizard_reply(interaction, text, view=None):
+    flags = getattr(getattr(interaction, "message", None), "flags", None)
+    if getattr(flags, "ephemeral", False) and not interaction.response.is_done():
+        try:
+            await interaction.response.edit_message(content=text, view=view, allowed_mentions=QUIET)
+            return
+        except discord.NotFound:
+            pass
+    await reply(interaction, text, view)
+
+
 async def reply(interaction, text, view=None):
     sender = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
     await sender(text, view=view, ephemeral=True, allowed_mentions=QUIET)
@@ -298,25 +309,48 @@ async def audit(bot, interaction, number, label, *, history=False):
 
 async def show_event(bot, interaction, number):
     row = await bot.checked_event(interaction, number, manage=True)
-    await reply(interaction, event_label(row), EventControl(bot, number, owner=interaction.user.id))
+    view = EventControl(bot, number, owner=interaction.user.id)
+    config = await bot.call("registration", number)
+    view.closed = config["closed"]
+    view.started = row["starts"] <= int(time.time())
+    view.build()
+    await reply(interaction, event_label(row), view)
 
 
 class EventControl(SafeView):
     def __init__(self, bot, number, *, owner=None):
         super().__init__(timeout=240)
         self.bot, self.number, self.owner = bot, number, owner
-        for key, label in (
-            ("tag", "Закрыть с тегом"), ("quiet", "Закрыть бесшумно"),
-            ("kick", "Выгнать участника"), ("late", "Добавить участника"), ("voice", "Кто в войсе"), ("remind", "Напомнить участнику в ЛС"),
-            ("add", "Добавить модератора"), ("remove", "Удалить модератора"),
-            ("edit", "Изменить сбор"), ("slots", "Основные места"), ("reserve_limit", "Места резерва"),
-            ("to_reserve", "Основной состав"), ("to_main", "Резерв"),
-            ("open", "Открыть регистрацию"), ("completed", "Завершить сбор"),
-            ("cancelled", "Отменить сбор"),
-        ):
+        self.category = "Участники"
+        self.closed = False
+        self.started = False
+        self.build()
+
+    def build(self):
+        self.clear_items()
+        choices = {"Участники": (("late", "Добавить"), ("kick", "Исключить"), ("voice", "Кто в войсе"),
+                                 ("remind", "Напомнить в ЛС"), ("to_reserve", "Основной состав"), ("to_main", "Резерв")),
+                   "Настройки": (("edit", "Изменить сбор"), ("slots", "Основные места"), ("reserve_limit", "Места резерва")),
+                   "Модераторы": (("add", "Добавить модератора"), ("remove", "Удалить модератора"))}
+        picker = discord.ui.Select(placeholder="Категория управления", options=[
+            discord.SelectOption(label=name, default=name == self.category) for name in choices])
+        async def select(interaction):
+            if self.owner is not None and interaction.user.id != self.owner:
+                raise ValueError("Откройте собственное меню управления.")
+            row = await self.bot.checked_event(interaction, self.number, manage=True)
+            cfg = await self.bot.call("registration", self.number)
+            self.closed, self.started = cfg["closed"], row["starts"] <= int(time.time())
+            self.category = picker.values[0]
+            self.build()
+            await interaction.response.edit_message(view=self)
+        picker.callback = select
+        self.add_item(picker)
+        actions = (("open", "Открыть регистрацию"),) if self.closed and not self.started else (
+            (("tag", "Закрыть с тегом"), ("quiet", "Закрыть бесшумно")) if not self.closed else ())
+        for key, caption in (*choices[self.category], *actions, ("completed", "Завершить сбор"), ("cancelled", "Отменить сбор")):
             async def action(interaction, key=key):
                 await self.handle(interaction, key)
-            add_button(self, label, action)
+            add_button(self, caption, action, discord.ButtonStyle.danger if key == "cancelled" else discord.ButtonStyle.secondary)
 
     async def handle(self, interaction, key):
         bot, number = self.bot, self.number

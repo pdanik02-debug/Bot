@@ -125,7 +125,13 @@ class CardManagementTests(unittest.TestCase):
                 interaction = Interaction(self.guild,self.creator)
                 with patch.object(bot,"is_ready",return_value=True):
                     await command.callback(interaction,event)
-                result = interaction.followup.send.call_args.kwargs
+                pending = interaction.followup.send.call_args.kwargs
+                self.assertTrue(pending["ephemeral"])
+                self.assertNotIn("file", pending)
+                view = pending["view"]
+                confirmed = Interaction(self.guild, self.creator)
+                await view.children[0].callback(confirmed)
+                result = confirmed.followup.send.call_args.kwargs
                 self.assertTrue(result["ephemeral"])
                 self.assertEqual(result["file"].fp.read(), "423305;;Сбор\r\n".encode())
         asyncio.run(run())
