@@ -5,7 +5,7 @@ from datetime import datetime
 
 import discord
 
-from .control import SafeModal, SafeView, add_button, create_event, guard, reply
+from .control import SafeModal, SafeView, add_button, create_event, guard, wizard_reply
 from .store import Store, parse_event_time, registration_defaults
 
 
@@ -125,7 +125,7 @@ class EventDraft:
         self.button(view, "Дополнительные настройки", self.advanced, row=1)
         self.button(view, "Отмена", self.cancel, row=2)
         self.button(view, "Предпросмотр", self.preview, discord.ButtonStyle.primary, row=2)
-        await reply(interaction, f"**CRAMER | СОЗДАНИЕ {'КАПТА' if self.kind=='capt' else 'СБОРА'}**\n"
+        await wizard_reply(interaction, f"**CRAMER | СОЗДАНИЕ {'КАПТА' if self.kind=='capt' else 'СБОРА'}**\n"
                     f"Название: {discord.utils.escape_markdown(self.title) or 'введите название'}\n"
                     f"Начало: <t:{self.starts}:F>\nОсновных мест: {self.capacity}\n"
                     f"{self.routing()}\n{self.description[:1250]}", view)
@@ -162,7 +162,7 @@ class EventDraft:
         view.add_item(channel)
         self.button(view, "Название, места, описание и место", self.details, row=3)
         self.button(view, "Назад", self.show, row=3)
-        await reply(interaction, "**Дополнительные настройки**\nДопустимые роли дополняют общие требования семьи.\n"
+        await wizard_reply(interaction, "**Дополнительные настройки**\nДопустимые роли дополняют общие требования семьи.\n"
                     + self.routing(), view)
 
     async def preview(self, interaction):
@@ -172,7 +172,7 @@ class EventDraft:
         self.button(view, "Назад", self.show)
         self.button(view, "Отмена", self.cancel)
         self.button(view, "Опубликовать", self.publish, discord.ButtonStyle.success)
-        await reply(interaction, f"**ПРЕДПРОСМОТР — {discord.utils.escape_markdown(self.title)}**\n"
+        await wizard_reply(interaction, f"**ПРЕДПРОСМОТР — {discord.utils.escape_markdown(self.title)}**\n"
                     f"Организатор: <@{self.context[1]}>\nНачало: <t:{self.starts}:F>\n"
                     f"Основных мест: {self.capacity}\n{self.routing()}\n{self.description[:1250]}", view)
 
@@ -187,6 +187,12 @@ class EventDraft:
         config["extras"].update(auto_check_close=settings["auto_check_close"], notification_roles=self.notify)
         try:
             await create_event(self.bot, interaction, data, config)
+            flags = getattr(getattr(interaction, "message", None), "flags", None)
+            if getattr(flags, "ephemeral", False):
+                try:
+                    await interaction.message.edit(view=None)
+                except discord.HTTPException:
+                    pass
         except ValueError:
             self.done = False
             raise

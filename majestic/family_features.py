@@ -130,20 +130,47 @@ class FamilyFeatures:
             self._finance_rows(db, guild, event)
             return db.execute("SELECT COALESCE(MAX(revision),0) FROM bonus_exports WHERE event=?", (event,)).fetchone()[0]
 
-    def finance_defaults(self, guild, event):
+    def finance_defaults(self, guild, event, *, kind="bonus"):
         title, players = self.finance_lineup(guild, event)
         config = self.settings(guild).get("finance", {})
         ids = set(config.get("exclude_users", []))
         roles = set(config.get("exclude_roles", []))
         excluded = [player["member"] for player in players
                     if player["member"] in ids or roles.intersection(json.loads(player["roles"]))]
+        with self.db() as db:
+            players = self._current_static(db, guild, event, players, kind=kind)
         return title, players, excluded
 
-    def bonus_preview(self, guild, event, profit, percent, excluded=None):
+    @staticmethod
+    def _current_static(db, guild, event, players, accepted=None, *, kind="bonus"):
+        current = dict(db.execute("""SELECT member,static_id FROM discord_profiles p WHERE p.guild=?
+            AND NOT EXISTS(SELECT 1 FROM recruitment_departed x WHERE x.guild=p.guild AND x.member=p.member)""", (guild,)))
+        sql = "SELECT 1 FROM contract_payouts WHERE event=?" if kind == "contract" else "SELECT 1 FROM bonus_exports WHERE event=?"
+        paid = db.execute(sql, (event,)).fetchone()
+        output = []
+        for player in players:
+            item = dict(player)
+            live = current.get(item["member"]) or ""
+            snapshot = item["static_id"] or ""
+            valid = live.isascii() and live.isdecimal()
+            item["suggested_static"] = live if valid and not snapshot and not paid else ""
+            item["static_conflict"] = live if valid and snapshot and live != snapshot else ""
+            if accepted and item["member"] in accepted:
+                if not item["suggested_static"] or accepted[item["member"]] != item["suggested_static"]:
+                    raise ValueError("Профиль Discord изменился или выплата уже оформлена. Откройте расчёт заново.")
+                item["static_id"] = item["suggested_static"]
+            output.append(item)
+        if accepted and not accepted.keys() <= {item["member"] for item in output}:
+            raise ValueError("Дополнение Static ID разрешено только для итогового состава.")
+        return output
+
+    def bonus_preview(self, guild, event, profit, percent, excluded=None, *, static_ids=None):
         if excluded is None:
             title, players, excluded = self.finance_defaults(guild, event)
         else:
             title, players = self.finance_lineup(guild, event)
+        with self.db() as db:
+            players = self._current_static(db, guild, event, players, static_ids)
         return self._bonus(title, players, profit, percent, excluded)
 
     @staticmethod
@@ -164,7 +191,7 @@ class FamilyFeatures:
                       excluded=sorted(excluded),text="".join(f"{p['static_id']};{result['each']};{title}\r\n" for p in recipients))
         return result
 
-    def bonus_export(self,guild,event,actor,profit=None,percent=None,excluded=(),*,correct=False,expected=None):
+    def bonus_export(self,guild,event,actor,profit=None,percent=None,excluded=(),*,correct=False,expected=None,static_ids=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             title,players=self._finance_rows(db,guild,event)
@@ -175,6 +202,7 @@ class FamilyFeatures:
                 raise ValueError("Сначала сформируйте TXT для этого мероприятия.")
             if correct and (not previous or expected is not None and expected != previous["revision"]):
                 raise ValueError("Расчёт изменился. Откройте исправление заново.")
+            players = self._current_static(db, guild, event, players, static_ids)
             data=self._bonus(title,players,profit,percent,excluded)
             db.execute("""INSERT INTO bonus_exports SELECT ?,COALESCE(MAX(revision),0)+1,?,?,?
                           FROM bonus_exports WHERE event=?""",(event,actor,int(time.time()),json.dumps(data),event))

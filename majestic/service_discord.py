@@ -17,9 +17,11 @@ from .control import SafeModal, SafeView, ConfirmView, add_button, reply
 from .family_features import PHOTO_QUESTION, QUESTIONS, QUESTIONS_PER_STEP
 
 LIMIT = 8 * 1024 * 1024
+from .control import wizard_reply
+
 LOG = logging.getLogger(__name__)
 STATES = {"pending":"На рассмотрении","processing":"Принятие начато","accepted":"Принят",
-          "rejected":"Отказано","interview":"Собеседование"}
+          "rejected":"Отказано","interview":"Приглашён на собеседование"}
 
 
 async def permission(bot, interaction, area, *, reconcile=False):
@@ -445,10 +447,13 @@ class ApplicationStep(SafeModal,title="Анкета кандидата"):
             async def choose_photo(choose):
                 if (choose.guild_id, choose.user.id) != (guild, owner):
                     raise ValueError("Откройте собственную анкету.")
+                current = await self.bot.call("recruitment_draft", guild, owner, versioned=True)
+                if not current or current[2] != version:
+                    raise ValueError("Черновик уже изменился. Откройте анкету заново.")
                 await choose.response.send_modal(ApplicationPhoto(self.bot, guild, owner, version))
 
             add_button(upload, "Прикрепить фотографию", choose_photo, discord.ButtonStyle.primary)
-            return await reply(interaction, f"**{PHOTO_QUESTION['label']}** · обязательный последний шаг. "
+            return await wizard_reply(interaction, f"**{PHOTO_QUESTION['label']}** · обязательный последний шаг. "
                                "Также доступна команда /анкета_фото.", upload)
         owner=interaction.user.id
         view=SafeView(timeout=300)
@@ -456,11 +461,11 @@ class ApplicationStep(SafeModal,title="Анкета кандидата"):
             if choose.user.id!=owner or choose.guild_id!=interaction.guild_id:
                 raise ValueError("Откройте собственную анкету.")
             draft=await self.bot.call("recruitment_draft",choose.guild_id,owner,versioned=True)
-            if not draft:
-                raise ValueError("Черновик уже отправлен.")
+            if not draft or draft[2] != version:
+                raise ValueError("Черновик уже изменился. Откройте анкету заново.")
             await choose.response.send_modal(ApplicationStep(self.bot,*draft))
         add_button(view,"Продолжить анкету",next_step,discord.ButtonStyle.primary)
-        await reply(interaction,"Ответы сохранены.",view)
+        await wizard_reply(interaction,"Ответы сохранены.",view)
 
 
 def photo_format(data,filename):
@@ -571,32 +576,49 @@ async def process_application(bot, guild, number, actor, action, reason="", *, a
             me=guild.me
             wanted=config.get("grant_roles",[])
             roles=[guild.get_role(identifier) for identifier in wanted]
-            if (not roles or not me.guild_permissions.manage_roles or not me.guild_permissions.manage_nicknames
-                    or member.top_role>=me.top_role or member.id==guild.owner_id
-                    or any(not role or role.is_default() or role.managed or role>=me.top_role for role in roles)):
-                raise ValueError("Проверьте роли выдачи, права управления ролями и никами, а также иерархию ролей.")
-            nickname=f"{row['nick']} | {json.loads(row['answers'])['static']}"
-            if len(nickname)>32:
-                raise ValueError("Итоговый ник Discord длиннее 32 символов.")
+            if not roles or any(not role or role.is_default() or role.managed or role>=me.top_role for role in roles):
+                raise ValueError("Проверьте настроенные роли выдачи и их положение ниже роли бота.")
+            existing = {role.id for role in member.roles}
+            missing = [role for role in roles if role.id not in existing]
+            if missing and not me.guild_permissions.manage_roles:
+                raise ValueError("Боту требуется право «Управлять ролями».")
+            nickname = f"{row['nick']} | {row['static']}"
             recovering = row["status"] == "processing" and row["actor"] != actor
             if recovering:
                 await bot.require_owner(actor)
-            await bot.call("recruitment_action",guild.id,number,actor,"claim",recover=recovering)
+            await bot.call("recruitment_action", guild.id, number, actor, "claim", recover=recovering)
             try:
-                existing = {role.id for role in member.roles}
-                if getattr(member, "nick", None) != nickname or not set(wanted).issubset(existing):
-                    member=await member.edit(nick=nickname,roles=list({r.id:r for r in [*member.roles,*roles] if not r.is_default()}.values()),
-                                             reason=f"Cramer: заявка {number}")
+                if missing:
+                    await member.add_roles(*missing, reason=f"Cramer: заявка {number}")
             except discord.HTTPException as error:
-                raise ValueError(f"Discord отказал в обновлении участника (HTTP {error.status}). Повторите принятие после исправления прав.") from error
-            await bot.call("recruitment_action",guild.id,number,actor,"accepted")
-            if member:
-                await bot.update_member_profiles(guild,members=[member])
+                raise ValueError(f"Discord не подтвердил выдачу всех ролей (HTTP {error.status}). "
+                                 "При повторе будут выданы только недостающие роли.") from error
+            nickname_warning = ""
+            if member.nick != nickname:
+                if member.id == guild.owner_id:
+                    nickname_warning = "Ник владельца Discord-сервера оставлен прежним."
+                elif member.top_role >= me.top_role or not me.guild_permissions.manage_nicknames or len(nickname)>32:
+                    nickname_warning = "Ник не изменён. Проверьте длину, права и иерархию."
+                else:
+                    try:
+                        await member.edit(nick=nickname, reason=f"Cramer: заявка {number}")
+                    except discord.HTTPException as error:
+                        nickname_warning = f"Discord не подтвердил смену ника (HTTP {error.status})."
+            await bot.call("recruitment_action", guild.id, number, actor, "accepted")
+            if nickname_warning:
+                await bot.call("audit", guild.id, None, actor, f"Заявка №{number} · роли выданы. {nickname_warning}")
+            try:
+                refreshed = await guild.fetch_member(member.id)
+                await bot.update_member_profiles(guild, members=[refreshed])
+            except (discord.HTTPException, OSError):
+                LOG.warning("Заявка %s сохранена, профиль обновится при синхронизации", number)
         else:
-            if action == "interview" and row["status"] not in ("pending", "interview"):
+            if action == "interview" and row["status"] != "pending":
                 raise ValueError("Приглашение недоступно для текущего состояния заявки.")
         text = {"accepted": "Ваша заявка принята.", "rejected": f"Заявка отклонена. Причина: {reason}"}.get(action)
         status = "Статус заявки сохранён."
+        if action == "accepted" and nickname_warning:
+            status += " Роли назначены. " + nickname_warning
         if action == "interview":
             if row.get("interview_finished"):
                 raise ValueError("Собеседование по этой заявке уже завершено.")
@@ -618,7 +640,7 @@ async def process_application(bot, guild, number, actor, action, reason="", *, a
             await publish_review(bot,guild,number)
         except (discord.HTTPException, OSError, ValueError):
             LOG.warning("Статус заявки %s сохранён, обновление карточки ожидает повтора", number)
-            return "Статус сохранён. Карточка обновится после восстановления доступа."
+            return status + " Карточка обновится после восстановления доступа."
     return status
 
 

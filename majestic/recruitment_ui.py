@@ -14,7 +14,7 @@ from .recruitment_stats import UNKNOWN, ratio, statistics_csv
 from .workspace import date_bounds, month_window
 
 STATUS = {"pending": "На рассмотрении", "processing": "Принятие начато",
-          "interview": "Собеседование", "accepted": "Принята", "rejected": "Отклонена"}
+          "interview": "Приглашён на собеседование", "accepted": "Принята", "rejected": "Отклонена"}
 MEMBERSHIP = {"retained": "В семье", "left": "Вне семьи", "unknown": "Нет подтверждения"}
 COUNTS = (("Заявок подано", "total"), ("Ожидают", "waiting"), ("Рассмотрено", "decided"), ("Принято", "accepted"),
           ("Отказано", "rejected"), ("Назначено интервью", "interviews"), ("Остались в семье", "retained"),
@@ -240,28 +240,33 @@ class RecruitmentPages:
                 row.addWidget(item, 1)
             layout.addWidget(card)
         layout.addWidget(self.button("Экспорт CSV", lambda: self.export_recruiters(people)))
-        layout.addWidget(label("На графиках показаны до 14 последних периодов с записями. Удержание — текущий статус когорт по дате принятия.", "muted"))
-        for title, field in (("Динамика поданных заявок", "total"), ("Принято по периодам", "accepted"),
-                             ("Отказано по периодам", "rejected"), ("Удержание по когортам", "retention")):
-            data = []
-            for period, values in report["trend"].items():
-                value = ratio(values["retained"], values["retained"] + values["left"]) if field == "retention" else values[field]
-                if value is not None:
-                    data.append((period[2:] if len(period) == 7 else period[5:], value))
-            card, box = frame()
-            box.addWidget(label(title, "title"))
-            box.addWidget(self.recruit_chart(data, counts=field != "retention"))
+        from .compact_stats import RecruitmentTrend
+        trend = report["trend"]
+        card, chart = frame()
+        chart.addWidget(label("Заявки по периодам", "title"))
+        chart.addWidget(RecruitmentTrend([
+            (period[2:] if len(period) == 7 else period[5:],
+             (values["total"], values["accepted"], values["rejected"]))
+            for period, values in trend.items()
+        ]))
+        layout.addWidget(card)
+        retention = [(period[2:] if len(period) == 7 else period[5:], value)
+                     for period, item in trend.items()
+                     if (value := ratio(item["retained"], item["retained"] + item["left"])) is not None]
+        if retention:
+            card, chart = frame()
+            chart.addWidget(label("Удержание по дате принятия", "title"))
+            chart.addWidget(self.recruit_chart(retention, counts=False))
             layout.addWidget(card)
         card, box = frame()
-        box.addWidget(label("Рейтинг по числу принятых · сравнение результатов", "title"))
+        box.addWidget(label("Рейтинг по числу принятых", "title"))
         ranked = [p for p in people if p["decided"]][:10]
-        if not ranked:
-            box.addWidget(label("Нет решений за выбранный период.", "muted"))
+        if ranked:
+            box.addWidget(self.detail_table(("Место", "Рекрутер", "Принято", "Принятие", "Удержание"),
+                  [(place, p["name"], p["accepted"], rate(p["acceptance"]), rate(p["retention"]))
+                   for place, p in enumerate(ranked, 1)], accessible_name="Рейтинг рекрутеров"))
         else:
-            box.addWidget(self.recruit_chart([(str(place), p["accepted"]) for place, p in enumerate(ranked, 1)]))
-        for place, p in enumerate(ranked, 1):
-            box.addWidget(label(f"{place}. {p['name']} · Принято {p['accepted']} · "
-                                f"Принятие {rate(p['acceptance'])} · Удержание {rate(p['retention'])}"))
+            box.addWidget(label("Нет решений за выбранный период.", "muted"))
         layout.addWidget(card)
 
     @staticmethod
@@ -344,7 +349,12 @@ class RecruitmentPages:
         def decide(action):
             reason = ""
             if action == "rejected":
-                reason, accepted = QInputDialog.getText(dialog, "Причина отказа", "Причина")
+                reason_dialog, reason_form = self.form_dialog("Причина отказа", size=(500, 270))
+                from PySide6.QtWidgets import QPlainTextEdit
+                field = QPlainTextEdit()
+                reason_form.addRow("Причина", field)
+                accepted = self.accept(reason_dialog, reason_form, ok="Подтвердить отказ")
+                reason = field.toPlainText()
                 if not accepted or not reason.strip():
                     return
             notice = " Запись исключается из списка. Итог решения остаётся в статистике." if action == "delete" else ""
@@ -411,12 +421,18 @@ class RecruitmentPages:
         if applications and (start, end) != (0, 2**62):
             form.addRow(self.button("Вся история рекрутера",
                                     lambda: self.recruiter_profile(guild, item, 0, 2**62)))
-        for row in history:
-            decision = self.local_date(row["decided"]).strftime("%d.%m.%Y") if row["decided"] else "—"
-            interview = self.local_date(row["interview_at"]).strftime("%d.%m.%Y") if row["interview_at"] else "—"
-            state = MEMBERSHIP[period["membership"].get(row["member"], "unknown")] if row["status"] == "accepted" else "—"
-            title = f"№{row['id']} · {row['nick']}"
-            form.addRow(label(title), label(f"{STATUS[row['status']]} · решение {decision} · интервью {interview} · {state}"))
-            if applications:
-                form.addRow(self.button(f"Открыть заявку №{row['id']}", lambda n=row["id"]: self.recruit_application(guild, n)))
+        if history:
+            records = []
+            for row in history:
+                decision = self.local_date(row["decided"]).strftime("%d.%m.%Y") if row["decided"] else "—"
+                interview = self.local_date(row["interview_at"]).strftime("%d.%m.%Y") if row["interview_at"] else "—"
+                state = MEMBERSHIP[period["membership"].get(row["member"], "unknown")] if row["status"] == "accepted" else "—"
+                records.append((f"№{row['id']} · {row['nick']}", STATUS[row["status"]], decision,
+                                interview, state,
+                                self.button("Открыть", lambda n=row["id"]: self.recruit_application(guild, n))
+                                if applications else "—"))
+            form.addRow(self.detail_table(("Кандидат", "Статус", "Решение", "Приглашён", "В семье", ""),
+                                          records, accessible_name="История заявок"))
+        else:
+            form.addRow(label("За выбранный период действий нет.", "muted"))
         dialog.exec()

@@ -231,21 +231,24 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
         if state not in ("cancelled", "completed"):
             raise ValueError("Недопустимый статус")
         with self.db() as db:
-            changed = db.execute("UPDATE events SET state=?,completed_at=? WHERE id=? AND state='active'",
-                                 (state, int(time.time()) if state=="completed" else None, event)).rowcount == 1
-            if changed and state == "completed":
-                from .attendance_scope import freeze_scope
-                freeze_scope(db, event)
-                db.execute("INSERT OR IGNORE INTO finalized_rosters VALUES(?)", (event,))
-                db.execute("""INSERT INTO completed_lineup SELECT event,member FROM signups
-                              WHERE event=? AND reserved=0""", (event,))
-                self.freeze_finance(db,event)
-            if changed:
-                db.execute("DELETE FROM event_moderators WHERE event=?", (event,))
-                guild = db.execute("SELECT guild FROM events WHERE id=?", (event,)).fetchone()[0]
-                self._log(db, guild, event, None, "Сбор завершён" if state == "completed" else "Сбор отменён")
-                db.execute("UPDATE notification_queue SET discord_sent=1,telegram_sent=1 WHERE event=?", (event,))
-            return changed
+            return self._transition(db, event, state)
+
+    def _transition(self, db, event, state):
+        changed = db.execute("UPDATE events SET state=?,completed_at=? WHERE id=? AND state='active'",
+                             (state, int(time.time()) if state=="completed" else None, event)).rowcount == 1
+        if changed and state == "completed":
+            from .attendance_scope import freeze_scope
+            freeze_scope(db, event)
+            db.execute("INSERT OR IGNORE INTO finalized_rosters VALUES(?)", (event,))
+            db.execute("""INSERT INTO completed_lineup SELECT event,member FROM signups
+                          WHERE event=? AND reserved=0""", (event,))
+            self.freeze_finance(db,event)
+        if changed:
+            db.execute("DELETE FROM event_moderators WHERE event=?", (event,))
+            guild = db.execute("SELECT guild FROM events WHERE id=?", (event,)).fetchone()[0]
+            self._log(db, guild, event, None, "Сбор завершён" if state == "completed" else "Сбор отменён")
+            db.execute("UPDATE notification_queue SET discord_sent=1,telegram_sent=1 WHERE event=?", (event,))
+        return changed
 
     def message(self, event, message):
         with self.db() as db:

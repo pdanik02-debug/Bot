@@ -156,6 +156,8 @@ class AuditScenarios(unittest.TestCase):
                     await stale.callback(Interaction(self.guild, self.admin, source=499))
                 actions = EventControl(bot, number)
                 for button in actions.children:
+                    if not isinstance(button, discord.ui.Button):
+                        continue
                     interaction = Interaction(self.guild, self.admin)
                     await button.callback(interaction)
                     if button.label in ("Закрыть с тегом", "Закрыть бесшумно", "Открыть регистрацию",

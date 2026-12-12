@@ -402,7 +402,7 @@ class WorkspaceData:
         with self.db() as db:
             return db.execute("""
                 SELECT s.member,s.reserved,dp.server_nickname,COALESCE(dp.nickname,m.name,CAST(s.member AS TEXT)) name,
-                    COALESCE(dp.static_id,'') AS static_id,
+                    COALESCE(dp.static_id,'') AS static_id,COALESCE(dp.avatar,d.avatar,'') AS avatar,d.rank,
                     EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member
                            AND method IN ('self','ready')) AS ready,
                     EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member
@@ -414,6 +414,7 @@ class WorkspaceData:
                 FROM signups s JOIN events e ON e.id=s.event
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=s.member
                 LEFT JOIN discord_profiles dp ON dp.guild=e.guild AND dp.member=s.member
+                LEFT JOIN directory_members d ON d.guild=e.guild AND d.member=s.member
                 WHERE s.event=? ORDER BY s.reserved,s.id
             """, (event,)).fetchall()
 

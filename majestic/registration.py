@@ -362,6 +362,10 @@ class Registration:
                 return False
             db.execute("UPDATE registration_config SET closed=?,closes=CASE WHEN ? THEN closes ELSE ? END WHERE event=?",
                        (closing, closing, start_cap, event))
+            if closing:
+                self._schedule_finish(db, row, int(time.time()))
+            else:
+                db.execute("UPDATE registration_extras SET options=json_remove(options,'$.auto_finish_due') WHERE event=?", (event,))
             if state == "tag":
                 db.execute("""
                     INSERT INTO notification_queue(event,member,kind)
@@ -371,6 +375,26 @@ class Registration:
                       {"open": "Регистрация открыта", "tag": "Регистрация закрыта с уведомлением",
                        "quiet": "Регистрация закрыта бесшумно"}[state])
             return True
+
+    @staticmethod
+    def _schedule_finish(db, row, now):
+        saved = db.execute("SELECT data FROM settings WHERE guild=?", (row["guild"],)).fetchone()
+        settings = json.loads(saved[0]) if saved else {}
+        if settings.get("auto_finish_" + row["event_type"], False):
+            db.execute("""INSERT INTO registration_extras(event,options) VALUES(?,json_object('auto_finish_due',?))
+                       ON CONFLICT(event) DO UPDATE SET options=json_set(options,'$.auto_finish_due',?)""",
+                       (row["id"], now+300, now+300))
+
+    def auto_finish(self, now):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            due = db.execute("""SELECT e.id,e.guild,e.event_type FROM events e
+                JOIN registration_extras x ON x.event=e.id JOIN registration_config c ON c.event=e.id
+                LEFT JOIN settings s ON s.guild=e.guild LEFT JOIN guild_registry g ON g.guild=e.guild
+                WHERE e.state='active' AND c.closed=1 AND COALESCE(g.disabled,0)=0
+                  AND json_extract(x.options,'$.auto_finish_due')<=?
+                  AND json_extract(s.data,'$.auto_finish_'||e.event_type)=1""", (now,)).fetchall()
+            return [row["id"] for row in due if self._transition(db, row["id"], "completed")]
 
     def auto_close(self, now):
         from .attendance_scope import freeze_scope
@@ -388,8 +412,9 @@ class Registration:
                 RETURNING event
             """, (now,now)).fetchall()
             for (event,) in rows:
-                guild = db.execute("SELECT guild FROM events WHERE id=?", (event,)).fetchone()[0]
-                self._log(db, guild, event, None, "Регистрация закрыта по таймеру")
+                row = db.execute("SELECT id,guild,event_type FROM events WHERE id=?", (event,)).fetchone()
+                self._schedule_finish(db, row, now)
+                self._log(db, row["guild"], event, None, "Регистрация закрыта по таймеру")
             return [row[0] for row in rows]
 
     def manager(self, event, member):

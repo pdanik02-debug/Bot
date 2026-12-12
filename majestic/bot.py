@@ -439,6 +439,7 @@ class FamilyBot(commands.Bot):
     async def reminder_tick(self):
         now = int(time.time())
         self.dirty.update(await self.call("auto_close", now))
+        self.dirty.update(await self.call("auto_finish", now))
         changes, _ = await self.call("process_replacements", now)
         self.dirty.update(changes)
         from .service_discord import publish_review

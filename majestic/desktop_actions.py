@@ -490,23 +490,24 @@ class DesktopActions:
             self.bot.dirty.add(number)
             return "Участник в резерве." if reserved else "Участник в основном составе."
 
-    async def desktop_bonus(self, guild_id, number, *, profit=None, percent=None, excluded=None, export=False):
-        from .service_discord import permission
+    async def desktop_bonus(self, guild_id, number, *, profit=None, percent=None, excluded=None,
+                            export=False, static_ids=None):
         guild = self.resolve_guild(guild_id)
         actor, _ = await self.operator(guild, administrator=True)
-        await permission(self.bot, SimpleNamespace(guild=guild, user=actor), "finance")
+        # The desktop operator has already passed the system-owner check.
         if export:
-            return await self.bot.call("bonus_export", guild.id, number, actor.id, profit, percent, excluded or ())
-        return await self.bot.call("bonus_preview", guild.id, number, profit, percent, excluded)
+            return await self.bot.call("bonus_export", guild.id, number, actor.id, profit, percent,
+                                       excluded or (), static_ids=static_ids)
+        return await self.bot.call("bonus_preview", guild.id, number, profit, percent, excluded,
+                                   static_ids=static_ids)
 
-    async def export_contract(self, guild_id, number):
+    async def export_contract(self, guild_id, number, *, static_ids=None):
         guild = self.resolve_guild(guild_id)
         actor, tier = await self.operator(guild)
         event = await self.bot.call("event", number, guild.id)
         if not event or tier < 2 and event["organizer"] != actor.id:
             raise ValueError("Выплата доступна коллеру этого сбора или руководству.")
-        await self.sync_directory(guild)
-        return await self.bot.call("contract_payout", guild.id, number, actor.id)
+        return await self.bot.call("contract_payout", guild.id, number, actor.id, static_ids=static_ids)
 
     async def desktop_event(self, guild_id, fields, number=None):
         bot = self.bot

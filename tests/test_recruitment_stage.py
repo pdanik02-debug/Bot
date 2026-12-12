@@ -74,20 +74,19 @@ class RecruitmentStageTests(unittest.TestCase):
         asyncio.run(run())
 
     def test_event_detail_card_opens_existing_event(self):
-        from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+        from PySide6.QtWidgets import QApplication
         from majestic.ui import GarpiWindow
 
         app = QApplication.instance() or QApplication([])
         window = GarpiWindow(self.store, self.store.path.parent, smoke=True)
         window.timer.stop()
         window.event_dialog = opened = unittest.mock.Mock()
-        card = window.statistics_event_card(dict(id=42, title="Вечерний сбор", event_type="capt",
+        table = window.statistics_table([dict(id=42, title="Вечерний сбор", event_type="capt",
             state="completed", closed=True, starts=1700000000, organizer_name="Коллер", registered=4, eligible=4,
-            present=3, capacity=6))
-        detail = " ".join(item.text() for item in card.findChildren(QLabel))
-        for value in ("Вечерний сбор", "Капт", "Коллер", "75%", "Вместимость: 6"):
-            self.assertIn(value, detail)
-        card.findChild(QPushButton).click()
+            present=3, scope_known=True, actual_marks=3, capacity=6)])
+        self.assertEqual([table.item(0, i).text() for i in (0, 1, 3, 4, 5, 6, 7)],
+                         ["Вечерний сбор", "Капт", "Коллер", "3", "4", "75%", "6"])
+        table.cellWidget(0, 8).click()
         opened.assert_called_once_with(42)
         window.close()
         app.processEvents()
