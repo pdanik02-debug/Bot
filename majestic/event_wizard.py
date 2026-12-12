@@ -178,7 +178,9 @@ class EventDraft:
 
     async def publish(self, interaction):
         self.done = True
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        flags = getattr(getattr(interaction, "message", None), "flags", None)
+        source_is_private = getattr(flags, "ephemeral", False)
+        await interaction.response.defer(ephemeral=True, thinking=not source_is_private)
         settings = await self.bot.call("settings", self.context[0])
         data = dict(title=self.title, description=self.description, starts=self.starts, place=self.place,
                     kind=self.title[:80], event_type=self.kind, emergency=False, mandatory=False)
@@ -187,10 +189,9 @@ class EventDraft:
         config["extras"].update(auto_check_close=settings["auto_check_close"], notification_roles=self.notify)
         try:
             await create_event(self.bot, interaction, data, config)
-            flags = getattr(getattr(interaction, "message", None), "flags", None)
-            if getattr(flags, "ephemeral", False):
+            if source_is_private:
                 try:
-                    await interaction.message.edit(view=None)
+                    await interaction.edit_original_response(view=None)
                 except discord.HTTPException:
                     pass
         except ValueError:

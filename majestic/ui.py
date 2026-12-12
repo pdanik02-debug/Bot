@@ -480,15 +480,17 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
             column.addWidget(field)
             input_row.addLayout(column, 1)
         form.addRow(inputs)
-        recipients = QListWidget()
-        recipients.setAccessibleName("Получатели премии")
-        recipients.setFixedHeight(105)
-        for player in roster:
-            item = QListWidgetItem()
+        recipients = self.detail_table(("Выбор", "Игрок", "Static ID", "Сумма"),
+            [("", player["nickname"], player["static_id"] or "Не указан", "—") for player in roster],
+            accessible_name="Получатели премии")
+        recipients.setMinimumHeight(100)
+        recipients.setMaximumHeight(170)
+        recipients.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        recipients.setColumnWidth(0, 65)
+        for index, player in enumerate(roster):
+            item = recipients.item(index, 0)
             item.setData(Qt.ItemDataRole.UserRole, player["member"])
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked if player["member"] in excluded else Qt.CheckState.Checked)
-            recipients.addItem(item)
         totals = QWidget()
         numbers = QHBoxLayout(totals)
         numbers.setContentsMargins(0, 0, 0, 0)
@@ -512,8 +514,8 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
         percent.setPlaceholderText("0–100")
         def options():
             return dict(profit=profit.text().strip(), percent=percent.text().strip().replace(",", "."),
-                        excluded=[recipients.item(i).data(Qt.ItemDataRole.UserRole) for i in range(recipients.count())
-                                  if recipients.item(i).checkState() != Qt.CheckState.Checked])
+                        excluded=[recipients.item(i, 0).data(Qt.ItemDataRole.UserRole) for i in range(recipients.rowCount())
+                                  if recipients.item(i, 0).checkState() != Qt.CheckState.Checked])
 
         def update():
             data = None
@@ -533,13 +535,14 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
                 widget.setText(f"{totals_only[key]} $" if totals_only else "—")
             with QSignalBlocker(recipients):
                 for index, person in enumerate(roster):
-                    item = recipients.item(index)
-                    amount = f" · {data['each']:,} $" if data and person["member"] in data["recipients"] else ""
-                    item.setText(f"{person['nickname']} · {person['static_id'] or 'Нет Static ID'}{amount}")
-                    note = (f" · Discord предлагает {person['suggested_static']}" if person.get("suggested_static") else
-                            f" · снимок сохранён, сейчас {person['static_conflict']}" if person.get("static_conflict") else "")
-                    item.setText(item.text()+note)
-                    item.setToolTip(item.text())
+                    static_item = recipients.item(index, 2)
+                    amount = (f"{totals_only['each']:,} $" if totals_only
+                              and person["member"] not in args["excluded"] else "—")
+                    recipients.item(index, 3).setText(amount)
+                    note = (f"Discord предлагает {person['suggested_static']}" if person.get("suggested_static") else
+                            f"Снимок сохранён, текущий Static ID: {person['static_conflict']}" if person.get("static_conflict") else "")
+                    static_item.setText(f"{person['static_id'] or 'Не указан'} · {note}" if note else person["static_id"] or "Не указан")
+                    static_item.setToolTip(static_item.text())
             return data
         profit.textChanged.connect(update)
         percent.textChanged.connect(update)

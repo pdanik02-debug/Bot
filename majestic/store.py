@@ -149,6 +149,11 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
             row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
             data = (json.loads(row[0]) if row else {}) | updates
             db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (guild, json.dumps(data)))
+            for kind in ("regular", "capt"):
+                if updates.get("auto_finish_" + kind) is False:
+                    db.execute("""UPDATE registration_extras SET options=json_remove(options,'$.auto_finish_due')
+                                  WHERE event IN (SELECT id FROM events WHERE guild=? AND event_type=? AND state='active')""",
+                               (guild, kind))
 
     def create(self, *, guild, channel, organizer, role, title, description, starts,
                place, kind, mandatory, emergency, members, member_roles=None, registration=None, event_type="regular"):

@@ -97,8 +97,8 @@ def capture(folder, width, height):
                 if dialog is not None:
                     if finance:
                         inputs = dialog.findChildren(QLineEdit)
-                        inputs[0].setText("250000")
-                        inputs[1].setText("70")
+                        inputs[0].setText("100000")
+                        inputs[1].setText("35")
                     area = dialog.findChild(QScrollArea)
                     if bottom and area:
                         area.verticalScrollBar().setValue(area.verticalScrollBar().maximum())
@@ -114,8 +114,14 @@ def capture(folder, width, height):
         modal("06-recruiter-profile", lambda: window.recruiter_profile(guild, person, 0, 2**62))
         window.go("Состав семьи")
         shot("07-family")
+        player = list(store.directory(guild))[0]
+        window.show_profile(player)
+        shot("15-player-profile")
+        modal("16-player-history", lambda: window.profile_history(player))
+        window.close_profile()
         window.go("Статистика")
         shot("08-event-statistics")
+        modal("17-statistics-detail", window.stats_detail)
         modal("09-event-detail", lambda: window.event_dialog(events[0]))
         row = store.finance_events(guild)[0][0]
         modal("10-finance", lambda: window.bonus_dialog(row), finance=True)

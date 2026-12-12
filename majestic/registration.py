@@ -97,8 +97,14 @@ class Registration:
             """, (capacity, closes, json.dumps(list(roles)), json.dumps(list(priority_roles)),
                   priority_slots, voice, check_before, check_after, voice_minutes, event))
             if extras is not None:
+                current = db.execute("SELECT options FROM registration_extras WHERE event=?", (event,)).fetchone()
+                saved = json.loads(current[0]) if current else {}
+                fields = dict(extras)
+                fields.pop("auto_finish_due", None)
+                if "auto_finish_due" in saved:
+                    fields["auto_finish_due"] = saved["auto_finish_due"]
                 db.execute("INSERT OR REPLACE INTO registration_extras VALUES(?,?)",
-                           (event, json.dumps(extras)))
+                           (event, json.dumps(fields)))
             self._rebalance(db, row, actor)
             self._log(db, row["guild"], event, actor, f"Изменены параметры регистрации · мест: {capacity}")
 
