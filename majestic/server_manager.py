@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFormLayout, QHBoxLayo
 from .app import Job, configure_fonts
 from .latency import network_sample
 from .manager_protocol import ManagerConnection
+from .server_api import VERSION
 from .ui import STYLE
 
 
@@ -33,7 +34,9 @@ class ManagerWindow(QMainWindow):
         shell.addLayout(side)
         side.addWidget(QLabel("CRAMER",objectName="title"))
         side.addWidget(QLabel("Server Manager",objectName="muted"))
-        self.nav=QListWidget()
+        self.nav=QListWidget(objectName="managerNavigation")
+        self.nav.setStyleSheet("#managerNavigation::item {padding: 9px 8px;} "
+                               "#managerNavigation::item:selected {background: #3e2430; color: #ff7487;}")
         self.nav.setFixedWidth(175)
         names=("Обзор","Обновления","Резервные копии","Откат","Диагностика","Журналы")
         self.nav.addItems(names)
@@ -67,7 +70,7 @@ class ManagerWindow(QMainWindow):
 
         update=self.pages["Обновления"]
         update.addWidget(QLabel("Тег опубликованного релиза GitHub"))
-        self.tag=QLineEdit("v4.1.0-rc.1")
+        self.tag=QLineEdit(f"v{VERSION}")
         update.addWidget(self.tag)
         self.add_buttons(update,("Проверить релиз",self.check_release),("Проверить в staging",self.stage),
                          ("План переключения",lambda:self.plan("activate")))

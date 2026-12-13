@@ -162,7 +162,7 @@ jobs:
           if-no-files-found: error
 
   load:
-    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.')
+    if: (startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.')) || github.ref_name == 'feature/4.1-server-manager-finance-performance'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -182,13 +182,13 @@ jobs:
           git archive HEAD majestic deploy/ubuntu docs/RC6_REPORT.md docs/RC6_VPS_UPGRADE_RU.md scripts/server_backup.py scripts/check_headless_rc5.py | gzip -n > CramerHelper-Ubuntu.tar.gz
           sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
       - name: Подготовить пакет Ubuntu для 4.1
-        if: startsWith(github.ref, 'refs/tags/v4.1.')
+        if: startsWith(github.ref, 'refs/tags/v4.1.') || github.ref_name == 'feature/4.1-server-manager-finance-performance'
         run: |
           git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_SERVER_MANAGER_RU.md docs/CRAMER_4_1_REPORT_RU.md docs/RC6_VPS_UPGRADE_RU.md scripts/server_backup.py scripts/check_headless_rc5.py scripts/manager_helper.py | gzip -n > CramerHelper-Ubuntu.tar.gz
           sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
           PYTHONPATH=. /tmp/cramer-headless/bin/python scripts/benchmark_https.py > latency-results.txt
       - name: Проверить systemd staging и зашифрованное восстановление на Ubuntu
-        if: startsWith(github.ref, 'refs/tags/v4.1.')
+        if: startsWith(github.ref, 'refs/tags/v4.1.') || github.ref_name == 'feature/4.1-server-manager-finance-performance'
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
@@ -198,7 +198,12 @@ jobs:
           sudo install -d -m 0755 /opt/cramer-manager-ci
           sudo /usr/bin/python3 -m venv /opt/cramer-manager-ci/runtime-venv
           sudo /opt/cramer-manager-ci/runtime-venv/bin/pip install -r deploy/ubuntu/requirements.txt
-          sudo /usr/bin/python3 scripts/check_manager_ubuntu.py /opt/cramer-manager-ci "$RELEASE_TAG" CramerHelper-Ubuntu.tar.gz SHA256SUMS-Ubuntu.txt > manager-ubuntu-results.json
+          version=$(/tmp/cramer-headless/bin/python -c 'from majestic.server_api import VERSION; print("v"+VERSION)')
+          if [[ "$RELEASE_TAG" == v4.1.* && "$RELEASE_TAG" != "$version" ]]; then
+            echo "Несовпадение версии пакета и тега."
+            exit 1
+          fi
+          sudo /usr/bin/python3 scripts/check_manager_ubuntu.py /opt/cramer-manager-ci "$version" CramerHelper-Ubuntu.tar.gz SHA256SUMS-Ubuntu.txt > manager-ubuntu-results.json
       - uses: actions/upload-artifact@v4
         with:
           name: cramer-release-load

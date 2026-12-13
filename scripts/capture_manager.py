@@ -7,6 +7,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from PySide6.QtWidgets import QApplication
 from majestic.app import configure_fonts
 from majestic.server_manager import ManagerWindow
+from majestic.server_api import VERSION
 from majestic.ui import STYLE
 
 app=QApplication([])
@@ -26,7 +27,7 @@ window.rows(window.overview_table,window.overview_rows(snapshot))
 window.rows(window.backup_table,[(snapshot["last_backup"][0]["file"],"314 КиБ")])
 window.rows(window.diagnosis,window.overview_rows(snapshot)+[("Сетевой RTT ICMP","21.2 мс"),("CPU","0.22"),("RAM","712 МиБ")])
 window.rows(window.log_table,[("13.12.2026 20:15:22",6,"Запуск службы"),("13.12.2026 20:15:25",5,"Текст скрыт")])
-window.release_notes.setPlainText("v4.1.0-rc.1 · Проверка пакета Ubuntu\nSHA-256 получен из манифеста релиза\n\n"
+window.release_notes.setPlainText(f"v{VERSION} · Проверка пакета Ubuntu\nSHA-256 получен из манифеста релиза\n\n"
                                   "Приватное меню выплат, диагностика задержки, Server Manager.")
 window.previous.setText("v4.0.0-rc.6")
 window.archive.setText(snapshot["last_backup"][0]["file"])

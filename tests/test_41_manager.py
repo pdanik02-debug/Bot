@@ -1,3 +1,4 @@
+from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 import json
@@ -26,7 +27,7 @@ class ManagerTests(unittest.TestCase):
         self.new=self.make_version("v4.1.0-rc.1")
         if os.name=="posix":
             self.manager.current.symlink_to(self.old,target_is_directory=True)
-        with sqlite3.connect(self.manager.database) as db:
+        with closing(sqlite3.connect(self.manager.database)) as db:
             db.executescript("PRAGMA user_version=19; CREATE TABLE history(id INTEGER PRIMARY KEY); INSERT INTO history VALUES(42)")
         (config/"manager-enable-switch").touch()
         self.manager.service_access=Mock()
@@ -91,7 +92,7 @@ class ManagerTests(unittest.TestCase):
             with self.assertRaisesRegex(KnownError,"Восстановлена версия"):
                 self.manager.activate(plan["receipt"],self.new.name)
         self.assertEqual(self.manager.current.resolve(),self.old)
-        with sqlite3.connect(self.manager.database) as db:
+        with closing(sqlite3.connect(self.manager.database)) as db:
             self.assertEqual(db.execute("select id from history").fetchall(),[(42,)])
         with self.assertRaisesRegex(KnownError,"недоступен"):
             self.manager.activate(plan["receipt"],self.new.name)
@@ -105,14 +106,15 @@ class ManagerTests(unittest.TestCase):
         self.manager.wait_health=Mock()
         plan=self.manager.plan(self.new.name,first["file"],"activate")
         self.assertEqual(self.manager.activate(plan["receipt"],self.new.name)["active"],self.new.name)
-        with sqlite3.connect(self.manager.database) as db:
+        with closing(sqlite3.connect(self.manager.database)) as db:
             db.execute("INSERT INTO history VALUES(99)")
+            db.commit()
         attachment.write_text("new")
         plan=self.manager.plan(self.old.name,first["file"],"rollback")
         with patch("pwd.getpwnam",return_value=Mock(pw_uid=os.getuid(),pw_gid=os.getgid())):
             rolled=self.manager.rollback(plan["receipt"],self.old.name)
         self.assertEqual(self.manager.current.resolve(),self.old)
         self.assertEqual(attachment.read_text(),"old")
-        with sqlite3.connect(self.manager.database) as db:
+        with closing(sqlite3.connect(self.manager.database)) as db:
             self.assertEqual(db.execute("select id from history").fetchall(),[(42,)])
         self.assertEqual(self.manager.verify(rolled["final_backup"]["file"])["schema"],19)

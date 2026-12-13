@@ -1,5 +1,5 @@
 """Exercise staging and encrypted recovery on a disposable Ubuntu CI runner."""
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from io import BytesIO
 import json
 from pathlib import Path
@@ -27,9 +27,14 @@ def check(root, tag, source, sums):
         prefix+PACKAGE:source.read_bytes(),prefix+SUMS:sums.read_bytes(),
     }
     manager.public=lambda url,limit:trusted[url] if len(trusted[url])<=limit else b""
-    staged=manager.stage(tag)
+    try:
+        staged=manager.stage(tag)
+    except subprocess.CalledProcessError as error:
+        if error.stderr:
+            print(error.stderr.decode(errors="replace"),file=sys.stderr)
+        raise
     assert staged["schema"]==19 and staged["staging"]=="PASS" and staged["sha256"]==digest(source)
-    with sqlite3.connect(manager.database) as db:
+    with closing(sqlite3.connect(manager.database)) as db:
         db.executescript("PRAGMA user_version=19; CREATE TABLE test_data(value TEXT); INSERT INTO test_data VALUES('isolated')")
     attachment=state/"attachments"
     attachment.mkdir()
@@ -48,7 +53,7 @@ def check(root, tag, source, sums):
     assert digest(decrypted)==backup["sha256"]
     recovered=restore_bundle(decrypted,root/"restore")
     assert (recovered/"attachments/fixture.txt").read_text()=="TEST"
-    with sqlite3.connect(recovered/"database.sqlite3") as db:
+    with closing(sqlite3.connect(recovered/"database.sqlite3")) as db:
         assert db.execute("SELECT value FROM test_data").fetchone()==("isolated",)
     key.unlink()
     return {"systemd_isolated_stage":staged["staging"],"staged_schema":staged["schema"],
