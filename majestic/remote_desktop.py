@@ -2,6 +2,8 @@
 import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 import time
 
@@ -10,6 +12,16 @@ from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit
 
 from .server_api import ACTIONS, READS, WRITES, ServerConnection, TransportError
 from .store import Store
+
+
+def cache_render(method):
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        if not isinstance(self.store, RemoteStore):
+            return method(self, *args, **kwargs)
+        with self.store.render():
+            return method(self, *args, **kwargs)
+    return run
 
 
 class RemoteStore:
@@ -27,9 +39,22 @@ class RemoteStore:
         self.retry_after = 0
         self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="cramer-read")
 
+    @contextmanager
+    def render(self):
+        previous = self.rendering
+        self.rendering = True
+        try:
+            yield
+        finally:
+            self.rendering = previous
+
+    def cached(self, method, *args, **kwargs):
+        with self.render():
+            return getattr(self, method)(*args, **kwargs)
+
     def invalidate(self):
         self.generation += 1
-        self.cache.clear()
+        self.cache = {key: (0,entry[1]) for key,entry in self.cache.items()}
         for future, _ in self.pending.values():
             future.cancel()
         self.pending.clear()
@@ -76,7 +101,6 @@ class RemoteStore:
         if method in WRITES:
             def write(*args, **kwargs):
                 result = self.connection.call("write", method, *args, **kwargs)
-                self.invalidate()
                 return result
             return write
         raise AttributeError(method)
@@ -209,11 +233,27 @@ class RemoteDesktop:
 
     def read_for_dialog(self, method, args, kwargs, done):
         if isinstance(self.store, RemoteStore):
+            if self.job is not None:
+                self.job_continuation = lambda: self.read_for_dialog(method,args,kwargs,done)
+                return
             self.submit(lambda: self.store.fresh(method, *args, **kwargs), done, operation="Получение данных VPS")
         else:
             try:
                 result = getattr(self.store, method)(*args, **kwargs)
             except ValueError as error:
+                return self.warn(error)
+            done(result)
+
+    def store_write(self, task, done):
+        if isinstance(self.store, RemoteStore):
+            def finished(result):
+                self.store.invalidate()
+                done(result)
+            self.submit(task, finished, operation="Сохранение на VPS")
+        else:
+            try:
+                result = task()
+            except (ValueError,OSError) as error:
                 return self.warn(error)
             done(result)
 

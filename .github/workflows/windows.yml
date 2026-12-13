@@ -193,7 +193,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y age
+          sudo apt-get install -y age python3-venv
           sudo useradd --system --no-create-home --shell /usr/sbin/nologin cramer-stage
           sudo install -d -m 0755 /opt/cramer-manager-ci
           sudo /usr/bin/python3 -m venv /opt/cramer-manager-ci/runtime-venv

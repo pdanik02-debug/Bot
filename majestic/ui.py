@@ -26,7 +26,7 @@ from .widgets import ChoiceBox, MultiChoice, LIST_STYLE, PageDateEdit, PageDateT
 from .bot import STATES
 from .workspace import attendance_rate, date_bounds, month_window, percentage
 from .service_ui import ServicePages
-from .remote_desktop import RemoteActions, RemoteDesktop, RemoteStore
+from .remote_desktop import RemoteActions, RemoteDesktop, RemoteStore, cache_render
 from .family_ui import FAMILY, FamilyPage
 from .capt_ui import CaptPages
 from .payout_ui import PayoutPages
@@ -364,10 +364,15 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
             self.daily_backup()
 
     def current_guild(self):
-        return self.selected or next(iter(self.inventory), 0) or next(iter(self.store.guild_ids()), 0)
+        if self.selected or self.inventory:
+            return self.selected or next(iter(self.inventory), 0)
+        guilds = self.store.cached("guild_ids") if isinstance(self.store, RemoteStore) else self.store.guild_ids()
+        return next(iter(guilds),0)
 
     def zone(self):
-        return ZoneInfo(self.store.settings(self.current_guild())["zone"])
+        guild = self.current_guild()
+        settings = self.store.cached("settings",guild) if isinstance(self.store,RemoteStore) else self.store.settings(guild)
+        return ZoneInfo(settings["zone"])
 
     def local_date(self, stamp):
         return datetime.fromtimestamp(stamp, self.zone())
@@ -457,6 +462,7 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         self.finance_page = 0 if reset else max(0, self.finance_page + step)
         self.draw_finance_page()
 
+    @cache_render
     def draw_finance_page(self):
         clear(self.finance_list)
         guild = self.current_guild()
@@ -683,11 +689,8 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         if not isinstance(self.store, RemoteStore):
             return self.render_page()
         self.store.render_keys.clear()
-        self.store.rendering = True
-        try:
+        with self.store.render():
             self.render_page()
-        finally:
-            self.store.rendering = False
 
     def render_page(self):
         current = PAGES[self.stack.currentIndex()]
@@ -778,6 +781,7 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         return [((day := first + timedelta(days=i)).strftime("%d.%m"),
                  attendance_rate(buckets.get(day, [])) or 0.0) for i in range((last-first).days + 1)]
 
+    @cache_render
     def draw_home(self):
         rows = self.store.event_cards(self.current_guild())
         today = datetime.now(self.zone()).date()
@@ -1113,6 +1117,7 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         state = "Регистрация закрыта" if row["closed"] and row["state"] == "active" else STATES[row["state"]]
         return f"{self.local_date(row['starts']):%d.%m.%Y · %H:%M} · {state} · {row['organizer_name']}"
 
+    @cache_render
     def draw_list(self, page):
         cfg = self.filters[page]
         if page == FAMILY:
@@ -1237,6 +1242,7 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         self.month = day.replace(day=1)
         self.draw_calendar()
 
+    @cache_render
     def draw_calendar(self):
         clear(self.calendar_grid)
         clear(self.calendar_details)
@@ -1569,6 +1575,7 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         rows = scoped
         return rows, people, first, last
 
+    @cache_render
     def draw_stats(self):
         guild = self.current_guild()
         role = self.stats_role.currentData()
@@ -1717,7 +1724,7 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
             return None
         return candidates
 
-    def contract_dialog(self, event):
+    def contract_dialog(self, event, defaults=None):
         guild, number = event["guild"], event["id"]
         def save(result):
             text, created = result
@@ -1741,10 +1748,10 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
                     QProcess.startDetached("notepad.exe", [str(target)])
                 else:
                     QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
-        try:
-            _, roster, _ = self.store.finance_defaults(guild, number, kind="contract")
-        except ValueError as error:
-            return self.warn(error)
+        if defaults is None:
+            return self.read_for_dialog("finance_defaults",(guild,number),{"kind":"contract"},
+                                        lambda result:self.contract_dialog(event,result))
+        _, roster, _ = defaults
         approved = self.confirm_static_ids(roster)
         if approved is None:
             return
@@ -2104,6 +2111,7 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
     def template_columns(self):
         return 3 if self.width() >= 1180 else 2 if self.width() >= 875 else 1
 
+    @cache_render
     def draw_templates(self):
         clear(self.templates_body)
         guild = self.current_guild()
@@ -2136,15 +2144,15 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
                 values = self.collect_fields(fields)
                 if len(values["title"]) > 80:
                     raise ValueError("Название шаблона — до 80 символов.")
-                self.store.edit_template(guild, values["title"], values, previous=name)
             except ValueError as exc:
-                self.warn(exc)
-            self.draw_templates()
+                return self.warn(exc)
+            self.store_write(lambda:self.store.edit_template(guild,values["title"],values,previous=name),
+                             lambda _:self.draw_templates())
 
     def delete_template(self, name):
-        if self.current_guild() and self.confirm_dialog("Удалить шаблон", f"Удалить «{name}»? Сборы сохранятся."):
-            self.store.edit_template(self.current_guild(), name, delete=True)
-            self.draw_templates()
+        guild = self.current_guild()
+        if guild and self.confirm_dialog("Удалить шаблон", f"Удалить «{name}»? Сборы сохранятся."):
+            self.store_write(lambda:self.store.edit_template(guild,name,delete=True),lambda _: self.draw_templates())
 
     def role_picker(self, options, selected=(), *, guild=None):
         guild = guild or self.current_guild()
@@ -2906,41 +2914,45 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
             self.warn("Выберите сервер.")
             return
         try:
-            variants = self.store.settings(guild).get("design_variants", {})
-            collection = variants.setdefault(kind, {})
-            if delete:
-                collection.pop(name, None)
-            else:
-                collection[name] = self.validate_style()
-            self.store.update_settings(guild, design_variants=variants)
+            style = None if delete else self.validate_style()
         except ValueError as exc:
-            self.warn(exc)
-            return
-        self.populate_variants()
-        self.design_presets.setCurrentText(name)
+            return self.warn(exc)
+        def update():
+            variants = self.store.settings(guild).get("design_variants", {})
+            collection = variants.setdefault(kind,{})
+            if delete:
+                collection.pop(name,None)
+            else:
+                collection[name] = style
+            self.store.update_settings(guild,design_variants=variants)
+        def saved(_):
+            self.populate_variants()
+            self.design_presets.setCurrentText(name)
+        self.store_write(update,saved)
 
     def style_save(self):
         guild, kind = self.current_guild(), self.design_kind.currentData()
         if not guild:
-            self.warn("Выберите сервер.")
-            return
+            return self.warn("Выберите сервер.")
         try:
             style = self.validate_style()
         except ValueError as exc:
-            self.warn(exc)
-            return
-        designs = self.store.settings(guild).get("designs", {})
-        self.store.update_settings(guild, designs=designs | {kind: style})
-        self.style_loaded = self.current_style()
-        self.style_drafts.pop((guild,kind), None)
-        self.design_notice.setText("Оформление сохранено.")
-        worker = self.worker
-        if worker and worker.loop and worker.bot:
-            async def refresh_cards():
-                events = await worker.bot.call("events", guild)
-                worker.bot.dirty.update(row["id"] for row in events if row["message"])
-            asyncio.run_coroutine_threadsafe(refresh_cards(), worker.loop)
-        QMessageBox.information(self, SERVICE, "Оформление сохранено.")
+            return self.warn(exc)
+        def update():
+            designs = self.store.settings(guild).get("designs", {})
+            self.store.update_settings(guild,designs=designs | {kind:style})
+        def saved(_):
+            self.style_loaded = self.current_style()
+            self.style_drafts.pop((guild,kind), None)
+            self.design_notice.setText("Оформление сохранено.")
+            worker = self.worker
+            if worker and worker.loop and worker.bot:
+                async def refresh_cards():
+                    events = await worker.bot.call("events",guild)
+                    worker.bot.dirty.update(row["id"] for row in events if row["message"])
+                asyncio.run_coroutine_threadsafe(refresh_cards(),worker.loop)
+            QMessageBox.information(self,SERVICE,"Оформление сохранено.")
+        self.store_write(update,saved)
 
     def remove_style_image(self, key):
         self.style_images.pop(key, None)
@@ -3213,12 +3225,14 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
             except (ValueError, KeyError):
                 self.warn("Укажите часовой пояс IANA и до 20 интервалов от 0 до 10080 минут.")
                 return
-            self.store.update_settings(guild, zone=zone.text().strip(), intervals=numbers, private_reminders_enabled=reminders.isChecked(), test=test.isChecked(),
-                                       auto_registration_close=automatic.isChecked(),
-                                       **{key: box.isChecked() for key, box in finish.items()},
-                                       **{key: spin.value() for key, spin in timing.items()})
-            self.settings_status.setText("Часовой пояс и напоминания сохранены.")
-            self.change_period()
+            options = {"zone":zone.text().strip(),"intervals":numbers,"private_reminders_enabled":reminders.isChecked(),
+                       "test":test.isChecked(),"auto_registration_close":automatic.isChecked()}
+            options.update({key:box.isChecked() for key,box in finish.items()})
+            options.update({key:spin.value() for key,spin in timing.items()})
+            def saved(_):
+                self.settings_status.setText("Часовой пояс и напоминания сохранены.")
+                self.change_period()
+            self.store_write(lambda:self.store.update_settings(guild,**options),saved)
 
     def discord_identity(self):
         guild = self.current_guild()
@@ -3353,6 +3367,7 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         else:
             self.warn("Сбор окончательно удалён. Запись журнала сохранена.")
 
+    @cache_render
     def draw_logs(self, *_):
         technical = self.log_tabs.currentIndex() == 1
         self.log_level.setVisible(technical)

@@ -478,6 +478,13 @@ def main():
         if len(request)>8192:
             raise KnownError("Запрос слишком велик.")
         operation,values=arguments(json.loads(request))
+        for directory in (Path("/opt/cramer"),Path("/etc/cramer"),Path("/opt/cramer/releases"),
+                          Path("/opt/cramer/manager")):
+            if not directory.exists():
+                continue
+            stat=directory.stat()
+            if directory.is_symlink() or stat.st_uid!=0 or stat.st_mode & 0o022:
+                raise KnownError("Управляемые каталоги должны принадлежать root и быть закрыты на запись.")
         manager=Manager()
         with (manager.workspace/"operation.lock").open("a") as lock:
             if operation not in ("overview","logs","release","backups"):
