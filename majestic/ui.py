@@ -938,11 +938,12 @@ class GarpiWindow(RemoteDesktop, CaptPages, FamilyPage, ServicePages, BaseWindow
         filters["role"] = self.combo([("Все ранги", "")])
         filters["kind"] = self.combo([("Обычные сборы","regular"),("Капты","capt")])
         filters["sort"] = self.combo([("По имени", "name"), ("По числу сборов", "events"), ("По явке", "rate")])
-        for key in ("period", "role", "sort", "kind"):
+        for key in ("period", "role", "sort"):
             top.addWidget(filters[key], 1)
         top.addWidget(self.button("Сброс", lambda: self.reset_callers(filters)))
         top.addWidget(self.button("Назначить / снять роль", self.caller_roles, True))
         dates = horizontal(body)
+        dates.addWidget(filters["kind"])
         for key in ("first", "last"):
             widget = PageDateEdit(QDate.currentDate(), calendarPopup=True)
             widget.setDisplayFormat("dd.MM.yyyy")
