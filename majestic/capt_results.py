@@ -375,7 +375,7 @@ class CaptResults:
                 AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
                 AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
                 AND NOT EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id)""", (guild,since,until)).fetchall()
-            totals = dict(win=0,loss=0,unknown=0,kills=0,winning_kills=0,accrued=0,paid=0,players=[])
+            totals = dict(win=0,loss=0,unknown=0,kills=0,winning_kills=0,confirmed_kills=0,accrued=0,paid=0,players=[])
             ranking = {}
             for row in rows:
                 if allowed is not None and row["id"] not in allowed:
@@ -393,6 +393,7 @@ class CaptResults:
                         result["winning_kills"] += p["kills"]
                         totals["winning_kills"] += p["kills"]
                         if row["approved"]:
+                            totals["confirmed_kills"] += p["kills"]
                             totals["accrued"] += p["kills"]*row["rate"]
                 if details["sheet_state"] == "paid":
                     saved = db.execute("""SELECT s.snapshot FROM capt_sheet_events i JOIN capt_sheets s ON s.id=i.sheet

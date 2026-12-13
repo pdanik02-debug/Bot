@@ -1623,7 +1623,7 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
             known_wins=info["win"]+info["loss"]
             self.capt_metrics.addWidget(label(f"Победы: {info['win']} · Поражения: {info['loss']} · "
                 f"Побед: {percentage(info['win']/known_wins if known_wins else None)} · Без исхода: {info['unknown']}"))
-            self.capt_metrics.addWidget(label(f"Киллы: {info['kills']} · В победах: {info['winning_kills']} · "
+            self.capt_metrics.addWidget(label(f"Киллы: {info['kills']} · Подтверждено к оплате: {info['confirmed_kills']} · "
                                               f"Начислено: {info['accrued']:,} $ · Оплачено: {info['paid']:,} $"))
             if info["players"]:
                 self.capt_metrics.addWidget(self.detail_table(("Игрок","Киллы","В победах"),

@@ -89,31 +89,55 @@ class CaptEdit(SafeModal):
             await wizard_reply(interaction,"Изменение сохранено.")
 
 
-class CaptTarget(SafeModal,title="Выбрать игрока по Discord ID"):
-    identifier = discord.ui.TextInput(label="Discord ID",max_length=20)
-
-    def __init__(self,bot,event,action,revision):
-        super().__init__()
-        self.bot,self.event,self.action,self.revision = bot,event,action,revision
-
-    async def on_submit(self, interaction):
-        await reviewer(self.bot,interaction)
-        row = await self.bot.call("capt_detail",interaction.guild_id,self.event)
-        raw = self.identifier.value.strip()
-        player = next((p for p in row["players"] if str(p["member"]) == raw),None)
-        if not player or row["revision"] != self.revision:
-            raise ValueError("Игрок недоступен или данные изменились. Откройте меню заново.")
-        view = SafeView(timeout=120)
-        owner = (interaction.guild_id,interaction.user.id)
-
-        async def edit(current):
-            if owner != (current.guild_id,current.user.id):
+async def capt_target(bot,interaction,event,action,revision,owner,query="",page=0):
+    from .payout_discord import InputForm
+    if (interaction.guild_id,interaction.user.id)!=owner:
+        raise ValueError("Откройте собственное меню.")
+    await reviewer(bot,interaction)
+    row=await bot.call("capt_detail",interaction.guild_id,event)
+    if row["revision"]!=revision:
+        raise ValueError("Капт изменился. Откройте проверку результатов снова.")
+    players=[p for p in row["players"] if (action!="unlock" or p["locked"]) and
+             query.casefold() in f"{p['name']} {p['historic_static']} {p['live_static']}".casefold()]
+    pages=max(1,(len(players)+19)//20)
+    page=max(0,min(page,pages-1))
+    view=SafeView(timeout=160)
+    if players:
+        selection=discord.ui.Select(placeholder="Выберите участника",options=[
+            discord.SelectOption(label=(p["name"] or "Имя не сохранено")[:100],value=str(p["member"]),
+                description=f"Static ID {p['historic_static'] or p['live_static'] or 'не указан'} · "
+                            f"Киллы: {p['kills'] if p['kills'] is not None else 'не указаны'}")
+            for p in players[page*20:(page+1)*20]])
+        async def choose(current):
+            if (current.guild_id,current.user.id)!=owner:
                 raise ValueError("Откройте собственное меню.")
-            await reviewer(self.bot,current)
-            await current.response.send_modal(CaptEdit(self.bot,self.event,self.action,self.revision,
-                                                       member=player["member"],value=player["kills"]))
-        add_button(view,"Открыть форму",edit)
-        await wizard_reply(interaction,f"Игрок: <@{player['member']}>.",view)
+            await reviewer(bot,current)
+            player=next(p for p in players if str(p["member"])==selection.values[0])
+            await current.response.send_modal(CaptEdit(bot,event,action,revision,member=player["member"],value=player["kills"]))
+        selection.callback=choose
+        view.add_item(selection)
+    def navigate(delta):
+        async def turn(current):
+            await capt_target(bot,current,event,action,revision,owner,query,page+delta)
+        return turn
+    if page:
+        add_button(view,"‹",navigate(-1))
+    if page+1<pages:
+        add_button(view,"›",navigate(1))
+    async def search(current):
+        if (current.guild_id,current.user.id)!=owner:
+            raise ValueError("Откройте собственное меню.")
+        await reviewer(bot,current)
+        async def apply(confirmed,term):
+            await capt_target(bot,confirmed,event,action,revision,owner,"" if term=="*" else term)
+        await current.response.send_modal(InputForm("Поиск участника",(("term","Ник или Static ID (* — все)",query or "*",60),),apply))
+    async def back(current):
+        if (current.guild_id,current.user.id)!=owner:
+            raise ValueError("Откройте собственное меню.")
+        await manage_results(bot,current,event)
+    add_button(view,"Поиск",search)
+    add_button(view,"К результатам",back)
+    await wizard_reply(interaction,f"**Участники капта №{event}** · {len(players)} · {page+1}/{pages}",view)
 
 
 async def manage_results(bot, interaction, event):
@@ -130,7 +154,7 @@ async def manage_results(bot, interaction, event):
                 raise ValueError("Откройте собственное меню.")
             await reviewer(bot,current)
             if key in ("correct","unlock"):
-                await current.response.send_modal(CaptTarget(bot,event,key,row["revision"]))
+                await capt_target(bot,current,event,key,row["revision"],owner)
             elif key in ("rate","reopen","global_rate"):
                 await current.response.send_modal(CaptEdit(bot,event,key,row["revision"],value=row["rate"]))
             else:

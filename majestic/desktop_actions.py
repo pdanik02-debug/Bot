@@ -204,6 +204,10 @@ class DesktopActions:
     async def save_routes(self, guild_id, routes, roles):
         guild = self.resolve_guild(guild_id)
         operator, _ = await self.operator(guild, administrator=True)
+        return await self.apply_routes(guild,operator,routes,roles)
+
+    async def apply_routes(self,guild,operator,routes,roles):
+        guild_id=guild.id
         tracked = set().union(*roles.values())
         missing = [str(role) for role in sorted(tracked)
                    if not (item := guild.get_role(role)) or item.is_default()]
@@ -341,6 +345,10 @@ class DesktopActions:
     async def configure_service(self, guild_id, kind, options, *, expected=None):
         guild = self.resolve_guild(guild_id)
         actor, _ = await self.operator(guild, administrator=True)
+        return await self.apply_service_options(guild,actor,kind,options,expected=expected)
+
+    async def apply_service_options(self,guild,actor,kind,options,*,expected=None):
+        guild_id=guild.id
         if kind not in ("finance", "recruitment"):
             raise ValueError("Неизвестный раздел Discord.")
         if kind == "recruitment" and "questions" in options:

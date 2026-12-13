@@ -119,10 +119,81 @@ async def owner_menu(bot,interaction):
         await owner_check(bot,current,scope)
         await rate_form(bot,current)
 
+    async def event_routes(current):
+        await owner_check(bot,current,scope)
+        config=await bot.call("settings",scope[0])
+        def parse_ids(text):
+            values=[int(item) for item in text.replace(","," ").split()]
+            return [value for value in dict.fromkeys(values) if value]
+        async def save(confirmed,public,capt,family,caller,lead):
+            await owner_check(bot,confirmed,scope)
+            from .desktop_actions import DesktopActions
+            latest=await bot.call("settings",scope[0])
+            if any(latest.get(key)!=config.get(key) for key in ("access","channels","family_roles")):
+                raise ValueError("Настройки изменились. Откройте меню повторно.")
+            try:
+                revised=config["channels"]|{"public":int(public),"capt":int(capt)}
+                roles={key:parse_ids(value) for key,value in (("family",family),("caller",caller),("lead",lead))}
+            except ValueError:
+                raise ValueError("Введите Discord ID. Для пустой привязки используйте 0.") from None
+            roles.update(admin=config["access"].get("admin",[]),notify=config.get("notification_roles",[]),
+                         capt_notify=config.get("capt_notification_roles",[]),
+                         statistics=config.get("statistics_roles",[]))
+            if any(not 0<=x<2**63 for x in (*revised.values(),*(id for ids in roles.values() for id in ids))):
+                raise ValueError("Недопустимый Discord ID.")
+            actor=DesktopActions()
+            actor.bot=bot
+            await confirmed.response.defer(ephemeral=True,thinking=True)
+            result=await actor.apply_routes(confirmed.guild,confirmed.user,revised,roles)
+            await wizard_reply(confirmed,"Каналы и роли сохранены. "+" ".join(result["warnings"]))
+        def render_ids(values):
+            return " ".join(map(str,values)) or "0"
+        await current.response.send_modal(InputForm("Каналы и доступ",(
+            ("public","ID канала обычных сборов",str(config["channels"].get("public",0)),20),
+            ("capt","ID канала каптов",str(config["channels"].get("capt",0)),20),
+            ("family","ID ролей семьи",render_ids(config.get("family_roles",[])),500),
+            ("caller","ID ролей коллеров",render_ids(config["access"].get("caller",[])),500),
+            ("lead","ID ролей руководства",render_ids(config["access"].get("lead",[])),500)),save))
+
+    async def recruitment(current):
+        await owner_check(bot,current,scope)
+        original=(await bot.call("settings",scope[0])).get("recruitment",{})
+        async def save(confirmed,public,review,reviewers,grants,voice):
+            await owner_check(bot,confirmed,scope)
+            from .channels import configured_text_channel
+            from .desktop_actions import DesktopActions
+            from .service_discord import review_channel, install_panel
+            try:
+                config=original|{"public":int(public),"review":int(review),
+                    "recruiter_roles":[int(r) for r in reviewers.replace(","," ").split()],
+                    "grant_roles":[int(r) for r in grants.replace(","," ").split()]}
+                voice_id=int(voice)
+            except ValueError:
+                raise ValueError("Нужны действительные ID каналов и ролей Discord.") from None
+            config["waiting_voice" if original.get("interview_voice_1") else "voice"]=voice_id
+            if not isinstance(confirmed.guild.get_channel(voice_id),(discord.VoiceChannel,discord.StageChannel)):
+                raise ValueError("Не найден голосовой канал ожидания.")
+            actor=DesktopActions()
+            actor.bot=bot
+            await confirmed.response.defer(ephemeral=True,thinking=True)
+            await configured_text_channel(bot,confirmed.guild,config["public"],"recruitment")
+            await review_channel(bot,confirmed.guild,config)
+            await actor.apply_service_options(confirmed.guild,confirmed.user,"recruitment",config,expected=original)
+            await install_panel(bot,confirmed.guild,"recruitment",options=config)
+            await wizard_reply(confirmed,"Настройки рекрутинга сохранены, панель опубликована.")
+        await current.response.send_modal(InputForm("Настройки рекрутинга",(
+            ("public","ID канала подачи",str(original.get("public","")),20),
+            ("review","ID закрытого канала проверки",str(original.get("review","")),20),
+            ("reviewers","ID ролей рекрутеров"," ".join(map(str,original.get("recruiter_roles",[]))),500),
+            ("grants","ID ролей для принятого игрока"," ".join(map(str,original.get("grant_roles",[]))),500),
+            ("voice","ID голосового канала ожидания",str(original.get("waiting_voice") or original.get("voice","")),20)),save))
+
     add_button(view,"Состав семьи",family)
     add_button(view,"Панель выплат",settings)
     add_button(view,"Роли проверки",review_roles)
     add_button(view,"Ставка каптов",rate)
+    add_button(view,"Каналы и доступ",event_routes)
+    add_button(view,"Рекрутинг",recruitment)
     await wizard_reply(interaction,"**Центр управления владельца**\n"
                        "/сбор · /капт · /управление · /статистика · /рекрутер",view)
 
