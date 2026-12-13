@@ -128,11 +128,12 @@ class CaptPages:
                          "Утверждены" if row["approved"] else "Ожидает проверки")
                 values.append(("", row["title"],OUTCOMES.get(row["outcome"],"Нет исхода"),
                                row["rate"] if row["rate"] is not None else "—",count,
-                               f"{count*row['rate'] if row['outcome']=='win' else 0:,} $" if row["approved"] else "—",status,
-                               self.button("Открыть",lambda event=row["id"]: (self.capt_review_dialog(guild,event),draw()))))
+                               f"{count*row['rate'] if row['outcome']=='win' else 0:,} $" if row["approved"] else "—",status))
             if rows:
-                table = self.detail_table(("Выбор","Капт","Исход","Ставка","Киллы","Сумма","Статус",""),
-                                          values,accessible_name="Капты за день")
+                table = self.detail_table(("Выбор","Капт","Исход","Ставка","Киллы","Сумма","Статус"),
+                    values,accessible_name="Капты за день",
+                    open_row=lambda index:(self.capt_review_dialog(guild,rows[index]["id"]),draw()))
+                panel.addWidget(label("Двойной щелчок или Enter открывают проверку капта.","muted"))
                 for index,row in enumerate(rows):
                     item = table.item(index,0)
                     if row["approved"] and not row["legacy_paid"] and not row["sheet_state"]:

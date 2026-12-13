@@ -84,7 +84,7 @@ def bundle(source,directory):
             for member in (*files,"manifest.json"):
                 archive.add(root/member,arcname=member,recursive=False)
         temporary.chmod(0o600)
-        with temporary.open("rb") as stream:
+        with temporary.open("r+b") as stream:
             os.fsync(stream.fileno())
         target = directory/name
         os.replace(temporary,target)
