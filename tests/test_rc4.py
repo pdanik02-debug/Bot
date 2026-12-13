@@ -45,7 +45,7 @@ class RC4Regressions(unittest.TestCase):
             self.store.bonus_preview(100, event, 100000, 35, static_ids={1: "9988"})
         data, created = self.store.bonus_export(100, event, 1, 100000, 35, static_ids={1: "423305"})
         self.assertTrue(created)
-        self.assertEqual(data["text"], "423305;35000;БАНК\r\n")
+        self.assertEqual(data["text"], "staticId;amount;comment\r\n423305;35000;БАНК\r\n")
         self.assertEqual(self.store.contract_payout(100, event, 1, static_ids={1: "423305"}),
                          ("423305;;БАНК\r\n", True))
         self.profile(100, "9999")

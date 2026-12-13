@@ -325,8 +325,10 @@ class Window(QMainWindow):
             self.start_bot()
 
     def controls(self):
-        self.start_button.setEnabled(self.worker is None and not getattr(self, "remote_connection", None)
-                                     and not getattr(self, "remote_pending_restart", False))
+        local = not getattr(self,"remote_connection",None) and not getattr(self,"remote_pending_restart",False)
+        self.start_button.setEnabled(self.worker is None and local)
+        for button, action in getattr(self,"local_connection_buttons",()):
+            button.setEnabled(local and (self.worker is not None if action=="stop" else self.worker is None))
         self.stop_button.setEnabled(self.worker is not None)
         self.restart_button.setEnabled(self.worker is not None)
 
@@ -454,7 +456,8 @@ def main():
             key = credential_store().get_password("CramerHelper Remote", address)
             if not key:
                 raise ValueError("Ключ владельца недоступен.")
-            connection = ServerConnection(address, key)
+            settings = QSettings("Majestic", "FamilyControl")
+            connection = ServerConnection(address,key,loopback=bool(settings.value("ssh_target","")))
         except Exception:
             QMessageBox.warning(None, SERVICE, "Нет действующих настроек подключения к VPS.")
         isolated = Store(Path(temporary.name) / "offline.sqlite3")

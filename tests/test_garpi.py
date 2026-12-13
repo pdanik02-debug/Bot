@@ -139,9 +139,10 @@ class GarpiTests(unittest.TestCase):
                   patch.object(bot, "channel", new=AsyncMock(return_value=channel))):
                 await telegram.action(query)
                 await bot.player_action(guild, self.event, member, "join")
+                await bot.refresh(self.event)
             self.assertEqual(len(self.store.lineup(self.event)), 1)
-            self.assertEqual(discord_edit.await_count, 2)
-            self.assertEqual(telegram_edit.await_count, 2)
+            self.assertEqual(discord_edit.await_count, 1)
+            self.assertEqual(telegram_edit.await_count, 1)
             self.assertNotIn("123456:example", query.answer.call_args.args[0])
             await telegram.client.session.close()
             await bot.close()

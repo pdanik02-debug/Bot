@@ -1,5 +1,6 @@
 """Persistent finance and recruitment data, isolated by Discord guild."""
 import json
+from .capt_results import TXT_HEADER
 import time
 from decimal import Decimal, InvalidOperation
 
@@ -106,6 +107,7 @@ class FamilyFeatures:
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=e.organizer
                 WHERE e.guild=? AND e.state='completed'
                 AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
+                AND (e.event_type='regular' OR EXISTS(SELECT 1 FROM bonus_exports b WHERE b.event=e.id))
                 ORDER BY COALESCE(e.completed_at,e.starts) DESC,e.id DESC""",(guild,)).fetchall()
             matches = [row for row in rows if (kind is None or row["event_type"] == kind)
                        and search.strip().casefold() in f"{row['title']} {row['id']}".casefold()]
@@ -165,6 +167,7 @@ class FamilyFeatures:
         return output
 
     def bonus_preview(self, guild, event, profit, percent, excluded=None, *, static_ids=None):
+        self._require_regular_premium(self.event(event, guild))
         if excluded is None:
             title, players, excluded = self.finance_defaults(guild, event)
         else:
@@ -188,8 +191,13 @@ class FamilyFeatures:
         if any(c in title for c in ";\r\n"):
             raise ValueError("Название несовместимо с форматом TXT.")
         result.update(title=title,players=len(players),recipients=[p["member"] for p in recipients],
-                      excluded=sorted(excluded),text="".join(f"{p['static_id']};{result['each']};{title}\r\n" for p in recipients))
+                      excluded=sorted(excluded),text=TXT_HEADER+"".join(f"{p['static_id']};{result['each']};{title}\r\n" for p in recipients))
         return result
+
+    @staticmethod
+    def _require_regular_premium(row):
+        if row and row["event_type"] == "capt":
+            raise ValueError("Премия каптов рассчитывается отдельно по подтверждённым киллам.")
 
     def bonus_export(self,guild,event,actor,profit=None,percent=None,excluded=(),*,correct=False,expected=None,static_ids=None):
         with self.db() as db:
@@ -198,6 +206,7 @@ class FamilyFeatures:
             previous=db.execute("SELECT data,revision FROM bonus_exports WHERE event=? ORDER BY revision DESC LIMIT 1",(event,)).fetchone()
             if previous and not correct:
                 return json.loads(previous[0]),False
+            self._require_regular_premium(db.execute("SELECT event_type FROM events WHERE id=? AND guild=?", (event,guild)).fetchone())
             if profit is None or percent is None:
                 raise ValueError("Сначала сформируйте TXT для этого мероприятия.")
             if correct and (not previous or expected is not None and expected != previous["revision"]):

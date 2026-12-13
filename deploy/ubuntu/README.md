@@ -1,4 +1,6 @@
-# RC.3 · Ubuntu 24.04 LTS
+# Cramer Helper RC.5 · Ubuntu 24.04 LTS
+
+Порядок обновления и отката: `docs/RC5_VPS_UPGRADE_RU.md`. Серверу Qt не требуется.
 
 Design target supplied by the owner: Germany, Micro, 2 vCPU, 4 GB RAM, 30 GB NVMe, 799 ₽/month. No machine or subscription is provisioned by this package.
 
@@ -12,7 +14,7 @@ Design target supplied by the owner: Germany, Micro, 2 vCPU, 4 GB RAM, 30 GB NVM
 
 ## Backup, transfer, update, rollback
 
-- Create a consistent SQLite backup through the desktop backup command or `scripts/server_backup.py source.sqlite3 /path/to/snapshots`. On VPS, start `cramer-backup.service` to exercise the timer manually. For offsite retention, schedule a pull from a separate backup host via a restricted SSH account with read-only access to the completed snapshots, and keep encrypted offsite generations. Configure and test this before acceptance. The package does not provision an external backup destination.
-- Before migration take and verify a backup including attachments. Stop the old bot and disable its automatic start. Copy only the verified SQLite snapshot over authenticated SSH. Preserve a separate baseline copy. Install under `/var/lib/cramer/main.sqlite3` with owner cramer and mode 0600 before starting the service. Keep production data out of TEST. Verify profile, application photos, financial history, templates and both generations of persistent Discord buttons on an isolated server first.
+- Create a consistent SQLite backup through the desktop backup command or `scripts/server_backup.py source.sqlite3 /path/to/snapshots`. On VPS, start `cramer-backup.service` to exercise the timer manually. For offsite retention, schedule a pull from a separate backup host via a restricted SSH account with read-only access to the completed archive snapshots with their manifests, and keep encrypted offsite generations. Configure and test this before acceptance. The package does not provision an external backup destination.
+- Before migration take and verify a backup including attachments. Stop the old bot and disable its automatic start. Copy a verified RC.4 bundle or validated database and attachments over authenticated SSH. Preserve a separate baseline copy. Install under `/var/lib/cramer/main.sqlite3` with owner cramer and mode 0600 before starting the service. File attachments reside next to the database in design-images and attachments. Keep production data out of TEST. Verify profile, application photos, financial history, templates and both generations of persistent Discord buttons on an isolated server first.
 - Update the versioned directory and install its dependencies separately. Stop the service, take a fresh backup, move the current symlink to the new version, restart, and verify health plus Discord behavior. Do the same for the client when changing API protocol versions. On rollback stop the service and save the latest state separately. Restore the baseline copy if the old binary cannot read the schema, then switch the symlink and start exactly one process. Never overwrite the only copy or share the SQLite path over a network filesystem.
 - Confirm manual acceptance before replacing a running production service. If the TLS certificate or owner key changes, update server credential files, restart the service and update the Windows credentials as applicable.

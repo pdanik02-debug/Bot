@@ -14,11 +14,12 @@ from .event_operations import EventOperations
 from .family_features import FamilyFeatures
 from .workspace import WorkspaceData
 from .multiguild import MultiGuild
+from .capt_results import CaptResults, DEFAULT_RATE, OUTCOMES, whole
 
 DEFAULTS = {
     "zone": "Europe/Moscow", "intervals": [60, 30, 15, 5, 0],
     "theme": "Красный", "logo": "", "organizer_role": 0, "test": True,
-    "channels": {}, "access": {}, "check_before": 15, "check_after": 60,
+    "capt_rate": DEFAULT_RATE, "capt_review_roles": [], "channels": {}, "access": {}, "check_before": 15, "check_after": 60,
     "auto_registration_close": False, "auto_check_close": True, "registration_close_before": 0, "statistics_roles": [],
 }
 SCHEMA = """
@@ -103,7 +104,7 @@ def registration_defaults(settings, starts):
             if settings["auto_registration_close"] else starts, "extras": {"at_start": True}}
 
 
-class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures):
+class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults):
     def __init__(self, path):
         self.path = path
         self.migrate()
@@ -111,6 +112,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
         self.migrate_workspace()
+        self.migrate_capt()
 
     @contextmanager
     def db(self):
@@ -144,6 +146,8 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
             return settings | {"channels": channels}
 
     def update_settings(self, guild, **updates):
+        if "capt_rate" in updates:
+            whole(updates["capt_rate"], 1_000_000_000, "Укажите целую ставку от 0 до 1 000 000 000.")
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
@@ -187,6 +191,8 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
             if "extras" in config:
                 db.execute("INSERT INTO registration_extras VALUES(?,?)", (event, json.dumps(config["extras"])))
             db.execute("INSERT INTO attendance_capture VALUES(?,'waiting')", (event,))
+            if event_type == "capt":
+                db.execute("INSERT INTO capt_results(event,rate) VALUES(?,?)", (event,self._capt_rate(db,guild)))
             return event
 
     @staticmethod
@@ -238,7 +244,14 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
         with self.db() as db:
             return self._transition(db, event, state)
 
-    def _transition(self, db, event, state):
+    def _transition(self, db, event, state, *, outcome=None, automatic=False):
+        row = db.execute("SELECT guild,event_type FROM events WHERE id=? AND state='active'", (event,)).fetchone()
+        if row and row["event_type"] == "capt" and state == "completed":
+            if not automatic and outcome not in OUTCOMES:
+                raise ValueError("Для завершения капта выберите победу или поражение.")
+            db.execute("""INSERT INTO capt_results(event,outcome,rate,revision,needs_sync) VALUES(?,?,?,1,1)
+                          ON CONFLICT(event) DO UPDATE SET outcome=excluded.outcome,revision=revision+1,needs_sync=1""",
+                       (event,outcome,self._capt_rate(db,row["guild"])))
         changed = db.execute("UPDATE events SET state=?,completed_at=? WHERE id=? AND state='active'",
                              (state, int(time.time()) if state=="completed" else None, event)).rowcount == 1
         if changed and state == "completed":

@@ -51,7 +51,7 @@ class EventOperations:
     def contract_payout(self, guild, event, actor, *, static_ids=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT title FROM events WHERE id=? AND guild=? AND state='completed' AND NOT EXISTS (SELECT 1 FROM hidden_events WHERE event=events.id)",
+            row = db.execute("SELECT title,event_type FROM events WHERE id=? AND guild=? AND state='completed' AND NOT EXISTS (SELECT 1 FROM hidden_events WHERE event=events.id)",
                              (event,guild)).fetchone()
             if not row:
                 raise ValueError("Выплата доступна только после завершения сбора.")
@@ -60,6 +60,8 @@ class EventOperations:
             saved = db.execute("SELECT file_text FROM contract_payouts WHERE event=?", (event,)).fetchone()
             if saved:
                 return saved["file_text"], False
+            if row["event_type"] == "capt":
+                raise ValueError("Капты оплачиваются через дневные ведомости.")
             title = row["title"]
             if any(char in title for char in ";\r\n"):
                 raise ValueError("Название содержит символы, несовместимые с форматом выплаты.")

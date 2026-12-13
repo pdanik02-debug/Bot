@@ -8,8 +8,7 @@ from zoneinfo import ZoneInfo
 
 import discord
 from discord import app_commands
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice
-from PySide6.QtGui import QImageReader
+from PIL import Image, UnidentifiedImageError
 
 from .bot import QUIET
 from .channels import configured_text_channel
@@ -306,6 +305,12 @@ class ServicePanel(SafeView):
                     await permission(bot,interaction,"finance")
                     await finance_events_menu(bot, interaction, key)
                 add_button(self,label,open_search,custom_id=f"cramer:finance:{key}")
+            async def day(interaction):
+                await validate_panel(bot,interaction,"finance")
+                await permission(bot,interaction,"finance")
+                from .capt_discord import CaptFinanceForm
+                await interaction.response.send_modal(CaptFinanceForm(bot))
+            add_button(self,"Дневные выплаты каптов",day,custom_id="cramer:finance:capt-day")
         else:
             async def apply(interaction):
                 await validate_panel(bot,interaction,"recruitment")
@@ -494,16 +499,16 @@ def photo_format(data,filename):
     suffix=filename.rsplit(".",1)[-1].lower()
     if len(data)>LIMIT or suffix not in ("jpg","jpeg","png","webp"):
         raise ValueError("Допустимы PNG, JPG, JPEG, WEBP до 8 МиБ.")
-    source=QBuffer()
-    source.setData(QByteArray(data))
-    source.open(QIODevice.OpenModeFlag.ReadOnly)
-    reader=QImageReader(source)
-    size=reader.size()
-    expected="jpeg" if suffix=="jpg" else suffix
-    if (not size.isValid() or size.width()*size.height()>20_000_000
-            or bytes(reader.format()).decode("ascii","ignore").replace("jpg","jpeg")!=expected or reader.read().isNull()):
-        raise ValueError("Файл не является допустимым изображением персонажа.")
+    expected = "jpeg" if suffix == "jpg" else suffix
+    try:
+        with Image.open(io.BytesIO(data), formats=["PNG", "JPEG", "WEBP"]) as image:
+            if image.width * image.height > 20_000_000 or image.format.lower() != expected:
+                raise ValueError("Формат или размер фотографии не поддерживается.")
+            image.load()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, SyntaxError):
+        raise ValueError("Файл не является допустимым изображением персонажа.") from None
     return "character."+expected
+
 
 
 def private_channel(channel, guild, roles, purpose):

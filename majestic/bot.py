@@ -1,4 +1,5 @@
 import asyncio
+from collections import OrderedDict
 import io
 import sqlite3
 import logging
@@ -40,12 +41,13 @@ class EventView(discord.ui.View):
                     except ValueError as error:
                         await feedback(interaction, str(error))
                     return
-                await interaction.response.defer(ephemeral=True, thinking=True)
+                await interaction.response.defer()
                 try:
                     message = await bot.player_action(interaction.guild, event, interaction.user, action)
                 except ValueError as exc:
-                    message = str(exc)
-                await feedback(interaction, message)
+                    await bot.personal_status(interaction,event,str(exc),error=True)
+                else:
+                    await bot.personal_status(interaction,event,message)
 
             button.callback = callback
             self.add_item(button)
@@ -69,6 +71,9 @@ class FamilyBot(commands.Bot):
         self.set_state = state
         self.locks = WeakValueDictionary()
         self.dirty = set()
+        self.personal_messages = OrderedDict()
+        self.card_updates = {}
+        self.missing_cards = set()
         self.telegram = None
         self.tree.interaction_check = self.check_app_guild
         register(self)
@@ -96,11 +101,17 @@ class FamilyBot(commands.Bot):
         return await asyncio.to_thread(getattr(self.store, method), *args, **kwargs)
 
     async def setup_hook(self):
-        for event in await self.call("events"):
+        from .capt_discord import CaptView
+        pending = set(await self.call("capt_sync_pending"))
+        for event in await self.call("events", self.test_guild):
             if event["message"]:
                 if event["state"] == "active":
                     self.add_view(EventView(self, event["id"], legacy=True), message_id=event["message"])
-                self.dirty.add(event["id"])
+                    self.dirty.add(event["id"])
+                elif event["event_type"] == "capt" and event["state"] == "completed":
+                    self.add_view(CaptView(self, event["id"]), message_id=event["message"])
+                    if event["id"] in pending:
+                        self.dirty.add(event["id"])
         from .service_discord import ServicePanel, ReviewPanel
         for kind in ("finance","recruitment"):
             self.add_view(ServicePanel(self,kind))
@@ -262,6 +273,45 @@ class FamilyBot(commands.Bot):
         tier = await self.tier(interaction)
         return tier >= 2 or (organizer is None and tier >= 1) or organizer == interaction.user.id
 
+    async def personal_status(self,interaction,event,message,*,error=False):
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True, thinking=False)
+        guild, player = interaction.guild_id, interaction.user.id
+        key = (guild,event,player)
+        async with self.event_lock(("personal",key)):
+            now = time.monotonic()
+            old = self.personal_messages.get(key)
+            if not error:
+                row = await self.call("event",event,guild)
+                if row:
+                    state = next((p for p in await self.call("event_detail",event) if p["member"]==player),None)
+                    text = "Вы не записаны на сбор." if not state else (
+                        ("Вы в резерве." if state["reserved"] else "Вы в основном составе.")
+                        + (" Готовность подтверждена." if state["ready"] else "")
+                        + (" Фактическая отметка сохранена." if state["present"] else ""))
+                    if row["event_type"]=="capt" and row["state"]=="completed" and state:
+                        capt = await self.call("capt_detail",guild,event)
+                        record = next((p for p in capt["players"] if p["member"]==player),None)
+                        if record and record["kills"] is not None:
+                            text += f" Киллы: {record['kills']}."
+                    message = text
+            if old and old[1] == message:
+                self.personal_messages.move_to_end(key)
+                return
+            if old and old[0] > now and old[2]:
+                try:
+                    await old[2].edit(content=message, allowed_mentions=QUIET)
+                except discord.HTTPException:
+                    pass
+                else:
+                    self.personal_messages[key] = (old[0],message,old[2])
+                    return
+            sent = await interaction.followup.send(message, ephemeral=True, allowed_mentions=QUIET,wait=True)
+            self.personal_messages[key] = (now+840,message,sent)
+            self.personal_messages.move_to_end(key)
+            if len(self.personal_messages)>1500:
+                self.personal_messages.popitem(last=False)
+
     async def player_action(self, guild, number, member, action):
         if not guild or not await self.call("guild_enabled", guild.id) or not await self.call("event", number, guild.id):
             raise ValueError("Сбор не найден на этом сервере.")
@@ -297,10 +347,7 @@ class FamilyBot(commands.Bot):
                 message = "Фактическая отметка сохранена." if checked else "Вы уже отметились."
             else:
                 raise ValueError("Неизвестное действие.")
-            try:
-                await self.refresh(number)
-            except (discord.HTTPException, OSError):
-                LOG.warning("Карточка сбора №%s ожидает обновления", number)
+            self.dirty.add(number)
         return message
 
     async def presentation(self, event):
@@ -317,14 +364,33 @@ class FamilyBot(commands.Bot):
         view = None
         if event["state"] == "active":
             view = EventView(self, event["id"], kind, style)
-        return {"embed": event_embed(event, config, [dict(row) for row in players], style),
-                "view": view, "content": status_text(style, kind)}
+        embed = event_embed(event,config,[dict(row) for row in players],style)
+        if event["event_type"] == "capt" and event["state"] == "completed":
+            from .capt_discord import CaptView
+            from .capt_results import OUTCOMES
+            capt = await self.call("capt_detail",event["guild"],event["id"])
+            open_for_kills = bool(capt["outcome"] and not capt["approved"] and not capt["sheet_state"] and not capt["legacy_paid"])
+            view = CaptView(self,event["id"],disabled=not open_for_kills)
+            description = OUTCOMES.get(capt["outcome"],"Ожидает исхода") + (" · Приём киллов открыт" if open_for_kills else " · Приём киллов закрыт")
+            if len(embed) < 5500:
+                embed.add_field(name="Результат капта", value=description, inline=False)
+                lines = [f"<@{p['member']}> · {p['kills'] if p['kills'] is not None else 'Не указано'}"
+                         for p in capt["players"][:20]]
+                if lines:
+                    if len(capt["players"]) > 20:
+                        lines.append("Полный список в прикреплённом файле.")
+                    embed.add_field(name="Киллы",value="\n".join(lines)[:1024],inline=False)
+        return {"embed": embed, "view": view, "content": status_text(style, kind)}
 
     async def roster_files(self, event):
         players = await self.call("lineup", event["id"])
-        if not any(sum(bool(row["reserved"]) == reserved for row in players) > 27 for reserved in (False, True)):
-            return []
         sections = []
+        if event["event_type"] == "capt" and event["state"] == "completed":
+            capt = await self.call("capt_detail",event["guild"],event["id"])
+            sections.append("Киллы\n" + "\n".join(f"Discord ID {p['member']} · {p['kills'] if p['kills'] is not None else 'Не указано'}"
+                                                   for p in capt["players"]))
+        if not sections and not any(sum(bool(row["reserved"]) == reserved for row in players) > 27 for reserved in (False,True)):
+            return []
         for reserved, title in ((False, "Итоговый состав" if event["state"] == "completed" else "Основной состав"),
                                 (True, "Резерв")):
             members = [row for row in players if bool(row["reserved"]) == reserved]
@@ -416,15 +482,30 @@ class FamilyBot(commands.Bot):
         if not event or not await self.call("guild_enabled", event["guild"]):
             self.dirty.discard(number)
             return
-        if event["message"]:
+        capt_revision = None
+        if event["event_type"] == "capt" and event["state"] == "completed":
+            capt_revision = (await self.call("capt_detail",event["guild"],number))["revision"]
+        if event["message"] and event["message"] not in self.missing_cards:
             channel = await self.channel(event["channel"])
             message = channel.get_partial_message(event["message"])
             payload = await self.presentation(event)
             files = await self.roster_files(event)
-            if files or isinstance(message, discord.PartialMessage):
-                payload["attachments"] = files
-            await message.edit(**payload, allowed_mentions=QUIET)
-            await self.remove_extra_cards(event, channel)
+            import hashlib
+            digest = hashlib.sha256(repr((event["message"],payload["embed"].to_dict(),payload["content"],
+                        payload["view"].to_components() if payload["view"] else None,
+                        [f.fp.getvalue() for f in files])).encode()).digest()
+            try:
+                if digest != self.card_updates.get(number):
+                    if files or isinstance(message, discord.PartialMessage):
+                        payload["attachments"] = files
+                    await message.edit(**payload, allowed_mentions=QUIET)
+                    self.card_updates[number] = digest
+                await self.remove_extra_cards(event, channel)
+            except discord.NotFound:
+                self.missing_cards.add(event["message"])
+                LOG.info("Исходное сообщение события №%s удалено. История сохранена.",number)
+        if capt_revision is not None:
+            await self.call("capt_synced",number,capt_revision)
         self.dirty.discard(number)
         if self.telegram:
             await self.telegram.refresh(event)
@@ -457,7 +538,7 @@ class FamilyBot(commands.Bot):
             async with self.event_lock(event["id"]):
                 if await self.call("claim", event["id"], event["revision"], f"private:{slot}", now):
                     await self.call("notify_private_reminder", event["id"], slot)
-        for number in list(self.dirty):
+        for number in sorted(self.dirty)[:12]:
             try:
                 async with self.event_lock(number):
                     await self.refresh(number)
@@ -599,6 +680,10 @@ def register(bot):
     @app_commands.choices(действие=[app_commands.Choice(name="Отменить", value="cancelled"),
                                      app_commands.Choice(name="Завершить", value="completed")])
     async def close_event(interaction: discord.Interaction, номер: int, действие: discord.app_commands.Choice[str]):
+        event = await bot.checked_event(interaction, номер, manage=True)
+        if event["event_type"] == "capt" and действие.value == "completed":
+            from .capt_discord import finish_menu
+            return await finish_menu(bot,interaction,event)
         await interaction.response.defer(ephemeral=True, thinking=True)
         async with bot.event_lock(номер):
             event = await bot.checked_event(interaction, номер, manage=True)
@@ -615,7 +700,7 @@ def register(bot):
                          дней: app_commands.Range[int, 1, 365] | None = None):
         if await bot.tier(interaction) == 0:
             участник = interaction.user
-        from .workspace import attendance_rate, month_window, percentage
+        from .workspace import month_window, percentage
         user_settings = await bot.call("settings", interaction.guild_id)
         if дней is None:
             start, end = month_window(user_settings["zone"])
@@ -626,20 +711,11 @@ def register(bot):
             start = end - дней*86400
             title = f"Статистика за {дней} дн."
         card = discord.Embed(title=title, color=THEMES["Красный"])
-        if участник:
-            report = await bot.call("report", interaction.guild_id, member=участник.id, since=start, until=end)
-            rows = [row for row in report if row["state"] == "completed" and row["eligible"]]
-            count = sum(row["present"] for row in rows)
-            rate = count / len(rows) if rows else None
-            card.description = "Посещаемость участника по доступным ему завершённым сборам."
-        else:
-            report = await bot.call("analytics", interaction.guild_id, start, end)
-            rows = [row for row in report if row["state"] == "completed"]
-            count = sum(row["present"] for row in rows)
-            rate = attendance_rate(rows)
-            card.description = "Посещаемость по итоговым основным составам и настроенным ролям."
-        for label, value in (("Завершено", len(rows)), ("Посещений", count), ("Посещаемость", percentage(rate))):
-            card.add_field(name=label, value=str(value))
+        summary = await bot.call("attendance_summary",interaction.guild_id,start,end,member=участник.id if участник else None)
+        for kind,label in (("regular","Обычные сборы"),("capt","Капты")):
+            result = summary[kind]
+            card.add_field(name=label, value=f"Явка: {percentage(result['rate'])} · {result['attended']} из {result['eligible']}\n"
+                           f"Посещений: {result['visits']} · Уникальных: {result['visitors']} · Без снимка: {result['unknown']}",inline=False)
         await interaction.response.send_message(embed=card, ephemeral=True)
 
     @tree.command(name="настройки", description="Настроить сервер и проверить разрешения бота")

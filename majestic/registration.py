@@ -38,7 +38,7 @@ class Registration:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17):
+            if version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18):
                 return
             if version != 0:
                 raise RuntimeError("Неподдерживаемая версия базы данных.")
@@ -400,7 +400,7 @@ class Registration:
                 WHERE e.state='active' AND c.closed=1 AND COALESCE(g.disabled,0)=0
                   AND json_extract(x.options,'$.auto_finish_due')<=?
                   AND json_extract(s.data,'$.auto_finish_'||e.event_type)=1""", (now,)).fetchall()
-            return [row["id"] for row in due if self._transition(db, row["id"], "completed")]
+            return [row["id"] for row in due if self._transition(db, row["id"], "completed", automatic=True)]
 
     def auto_close(self, now):
         from .attendance_scope import freeze_scope

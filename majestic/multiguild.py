@@ -58,6 +58,9 @@ class MultiGuild:
                      AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)""", (event,guild)).fetchone()
                 if not row or (action != "delete" and (action == "trash") == bool(row["hidden"])):
                     raise ValueError("Один из выбранных сборов недоступен. Обновите список.")
+                settlement = self._capt_sheet_state(db,event)
+                if settlement in ("approved","exported") and action != "restore":
+                    raise ValueError("Сначала отмените неоплаченную ведомость каптов.")
                 if action == "trash":
                     db.execute("INSERT INTO hidden_events VALUES(?)", (event,))
                     db.execute("INSERT OR REPLACE INTO trash_details VALUES(?,?,?)", (event,int(time.time()),actor))
@@ -76,7 +79,7 @@ class MultiGuild:
                                       "replacement_runs",
                                       "replies", "reply_history", "attendance", "attendance_absences", "roster", "deliveries"):
                             db.execute(f"DELETE FROM {table} WHERE event=?", (event,))
-                        if paid:
+                        if paid or settlement == "paid":
                             db.execute("INSERT INTO hidden_events VALUES(?)", (event,))
                         else:
                             db.execute("DELETE FROM finance_lineup WHERE event=?", (event,))

@@ -2,7 +2,7 @@ name: Сборка Windows
 
 on:
   push:
-    branches: [main, redesign-4.0-integration]
+    branches: [main, redesign-4.0-integration, "release/**"]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -88,6 +88,21 @@ jobs:
           }
           Compress-Archive -Path dist/Recruitment/* -DestinationPath dist/CramerHelper-Recruitment-Screenshots.zip
           Compress-Archive -Path dist/Family/* -DestinationPath dist/CramerHelper-Family-Screenshots.zip
+      - name: Снять капты и ведомости Windows
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          foreach ($case in @(@{ Name='100'; Scale='1.00'; Width=1440; Height=900 },
+                              @{ Name='125'; Scale='1.25'; Width=1152; Height=720 },
+                              @{ Name='150'; Scale='1.50'; Width=960; Height=600 })) {
+            $env:QT_SCALE_FACTOR = $case.Scale
+            python scripts/capture_rc5.py "dist/RC5/$($case.Name)" --width $case.Width --height $case.Height
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Compress-Archive -Path dist/RC5/* -DestinationPath dist/CramerHelper-RC5-Screenshots.zip
+          Copy-Item docs/RC5_REPORT.md,docs/RC5_VPS_UPGRADE_RU.md dist/
+          Add-Content -Encoding utf8 dist/RC5_REPORT.md "`n## Результат Windows Runner`n`nАвтотесты, дымовая проверка EXE и скриншоты Qt прошли. Коммит: $env:GITHUB_SHA. Запуск: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
       - name: Подготовить отчёт кандидата
         if: github.ref == 'refs/heads/redesign-4.0-integration' || startsWith(github.ref, 'refs/tags/v4.0.0-rc.')
         shell: pwsh
@@ -106,6 +121,9 @@ jobs:
             dist/CramerHelper-Screenshots.zip
             dist/CramerHelper-Family-Screenshots.zip
             dist/CramerHelper-Recruitment-Screenshots.zip
+            dist/CramerHelper-RC5-Screenshots.zip
+            dist/RC5_REPORT.md
+            dist/RC5_VPS_UPGRADE_RU.md
             dist/RC4_REPORT.md
             dist/FINAL_POLISH_REPORT.md
             dist/VPS_PLAN.md
@@ -114,24 +132,30 @@ jobs:
 
   load:
     if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Проверить чистую серверную установку Ubuntu
+        run: |
+          python -m venv /tmp/cramer-headless
+          /tmp/cramer-headless/bin/pip install -r deploy/ubuntu/requirements.txt
+          /tmp/cramer-headless/bin/python scripts/check_headless_rc5.py > headless-results.json
       - run: python scripts/load_test.py > load-results.json
       - name: Подготовить пакет Ubuntu
         if: startsWith(github.ref, 'refs/tags/v4.0.0-rc.')
         run: |
-          git archive HEAD majestic deploy/ubuntu docs/RC4_REPORT.md scripts/server_backup.py | gzip -n > CramerHelper-Ubuntu.tar.gz
+          git archive HEAD majestic deploy/ubuntu docs/RC5_REPORT.md docs/RC5_VPS_UPGRADE_RU.md scripts/server_backup.py scripts/check_headless_rc5.py | gzip -n > CramerHelper-Ubuntu.tar.gz
           sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
       - uses: actions/upload-artifact@v4
         with:
           name: cramer-release-load
           path: |
             load-results.json
+            headless-results.json
             CramerHelper-Ubuntu.tar.gz
             SHA256SUMS-Ubuntu.txt
 

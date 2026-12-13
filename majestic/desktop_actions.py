@@ -604,3 +604,34 @@ class DesktopActions:
                 await bot.call("audit", guild.id, number, member.id,
                                "Сбор завершён" if key == "completed" else "Сбор отменён")
             bot.dirty.add(number)
+
+    async def save_capt_settings(self, guild_id, rate, roles):
+        guild = self.resolve_guild(guild_id)
+        actor, _ = await self.operator(guild, administrator=True)
+        fresh = {role.id for role in await guild.fetch_roles()} - {guild_id}
+        if not set(roles) <= fresh:
+            raise ValueError("Одна из ролей проверки недоступна на этом сервере.")
+        await self.bot.call("update_settings", guild_id, capt_rate=rate, capt_review_roles=list(dict.fromkeys(roles)))
+        await self.bot.call("audit", guild_id, None, actor.id, "Настройки каптов обновлены")
+
+    async def desktop_capt(self,guild_id,event,action,**fields):
+        guild = self.resolve_guild(guild_id)
+        member,tier = await self.operator(guild,administrator=action!="finish")
+        bot = self.bot
+        async with bot.event_lock(event):
+            row = await bot.call("capt_detail",guild_id,event)
+            if action == "finish":
+                if tier < 2 and row["organizer"] != member.id:
+                    raise ValueError("Завершать можно только свои капты.")
+                await bot.call("finish_capt",guild_id,event,member.id,fields["outcome"])
+            elif action == "historical":
+                await bot.call("finish_capt",guild_id,event,member.id,fields["outcome"],historical=True,
+                               reason=fields["reason"])
+            else:
+                await bot.call("capt_change",guild_id,event,member.id,action,**fields)
+            bot.dirty.add(event)
+
+    async def desktop_capt_sheet(self,guild_id,action,**fields):
+        guild = self.resolve_guild(guild_id)
+        member,_ = await self.operator(guild,administrator=True)
+        return await self.bot.call("capt_sheet_action",guild_id,member.id,action,**fields)

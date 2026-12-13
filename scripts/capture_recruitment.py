@@ -52,7 +52,10 @@ def capture(folder, width, height):
                 store.signup(event, identifier, name, [1001])
             for identifier in (21, 22):
                 store.checkin(event, identifier, now=now+120)
-            store.transition(event, "completed")
+            if kind == "capt":
+                store.finish_capt(guild,event,21,"win")
+            else:
+                store.transition(event,"completed")
             events.append(event)
         ids = []
         for member in range(21, 39):

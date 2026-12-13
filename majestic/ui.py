@@ -28,6 +28,7 @@ from .workspace import attendance_rate, date_bounds, month_window, percentage
 from .service_ui import ServicePages
 from .remote_desktop import RemoteActions, RemoteDesktop
 from .family_ui import FAMILY, FamilyPage
+from .capt_ui import CaptPages
 
 PAGES = ("Главная", "Сборы", "Календарь", "Состав семьи", "Коллеры",
          "Статистика", "Шаблоны", "Каналы и права", "Оформление", "Подключения",
@@ -180,20 +181,35 @@ class Bars(QWidget):
             if not self.data:
                 painter.drawText(4, 38, "Нет данных за выбранный период")
                 return
-            column = (self.width() - 12) // len(self.data)
-            height = self.height() - 34
-            scale = max(1, max(value for _, value in self.data)) if self.counts else 1
-            for i, (key, value) in enumerate(self.data):
-                x = 6 + i * column + column // 5
-                bar = max(2, round(height * value / scale))
-                painter.setBrush(QColor("#e6344e"))
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.drawRoundedRect(x, height - bar, max(4, column * 3 // 5), bar, 4, 4)
+            max_count = max(value for _,value in self.data)
+            step = max(1,(max_count+3)//4) if self.counts else .25
+            scale = 4*step
+            left, top, floor = 46, 22, self.height()-32
+            column = (self.width()-left-8)/len(self.data)
+            for tick in range(5):
+                number = tick*step
+                y = floor-(floor-top)*tick/4
+                painter.setPen(QColor("#343440"))
+                painter.drawLine(left,round(y),self.width()-8,round(y))
                 painter.setPen(QColor("#a1a1aa"))
-                painter.drawText(x, height + 21, key)
+                painter.drawText(4,round(y)+4,str(number) if self.counts else f"{number:.0%}")
+            width = min(25,max(3,int(column*.52)))
+            for index,(caption,value) in enumerate(self.data):
+                center = left+column*(index+.5)
+                height = round((floor-top)*value/scale)
+                if height:
+                    painter.setBrush(QColor("#e6344e"))
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.drawRoundedRect(round(center-width/2),floor-height,width,height,3,3)
+                painter.setPen(QColor("#c7c5d0"))
+                value_label = str(value) if self.counts else f"{value:.0%}"
+                painter.drawText(round(center-painter.fontMetrics().horizontalAdvance(value_label)/2),floor-height-5,value_label)
+                if column >= 39 or index%2==0:
+                    painter.drawText(round(center-painter.fontMetrics().horizontalAdvance(caption)/2),floor+20,caption)
 
 
-class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
+
+class GarpiWindow(RemoteDesktop, CaptPages, FamilyPage, ServicePages, BaseWindow):
     def __init__(self, store, directory, *, smoke=False, test_profile=None):
         QMainWindow.__init__(self)
         self.smoke = smoke
@@ -419,6 +435,7 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
         self.finance_search = QLineEdit()
         self.finance_search.setPlaceholderText("Поиск по названию или номеру мероприятия")
         controls.addWidget(self.finance_search, 1)
+        controls.addWidget(self.button("Дневные выплаты", self.capt_day_dialog, True))
         controls.addWidget(self.button("Настройки выплат Discord", lambda: self.service_settings("finance")))
         self.finance_search.textChanged.connect(lambda _: self.turn_finance_page(0, reset=True))
         self.finance_list = QVBoxLayout()
@@ -468,7 +485,7 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
         percent.setMaxLength(10)
         form.addRow(label("Расчёт премии", "title"))
         form.addRow(label("Фонд = прибыль × процент. Премия: 423305;35000;БАНК. "
-                          "Контракт: 423305;;Тест выплат. TXT без заголовка.", "muted"))
+                          "Первая строка премии: staticId;amount;comment. Контракт: 423305;;Тест выплат.", "muted"))
         form.addRow(label(title, "muted"))
         inputs = QWidget()
         input_row = QHBoxLayout(inputs)
@@ -919,8 +936,9 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
                                         ("Этот месяц", -2), ("Прошлый месяц", -3), ("Диапазон", -1)])
         filters["period"].setCurrentIndex(filters["period"].findData(-2))
         filters["role"] = self.combo([("Все ранги", "")])
+        filters["kind"] = self.combo([("Обычные сборы","regular"),("Капты","capt")])
         filters["sort"] = self.combo([("По имени", "name"), ("По числу сборов", "events"), ("По явке", "rate")])
-        for key in ("period", "role", "sort"):
+        for key in ("period", "role", "sort", "kind"):
             top.addWidget(filters[key], 1)
         top.addWidget(self.button("Сброс", lambda: self.reset_callers(filters)))
         top.addWidget(self.button("Назначить / снять роль", self.caller_roles, True))
@@ -933,12 +951,12 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
             dates.addWidget(widget)
         dates.addStretch()
         filters["metrics"] = horizontal(body)
-        for key in ("period", "role", "sort"):
+        for key in ("period", "role", "sort", "kind"):
             filters[key].currentIndexChanged.connect(lambda: self.draw_list("Коллеры"))
 
     def reset_callers(self, filters):
         filters["search"].clear()
-        for key in ("period", "role", "sort"):
+        for key in ("period", "role", "sort", "kind"):
             filters[key].setCurrentIndex(0)
         self.draw_list("Коллеры")
 
@@ -999,6 +1017,8 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
             since, until = date_bounds(today-timedelta(days=period-1), today, self.zone().key)
         events = []
         for row in self.store.analytics(guild, since, until):
+            if row["event_type"] != cfg["kind"].currentData():
+                continue
             current = dict(row)
             if row["state"] == "completed":
                 possible, attended, marks = self.store.event_scope(row["id"])
@@ -1311,29 +1331,14 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
         content.addWidget(identity)
         metrics = horizontal(content)
         start, end = month_window(self.store.settings(player["guild"])["zone"])
-        events = [row for row in self.store.analytics(player["guild"], start, end-1) if row["state"] == "completed"]
-        totals = [(row, *self.store.event_scope(row["id"], member=player["member"])) for row in events]
-        eligible = sum(count or 0 for _, count, _, _ in totals)
-        present = sum(count or 0 for _, _, count, _ in totals)
-        unmatched = sum(len(marks) for _, count, _, marks in totals if count is None)
-        owned = [row for row in events if row["organizer"] == player["member"]]
-        activity = self.store.activity_by_actor(player["guild"]).get(player["member"])
-        for title, value in (("Доступно сборов", eligible), ("Посетил", sum(len(marks) for _, _, _, marks in totals)),
-                             ("Обычные сборы", sum(len(marks) for row, _, _, marks in totals if row["event_type"]=="regular")),
-                             ("Капты", sum(len(marks) for row, _, _, marks in totals if row["event_type"]=="capt"))):
-            self.metric_card(metrics, title, value)
-        card, box = frame()
-        box.addWidget(label(f"Посещаемость · {percentage(present/eligible if eligible else None)}", "title"))
-        box.addWidget(label(f"{present} из {eligible} известных возможностей · посещений без снимка: {unmatched}", "muted"))
-        box.addWidget(label(f"Создано сборов: {len(owned)} · Проведено: {sum(item['state'] == 'completed' for item in owned)}"))
-        if activity:
-            box.addWidget(label(f"Последняя активность · {self.local_date(activity):%d.%m.%Y · %H:%M}", "muted"))
-        bar = QProgressBar()
-        bar.setTextVisible(False)
-        bar.setValue(round(present/eligible*100) if eligible else 0)
-        bar.setFixedHeight(8)
-        box.addWidget(bar)
-        content.addWidget(card)
+        summaries = self.store.attendance_summary(player["guild"],start,end-1,member=player["member"])
+        for key,title in (("regular","Обычные сборы"),("capt","Капты")):
+            item = summaries[key]
+            card, box = frame()
+            box.addWidget(label(title,"title"))
+            box.addWidget(label(f"Явка · {percentage(item['rate'])} ({item['attended']} из {item['eligible']})"))
+            box.addWidget(label(f"Фактических посещений: {item['visits']} · Без снимка: {item['unknown']}","muted"))
+            metrics.addWidget(card,1)
         card, box = frame()
         box.addWidget(label("История участия", "title"))
         history = self.store.report(player["guild"], member=player["member"])
@@ -1442,20 +1447,25 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
         tools = horizontal(body)
         self.stats_kind = QLineEdit()
         self.stats_kind.setPlaceholderText("Название сбора")
-        self.stats_event_type = self.combo([("Все типы",None),("Обычные сборы","regular"),("Капты","capt")])
+        self.stats_event_type = QTabWidget()
+        self.stats_event_type.setFixedHeight(46)
+        self.stats_event_type.addTab(QWidget(),"Обычные сборы")
+        self.stats_event_type.addTab(QWidget(),"Капты")
+        body.addWidget(self.stats_event_type)
+        self.capt_metrics = QVBoxLayout()
         self.stats_caller = QLineEdit()
         self.stats_caller.setPlaceholderText("Имя коллера")
         tools.addWidget(self.stats_kind)
         tools.addWidget(self.stats_caller)
         tools.addWidget(self.stats_role)
-        tools.addWidget(self.stats_event_type)
         self.stats_metrics = QVBoxLayout()
         body.addLayout(self.stats_metrics)
         card, box = frame()
-        box.addWidget(label("Активность по дням", "title"))
+        box.addWidget(label("Активность по дням · фактические посещения", "title"))
         self.stats_chart = Bars()
         box.addWidget(self.stats_chart)
         body.addWidget(card)
+        body.addLayout(self.capt_metrics)
         tools = horizontal(body)
         tools.addWidget(self.button("Выбрать месяц", self.pick_stats_month))
         tools.addWidget(self.button("Экспорт CSV", self.export_stats, True))
@@ -1470,7 +1480,7 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
             widget.textChanged.connect(self.draw_stats)
         self.stats_member.currentTextChanged.connect(self.draw_stats)
         self.stats_role.currentIndexChanged.connect(self.draw_stats)
-        self.stats_event_type.currentIndexChanged.connect(self.draw_stats)
+        self.stats_event_type.currentChanged.connect(self.draw_stats)
         self.change_period()
 
     def change_period(self):
@@ -1515,7 +1525,7 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
         begin, end = date_bounds(first, last, zone.key)
         guild = self.current_guild()
         kind, caller = self.stats_kind.text().casefold(), self.stats_caller.text().casefold()
-        category = self.stats_event_type.currentData()
+        category = "capt" if self.stats_event_type.currentIndex() else "regular"
         rows = [row for row in self.store.analytics(guild, begin, end, role=self.stats_role.currentData()) if row["state"] == "completed"
                 and (not category or row["event_type"] == category)
                 and kind in row["title"].casefold() and caller in row["organizer_name"].casefold()]
@@ -1565,6 +1575,7 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
             self.stats_member.setCurrentIndex(max(0, self.stats_member.findData(selected)))
             self.stats_member.blockSignals(False)
         clear(self.stats_metrics)
+        clear(self.capt_metrics)
         try:
             rows, people, first, last = self.stats_data()
         except ValueError as exc:
@@ -1578,10 +1589,9 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
         if len(known) != len(rows):
             note += f" Без достоверного снимка: {len(rows) - len(known)}."
         self.stats_error.setText(note)
-        regular = sum(row["event_type"] == "regular" for row in rows)
-        values = (("Проведено", len(rows)), ("Обычные сборы", regular), ("Капты", len(rows)-regular),
+        values = (("Проведено", len(rows)),("Допуски по снимкам",eligible),("Без снимка",len(rows)-len(known)),
                   ("Средняя явка", percentage(present / eligible if eligible else None)),
-                  ("Уникальные посетители", len({row["member"] for row in people})), ("Всего посещений", len(people)))
+                  ("Уникальные посетители",len({row["member"] for row in people})),("Всего посещений",len(people)))
         for start in (0, 3):
             column = QHBoxLayout()
             self.stats_metrics.addLayout(column)
@@ -1594,6 +1604,17 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
         chart_first = max(first, last - timedelta(days=13))
         days = [chart_first + timedelta(days=i) for i in range((last-chart_first).days+1)]
         self.stats_chart.set_data([(day.strftime("%d.%m"), day_counts[day]) for day in days] if rows else [], counts=True)
+        if self.stats_event_type.currentIndex() and guild and rows:
+            begin, end = date_bounds(first,last,self.zone().key)
+            info = self.store.capt_statistics(guild,begin,end,events=[row["id"] for row in rows],
+                                              member=self.stats_member.currentData())
+            self.capt_metrics.addWidget(label(f"Победы: {info['win']} · Поражения: {info['loss']} · Без исхода: {info['unknown']}"))
+            self.capt_metrics.addWidget(label(f"Киллы: {info['kills']} · В победах: {info['winning_kills']} · "
+                                              f"Начислено: {info['accrued']:,} $ · Оплачено: {info['paid']:,} $"))
+            if info["players"]:
+                self.capt_metrics.addWidget(self.detail_table(("Игрок","Киллы","В победах"),
+                    [(p["name"],p["kills"],p["winning_kills"]) for p in info["players"]][:20],
+                    accessible_name="Рейтинг каптов"))
 
     def export_stats(self):
         try:
@@ -1764,7 +1785,9 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
             controls.setContentsMargins(0, 0, 0, 0)
             controls.addWidget(self.button("Добавить участника", lambda: self.add_late_dialog(row, dialog)))
             controls.addWidget(self.button("Редактировать", lambda: self.event_form(dict(row) | config, event=event)))
-            controls.addWidget(self.button("Завершить", lambda: action("completed", "Завершить"), True))
+            complete = (lambda: self.capt_finish_dialog(row["guild"],event,done=dialog.accept)) if row["event_type"]=="capt" else (
+                lambda: action("completed","Завершить"))
+            controls.addWidget(self.button("Завершить капт" if row["event_type"]=="capt" else "Завершить",complete,True))
             form.addRow(top)
             registration = QWidget()
             buttons = QHBoxLayout(registration)
@@ -1779,7 +1802,14 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
             form.addRow(registration)
         elif not trash:
             if row["state"] == "completed":
-                form.addRow(self.button("Выплата за контракт", lambda: self.contract_dialog(row), True))
+                if row["event_type"] == "capt":
+                    from .capt_results import OUTCOMES
+                    capt = self.store.capt_detail(row["guild"],event)
+                    form.addRow(label(OUTCOMES.get(capt["outcome"],"Ожидает исхода"),"title"))
+                    if self.owner_access():
+                        form.addRow(self.button("Проверка результатов",lambda: self.capt_review_dialog(row["guild"],event),True))
+                else:
+                    form.addRow(self.button("Выплата за контракт", lambda: self.contract_dialog(row), True))
             if self.owner_access():
                 form.addRow(self.button("Удалить сбор", lambda: self.history_operation("delete", ids=[event], done=dialog.accept)))
         roster = list(self.store.event_detail(event))
@@ -2001,9 +2031,11 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
                                                if row["id"] == event), None)
                                            or cached.get("organizer_name") or "Владелец приложения Discord")
         roles = {str(identifier): name for identifier, name in cached.get("roles", [])}
+        channels = {str(identifier): name for identifier, name in cached.get("voice", [])}
         def display(markdown):
             text = re.sub(r"<t:(\d+):[^>]+>", lambda match: self.local_date(int(match[1])).strftime("%d.%m.%Y · %H:%M"), markdown)
             text = re.sub(r"<@&(\d+)>", lambda match: "@" + roles.get(match[1], "Роль Discord"), text)
+            text = re.sub(r"<#(\d+)>", lambda match: channels.get(match[1], "Голосовой канал недоступен"), text)
             return re.sub(r"<@(\d+)>", lambda match: "@" + names.get(match[1], "Участник Discord"), text).replace("**", "")
         dialog, form = self.form_dialog("Предпросмотр Discord", key="event-preview", size=(640, 670))
         description = label("Cramer · Предпросмотр", "muted")
@@ -2956,6 +2988,7 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
         self.connection_tabs = tabs
         self.connection_popup = fitted_dialog(self, "Подключения", self.preferences, "connections", (680,380))
         QVBoxLayout(self.connection_popup).addWidget(tabs)
+        self.local_connection_buttons = []
         for platform, guide in (
             ("Discord", "Developer Portal → Bot → Server Members Intent. Добавьте бота с областями bot и applications.commands."),
             ("Telegram", "@BotFather → /newbot. Для привязки используйте /код_привязки в Discord и /link КОД в Telegram."),
@@ -2969,9 +3002,12 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
             content.addWidget(status)
             content.addWidget(label(guide, "muted"))
             buttons = horizontal(content)
-            buttons.addWidget(self.button("Ввести токен", lambda platform=platform: self.configure_token(platform.lower()), True))
-            buttons.addWidget(self.button("Запустить", self.start_bot))
-            buttons.addWidget(self.button("Остановить", self.stop_bot))
+            for title,action,callback in (
+                ("Ввести токен","token",lambda platform=platform:self.configure_token(platform.lower())),
+                ("Запустить","start",self.start_bot),("Остановить","stop",self.stop_bot)):
+                button = self.button(title,callback,action=="token")
+                buttons.addWidget(button)
+                self.local_connection_buttons.append((button,action))
             if platform == "Discord":
                 buttons.addWidget(self.button("Проверить каналы", lambda: self.go("Каналы и права")))
             else:
@@ -2981,6 +3017,7 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
             tabs.addTab(pane, platform)
 
     def connection_dialog(self, platform):
+        self.controls()
         if platform == "Диагностика":
             self.go("Каналы и права")
             return
@@ -2999,6 +3036,7 @@ class GarpiWindow(RemoteDesktop, FamilyPage, ServicePages, BaseWindow):
 
     def setup_settings(self):
         body = self.bodies["Настройки"]
+        self.settings_card(body, "Капты", "Ставка за килл и роли проверки", self.capt_settings)
         self.settings_card(body, "Владелец системы", "Discord User ID", self.system_owner_dialog)
         self.settings_card(body, "Профиль Discord-бота", "Имя Cramer и аватар Discord", self.discord_identity)
         self.in_tray = QCheckBox()

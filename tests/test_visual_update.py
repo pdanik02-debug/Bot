@@ -64,7 +64,13 @@ class VisualUpdateTests(unittest.TestCase):
         for n in range(27):
             event = self.event(kind="capt" if n==0 else "regular")
             with patch("majestic.store.time.time",return_value=1_650_000_000+n):
-                self.store.transition(event,"completed")
+                if n == 0:
+                    self.store.finish_capt(11,event,101,"win")
+                    with self.store.db() as db:
+                        db.execute("DELETE FROM capt_results WHERE event=?", (event,))
+                        db.execute("INSERT INTO bonus_exports VALUES(?,1,101,1650000000,'{}')", (event,))
+                else:
+                    self.store.transition(event,"completed")
         old = self.event()
         with self.store.db() as db:
             db.execute("UPDATE events SET state='completed' WHERE id=?", (old,))

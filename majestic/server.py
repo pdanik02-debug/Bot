@@ -6,6 +6,8 @@ import hashlib
 import discord
 import hmac
 import logging
+import json
+import shutil
 import os
 from pathlib import Path
 import signal
@@ -60,9 +62,24 @@ class Server(DiscordDesktopActions):
         return app
 
     async def health(self, _):
-        latest = max((item.stat().st_mtime for item in self.store.path.parent.glob("backups/*.sqlite3")), default=0)
-        return web.json_response(pack(dict(protocol=PROTOCOL, version=VERSION, discord=self.state,
-                                           uptime=round(time.monotonic()-self.started), last_backup=int(latest))))
+        def health_details():
+            folder = self.store.path.parent/"backups"
+            try:
+                backup = json.loads((folder/"status.json").read_text(encoding="utf-8"))
+            except (OSError,ValueError):
+                backup = {}
+            backup["free"] = shutil.disk_usage(self.store.path.parent).free
+            if not backup.get("stamp"):
+                latest = max(folder.glob("*.sqlite3"),key=lambda p:p.stat().st_mtime,default=None)
+                if latest:
+                    meta = latest.stat()
+                    backup.update(stamp=int(meta.st_mtime),size=meta.st_size)
+            guilds = [{"id":key,"name":row["name"],"available":False} for key,row in self.store.guild_info().items()
+                      if not self.test_profile or key==self.test_profile.guild_id]
+            return backup,guilds
+        backup,guilds = await asyncio.to_thread(health_details)
+        return web.json_response(pack(dict(protocol=PROTOCOL,version=VERSION,discord=self.state,
+            uptime=round(time.monotonic()-self.started),last_backup=backup.get("stamp",0),backup=backup,guilds=guilds)))
 
     async def rpc(self, request):
         try:
@@ -72,7 +89,9 @@ class Server(DiscordDesktopActions):
             allowed = {"read": READS, "write": WRITES, "discord": ACTIONS}.get(kind, ())
             if method not in allowed:
                 raise ValueError("Операция API недоступна.")
-            if self.test_profile and kind == "write":
+            if method == "update_settings" and {"capt_review_roles","capt_rate"}.intersection(kwargs):
+                raise ValueError("Роли и ставки каптов сохраняются через настройки с проверкой Discord.")
+            if self.test_profile and (kind == "write" or method.startswith("capt_") or method=="attendance_summary"):
                 guild = args[0] if args else kwargs.get("guild")
                 if guild != self.test_profile.guild_id:
                     raise ValueError("Запись вне TEST-сервера недоступна.")
@@ -170,7 +189,8 @@ def main():
     secret = (credential_dir / "owner-key").read_text().strip()
     if not token or len(secret) < 43 or not secret.isascii():
         parser.error("Нужны токен Discord и отдельный ключ владельца не короче 43 символов.")
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.getLogger("discord").setLevel(logging.CRITICAL+1)
     with token_lock(args.lock_dir, token):
         try:
             asyncio.run(serve(args, token, secret, profile))

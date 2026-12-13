@@ -369,6 +369,9 @@ class EventControl(SafeView):
             await reply(interaction, "\n".join(f"{label} ({len(ids)}) · " +
                         (" ".join(f"<@{member}>" for member in sorted(ids)[:20]) or "—")
                         for label, ids in groups))
+        elif key == "completed" and event["event_type"] == "capt":
+            from .capt_discord import finish_menu
+            await finish_menu(bot, interaction, event)
         elif key == "edit":
             await interaction.response.send_modal(EventForm(bot, event=number, defaults=dict(event)))
         elif key in ("slots", "reserve_limit"):

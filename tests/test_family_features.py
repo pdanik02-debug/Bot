@@ -44,7 +44,10 @@ class FamilyFeaturesTests(unittest.TestCase):
             self.assertEqual(actual, {1,2} if kind == "regular" else {1,3})
             self.assertIn(number, self.store.auto_close(self.starts))
             self.assertEqual(self.store.event(number)["state"], "active")
-            self.store.transition(number, "completed")
+            if kind == "capt":
+                self.store.finish_capt(11,number,1,"win")
+            else:
+                self.store.transition(number,"completed")
             self.assertEqual({row["member"] for row in self.store.finance_lineup(11, number)[1]}, actual)
 
     def test_bonus_snapshot_exclusion_revisions_and_parallel_confirmation(self):
@@ -58,7 +61,7 @@ class FamilyFeaturesTests(unittest.TestCase):
         self.store.update_directory(11, [], profiles=[(1,"Changed","8","",{},"Changed | 8","")], replace=False)
         preview = self.store.bonus_preview(11,number,101,"33.5")
         self.assertEqual(preview["rest"],68)
-        self.assertEqual(preview["text"],"001;33;БАНК\r\n")
+        self.assertEqual(preview["text"],"staticId;amount;comment\r\n001;33;БАНК\r\n")
         self.assertEqual(len(self.store.finance_events(11,"банк")[0]),1)
         with self.assertRaisesRegex(ValueError,"этого сервера"):
             self.store.bonus_preview(12,number,101,33,[])

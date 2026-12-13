@@ -62,7 +62,7 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 17:
+            if version in (17, 18):
                 return
             path = Path(self.path)
             if version >= 9 or db.execute("SELECT 1 FROM events LIMIT 1").fetchone() or db.execute(
@@ -231,6 +231,30 @@ class WorkspaceData:
         ):
             db.execute(statement)
         db.execute("PRAGMA user_version=17")
+
+    def attendance_summary(self,guild,since,until,*,member=None):
+        from .attendance_scope import scope_totals
+        output = {kind: dict(events=0,unknown=0,eligible=0,attended=0,visits=0,visitors=set())
+                  for kind in ("regular","capt")}
+        with self.db() as db:
+            db.execute("BEGIN")
+            for row in db.execute("""SELECT e.id,e.event_type FROM events e WHERE guild=? AND state='completed'
+                AND COALESCE(completed_at,starts) BETWEEN ? AND ?
+                AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
+                AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
+                AND NOT EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id)""",(guild,since,until)):
+                eligible,attended,marks = scope_totals(db,row["id"],member=member)
+                current = output[row["event_type"]]
+                current["events"] += 1
+                current["unknown"] += eligible is None
+                current["eligible"] += eligible or 0
+                current["attended"] += attended or 0
+                current["visits"] += len(marks)
+                current["visitors"].update(marks)
+        for current in output.values():
+            current["visitors"] = len(current["visitors"])
+            current["rate"] = current["attended"]/current["eligible"] if current["eligible"] else None
+        return output
 
     def activity_by_actor(self, guild):
         with self.db() as db:
@@ -447,12 +471,18 @@ class WorkspaceData:
     def remove_visit(self, guild, event, member, actor, reason=""):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT 1 FROM events WHERE id=? AND guild=? AND event_type='capt'", (event,guild)).fetchone()
+            sheet = self._capt_sheet_state(db,event) if current else None
+            if sheet in ("approved","exported"):
+                raise ValueError("Капт включён в неоплаченную ведомость. Сначала отмените ведомость.")
             changed = db.execute("""INSERT OR IGNORE INTO attendance_removals
                 SELECT c.event,c.member,?,?,? FROM checkins c JOIN events e ON e.id=c.event
                 WHERE c.event=? AND c.member=? AND e.guild=? AND c.method='attendance'""",
                 (actor, int(time.time()), reason[:500], event, member, guild)).rowcount
             if not changed:
                 raise ValueError("Фактическая отметка отсутствует или уже удалена.")
+            if current and not sheet:
+                db.execute("UPDATE capt_results SET approved=NULL,revision=revision+1,needs_sync=1 WHERE event=?", (event,))
             self._log(db, guild, event, actor, f"Удалена отметка участника Discord ID {member}" + (f" · {reason[:500]}" if reason else ""))
 
     def clear_event_history(self, guild, actor, *, statistics_only, period=None):

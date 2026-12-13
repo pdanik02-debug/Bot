@@ -1,5 +1,5 @@
 [Unit]
-Description=Cramer Helper verified SQLite snapshot
+Description=Cramer Helper verified database and attachments snapshot
 
 [Service]
 Type=oneshot
