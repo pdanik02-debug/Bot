@@ -324,16 +324,27 @@ class CaptResults:
             raise ValueError("Ведомость недоступна на этом сервере.")
         return dict(row) | {"snapshot": json.loads(row["snapshot"]), "selection": json.loads(row["selection"])}
 
-    def capt_sheet_action(self, guild, actor, action, *, sheet=None, day=None, events=(), digest=None, reason=""):
+    def capt_sheet_action(self, guild, actor, action, *, sheet=None, day=None, events=(), digest=None, reason="", operation=None):
         zone = self.settings(guild)["zone"]
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             if action == "draft":
+                if operation is not None:
+                    if not isinstance(operation,str) or not 1 <= len(operation) <= 80:
+                        raise ValueError("Некорректный идентификатор операции.")
+                    previous = db.execute("""SELECT id,digest FROM capt_sheets WHERE guild=? AND actor=?
+                        AND json_extract(snapshot,'$.operation')=?""",(guild,actor,operation)).fetchone()
+                    if previous:
+                        if previous["digest"] != digest:
+                            raise ValueError("Идентификатор уже использован для другого расчёта.")
+                        return self._capt_get_sheet(db,guild,previous["id"]) | {"repeated":True}
                 preview = self._capt_preview(db,guild,day,zone,events)
                 if preview["digest"] != digest:
                     raise ValueError("Расчёт изменился. Повторите предпросмотр.")
                 if preview["problems"]:
                     raise ValueError(" ".join(preview["problems"][:5]))
+                if operation is not None:
+                    preview["operation"] = operation
                 sheet = db.execute("""INSERT INTO capt_sheets(guild,day,zone,state,actor,stamp,selection,snapshot,digest,file_text)
                     VALUES(?,?,?,'draft',?,?,?,?,?,?)""", (guild,day,zone,actor,int(time.time()),json.dumps(sorted(set(events))),
                     json.dumps(preview,ensure_ascii=False),digest,preview["text"])).lastrowid
@@ -348,7 +359,8 @@ class CaptResults:
                 db.executemany("INSERT INTO capt_sheet_events VALUES(?,?,1)",
                                ((sheet,event) for event in current["reserved_events"]))
                 db.execute("UPDATE capt_sheets SET snapshot=?,file_text=? WHERE id=?",
-                           (json.dumps(current,ensure_ascii=False),current["text"],sheet))
+                           (json.dumps(current | ({"operation": saved["snapshot"]["operation"]}
+                            if "operation" in saved["snapshot"] else {}),ensure_ascii=False),current["text"],sheet))
                 target = "approved"
             elif action == "export" and state in ("approved","exported","paid"):
                 if state in ("exported","paid"):

@@ -68,7 +68,7 @@ async def owner_menu(bot,interaction):
         original=(await bot.call("settings",scope[0])).get("finance",{})
         async def submit(confirmed,channel,roles):
             await owner_check(bot,confirmed,scope)
-            from .service_discord import install_panel, private_channel
+            from .service_discord import private_channel
             try:
                 identifier=int(channel)
                 selected=[int(part) for part in roles.replace(","," ").split()]
@@ -85,9 +85,8 @@ async def owner_menu(bot,interaction):
             config=original|{"channel":identifier,"roles":list(dict.fromkeys(selected))}
             async with bot.event_lock(("service-settings",scope[0],"finance")):
                 await bot.call("save_service_options",scope[0],"finance",config,scope[1],expected=original)
-                await install_panel(bot,guild,"finance",options=config)
-            await wizard_reply(confirmed,"Финансовая панель настроена и опубликована.")
-        await current.response.send_modal(InputForm("Закрытая финансовая панель",(
+            await wizard_reply(confirmed,"Настройки сохранены. Используйте /финансы в выбранном канале.")
+        await current.response.send_modal(InputForm("Доступ к /финансы",(
             ("channel","Discord ID закрытого канала",str(original.get("channel","")),20),
             ("roles","ID финансовых ролей через пробел"," ".join(map(str,original.get("roles",[])))[:500],500)),submit))
 

@@ -10,10 +10,12 @@ from .compact_stats import RoundAvatar
 
 
 class PayoutPages:
-    def payout_calculator(self):
+    def payout_calculator(self, people=None):
         from .ui import horizontal,label
         guild=self.current_guild()
-        people=list(self.store.payout_candidates(guild))
+        if people is None:
+            return self.read_for_dialog("payout_candidates",(guild,),{},self.payout_calculator)
+        people=list(people)
         dialog,form=self.form_dialog("Калькулятор выплат",size=(860,640))
         values={}
         for key,caption,initial in (("amount","Общая сумма","1000000"),("percent","Процент","35"),
@@ -47,14 +49,14 @@ class PayoutPages:
             if not selected:
                 summary.setText("Выберите получателей.")
                 return
-            try:
-                result=self.store.payout_preview(guild,**payload())
-            except ValueError as error:
-                summary.setText(str(error))
-                return
-            summary.setText(f"Фонд {result['fund']} $ · Каждому {result['each']} $ · Получателей {len(selected)}\n"
-                            f"Остаток фонда {result['fund_remainder']} $ · Остаток суммы {result['remainder']} $\n"
-                            +"\n".join(result["problems"][:5]))
+            params=payload()
+            def show(result):
+                if payload()!=params:
+                    return
+                summary.setText(f"Фонд {result['fund']} $ · Каждому {result['each']} $ · Получателей {len(selected)}\n"
+                                f"Остаток фонда {result['fund_remainder']} $ · Остаток суммы {result['remainder']} $\n"
+                                +"\n".join(result["problems"][:5]))
+            self.read_for_dialog("payout_preview",(guild,),params,show)
         timer=QTimer(dialog,interval=300,singleShot=True)
         timer.timeout.connect(calculate)
         def changed(item):
@@ -90,16 +92,14 @@ class PayoutPages:
         form.addRow(tools)
         def preview():
             params=payload()
-            try:
-                result=self.store.payout_preview(guild,**params)
-            except ValueError as error:
-                return self.warn(error)
-            if result["problems"]:
-                return self.warn("\n".join(result["problems"][:8]))
-            if self.payout_snapshot(result,approve=True):
-                self.network(lambda worker:worker.desktop_payout(guild,"draft",operation=request,
-                             digest=result["digest"],parameters=params),
-                             lambda row:(dialog.accept(),self.payout_item(guild,row["id"])),operation="Черновик выплаты")
+            def show(result):
+                if result["problems"]:
+                    return self.warn("\n".join(result["problems"][:8]))
+                if self.payout_snapshot(result,approve=True):
+                    self.network(lambda worker:worker.desktop_payout(guild,"draft",operation=request,
+                                 digest=result["digest"],parameters=params),
+                                 lambda row:(dialog.accept(),self.payout_item(guild,row["id"])),operation="Черновик выплаты")
+            self.read_for_dialog("payout_preview",(guild,),params,show)
         footer=horizontal(dialog.layout())
         footer.addWidget(self.button("История выплат",lambda:self.payout_history_dialog(guild)))
         footer.addWidget(self.button("Предпросмотр TXT",preview,True))
@@ -136,9 +136,11 @@ class PayoutPages:
                 footer.addWidget(self.button(title,lambda step=delta:(dialog.accept(),self.payout_history_dialog(guild,offset+step))))
         dialog.exec()
 
-    def payout_item(self,guild,number):
+    def payout_item(self,guild,number,item=None):
         from .ui import label
-        item=self.store.payout_record(guild,number)
+        if item is None:
+            return self.read_for_dialog("payout_record",(guild,number),{},
+                                        lambda result: self.payout_item(guild,number,result))
         state=item["state"]
         dialog,form=self.form_dialog(f"Выплата №{number}",size=(570,445))
         form.addRow(label(f"{SHEET_STATES[state]} · {item['snapshot']['total']} $","title"))

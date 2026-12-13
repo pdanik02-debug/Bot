@@ -69,12 +69,11 @@ class CaptPages:
             self.network(lambda worker: worker.desktop_capt(guild,event,key,outcome=result.currentData(),reason=reason.text()),
                          lambda _: (done(),self.refresh()),operation="Завершение капта")
 
-    def capt_review_dialog(self,guild,event):
+    def capt_review_dialog(self,guild,event,row=None):
         from .ui import label
-        try:
-            row = self.store.capt_detail(guild,event)
-        except ValueError as error:
-            return self.warn(error)
+        if row is None:
+            return self.read_for_dialog("capt_detail", (guild,event), {},
+                                        lambda result: self.capt_review_dialog(guild,event,result))
         if not row["outcome"]:
             return self.capt_finish_dialog(guild,event,historical=True)
         dlg, form = self.form_dialog(f"Проверка киллов · {row['title']}",size=(790,565))
@@ -170,13 +169,14 @@ class CaptPages:
                 def preview():
                     ids = [row["id"] for index,row in enumerate(rows)
                            if table.item(index,0).checkState()==Qt.CheckState.Checked]
-                    try:
-                        result = self.store.capt_preview(guild,day,ids)
-                    except ValueError as error:
-                        return self.warn(error)
-                    self.capt_preview_dialog(result,lambda: self.network(
-                        lambda worker: worker.desktop_capt_sheet(guild,"draft",day=day,events=ids,digest=result["digest"]),
-                        lambda _: draw(),operation="Черновик ведомости"))
+                    from uuid import uuid4
+                    operation = uuid4().hex
+                    def show(result):
+                        self.capt_preview_dialog(result,lambda: self.network(
+                            lambda worker: worker.desktop_capt_sheet(guild,"draft",day=day,events=ids,digest=result["digest"],
+                                                               operation=operation),
+                            lambda _: draw(),operation="Черновик ведомости"))
+                    self.read_for_dialog("capt_preview",(guild,day,ids),{},show)
                 panel.addWidget(self.button("Предпросмотр ведомости",preview,True))
             else:
                 panel.addWidget(label("Завершённых каптов на эту дату нет.","muted"))
@@ -216,9 +216,11 @@ class CaptPages:
             form.addRow(self.button("Подтвердить данные и создать черновик",lambda: (dialog.accept(),create()),True))
         dialog.exec()
 
-    def capt_sheet_dialog(self,guild,number):
+    def capt_sheet_dialog(self,guild,number,sheet=None):
         from .ui import label
-        sheet = self.store.capt_sheet(guild,number)
+        if sheet is None:
+            return self.read_for_dialog("capt_sheet",(guild,number),{},
+                                        lambda result: self.capt_sheet_dialog(guild,number,result))
         state = sheet["state"]
         dialog, form = self.form_dialog(f"Ведомость №{number}",size=(575,450))
         form.addRow(label(f"{SHEET_STATES[state]} · {sheet['snapshot']['total']:,} $","title"))

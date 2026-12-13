@@ -41,6 +41,26 @@ class Payouts:
             db.execute("""CREATE INDEX IF NOT EXISTS manual_payout_history ON manual_payouts(guild,id DESC)""")
             db.execute("PRAGMA user_version=19")
 
+    def finance_history(self, guild, page=0):
+        if type(page) is not int or not 0 <= page <= 10000:
+            raise ValueError("Некорректная страница истории выплат.")
+        with self.db() as db:
+            rows = db.execute("""SELECT * FROM (
+                SELECT 'bonus' source, e.id number, e.title title, b.stamp stamp, b.actor actor,
+                       'Ревизия ' || b.revision || ' · TXT' state, b.revision revision
+                  FROM bonus_exports b JOIN events e ON e.id=b.event WHERE e.guild=:guild
+                UNION ALL
+                SELECT 'contract',e.id,e.title,c.stamp,c.actor,'TXT',0
+                  FROM contract_payouts c JOIN events e ON e.id=c.event WHERE e.guild=:guild
+                UNION ALL
+                SELECT 'capt',id,day,stamp,actor,state,0 FROM capt_sheets WHERE guild=:guild
+                UNION ALL
+                SELECT 'calculator',id,COALESCE(json_extract(parameters,'$.comment'),'Расчёт'),
+                       stamp,actor,state,0 FROM manual_payouts WHERE guild=:guild
+                ) ORDER BY stamp DESC, source, number DESC, revision DESC LIMIT 13 OFFSET :offset""",
+                {"guild":guild,"offset":page*12}).fetchall()
+        return [dict(row) for row in rows]
+
     @staticmethod
     def _pay_players(db,guild):
         return db.execute("""SELECT p.member,p.nickname,p.static_id,p.avatar FROM discord_profiles p

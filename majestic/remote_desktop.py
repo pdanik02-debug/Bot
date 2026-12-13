@@ -1,9 +1,12 @@
 """Windows connection settings and a server-backed application store."""
 import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import time
 
 from PySide6.QtCore import QProcess, QTimer
-from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit
 
 from .server_api import ACTIONS, READS, WRITES, ServerConnection, TransportError
 from .store import Store
@@ -17,6 +20,42 @@ class RemoteStore:
         self.connection, self.empty_store = connection, empty_store
         self.cache = {}
         self.online = False
+        self.rendering = False
+        self.pending = {}
+        self.render_keys = set()
+        self.generation = 0
+        self.retry_after = 0
+        self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="cramer-read")
+
+    def invalidate(self):
+        self.generation += 1
+        self.cache.clear()
+        for future, _ in self.pending.values():
+            future.cancel()
+        self.pending.clear()
+
+    def drain(self):
+        changed = False
+        for key, (future, generation) in tuple(self.pending.items()):
+            if not future.done():
+                continue
+            del self.pending[key]
+            if future.cancelled() or generation != self.generation:
+                continue
+            try:
+                result = future.result()
+            except ValueError:
+                self.retry_after = time.monotonic() + 4
+                continue
+            old = self.cache.get(key)
+            if len(self.cache) >= 500:
+                self.cache.pop(next(iter(self.cache)))
+            self.cache[key] = time.monotonic(), result
+            changed |= key in self.render_keys and (old is None or old[1] != result)
+        return changed
+
+    def fresh(self, method, *args, **kwargs):
+        return self.connection.call("read", method, *args, **kwargs)
 
     def __getattr__(self, method):
         if method in READS:
@@ -24,16 +63,12 @@ class RemoteStore:
                 key = (method, repr(args), repr(kwargs))
                 entry = self.cache.get(key)
                 now = time.monotonic()
-                if self.online and (not entry or now-entry[0] > 4):
-                    try:
-                        result = self.connection.call("read", method, *args, **kwargs)
-                    except TransportError:
-                        self.online = False
-                    else:
-                        if len(self.cache) >= 500:
-                            self.cache.pop(next(iter(self.cache)))
-                        self.cache[key] = (now, result)
-                        return result
+                if self.online and not self.rendering:
+                    return self.fresh(method, *args, **kwargs)
+                self.render_keys.add(key)
+                if (self.online and now >= self.retry_after and (not entry or now-entry[0] > 4)
+                        and key not in self.pending and len(self.pending) < 40):
+                    self.pending[key] = (self.executor.submit(self.fresh, method, *args, **kwargs), self.generation)
                 if entry:
                     return entry[1]
                 return getattr(self.empty_store, method)(*args, **kwargs)
@@ -41,7 +76,7 @@ class RemoteStore:
         if method in WRITES:
             def write(*args, **kwargs):
                 result = self.connection.call("write", method, *args, **kwargs)
-                self.cache.clear()
+                self.invalidate()
                 return result
             return write
         raise AttributeError(method)
@@ -71,8 +106,17 @@ class RemoteDesktop:
         layout.addWidget(self.remote_note)
         buttons = horizontal(layout)
         buttons.addWidget(self.button("Настроить адрес и ключ", self.configure_remote))
-        buttons.addWidget(self.button("Проверить соединение", self.poll_remote, True))
+        buttons.addWidget(self.button("Проверить соединение", lambda: self.poll_remote(manual=True), True))
         buttons.addWidget(self.button("Туннель SSH",self.configure_tunnel))
+        buttons.addWidget(self.button("Диагностика задержки", self.latency_dialog))
+        self.tunnel_started = self.tunnel_ready = None
+        self.remote_health_due = 0
+        self.remote_failures = 0
+        self.remote_retry_at = 0
+        self.network_metric = "Нет измерения"
+        self.remote_render_timer = QTimer(self, interval=220)
+        self.remote_render_timer.timeout.connect(self.finish_remote_reads)
+        self.remote_render_timer.start()
         self.tunnel_status = label("SSH · ручное подключение","muted")
         layout.addWidget(self.tunnel_status)
         body.addWidget(card)
@@ -80,7 +124,7 @@ class RemoteDesktop:
         self.tunnel.setStandardOutputFile(QProcess.nullDevice())
         self.tunnel.setStandardErrorFile(QProcess.nullDevice())
         self.tunnel.errorOccurred.connect(lambda _: self.tunnel_status.setText("SSH недоступен. Проверьте OpenSSH, ключ и known_hosts."))
-        self.tunnel.finished.connect(lambda *_: self.tunnel_status.setText("SSH · соединение закрыто. Повтор по таймеру."))
+        self.tunnel.finished.connect(self.tunnel_finished)
         self.remote_timer = QTimer(self, interval=12000)
         self.remote_timer.timeout.connect(self.poll_remote)
 
@@ -123,6 +167,7 @@ class RemoteDesktop:
             self.tunnel_status.setText(str(error))
             return
         self.tunnel_status.setText("SSH · подключение через проверенный ключ хоста")
+        self.tunnel_started, self.tunnel_ready = time.monotonic(), None
         self.tunnel.start("ssh",args)
 
     def configure_remote(self):
@@ -154,45 +199,140 @@ class RemoteDesktop:
         self.remote_pending_restart = True
         self.controls()
 
-    def poll_remote(self):
+    def tunnel_finished(self, *_):
+        self.tunnel_started = self.tunnel_ready = None
+        self.tunnel_status.setText("SSH · соединение закрыто. Повтор по таймеру.")
+
+    def finish_remote_reads(self):
+        if isinstance(self.store, RemoteStore) and self.store.drain():
+            self.refresh()
+
+    def read_for_dialog(self, method, args, kwargs, done):
+        if isinstance(self.store, RemoteStore):
+            self.submit(lambda: self.store.fresh(method, *args, **kwargs), done, operation="Получение данных VPS")
+        else:
+            try:
+                result = getattr(self.store, method)(*args, **kwargs)
+            except ValueError as error:
+                return self.warn(error)
+            done(result)
+
+    def latency_target(self):
+        from urllib.parse import urlsplit
+        url = urlsplit(self.remote_connection.address)
+        target = self.preferences.value("ssh_target", "")
+        if target:
+            return target.split("@", 1)[-1], self.preferences.value("ssh_port",22,type=int), "TCP к порту SSH"
+        scope = "TCP к порту HTTPS"
+        if url.hostname in ("localhost", "127.0.0.1", "::1"):
+            return None, None, "Внешний RTT при ручном туннеле недоступен"
+        return url.hostname, url.port or 443, scope
+
+    def latency_dialog(self):
+        from .latency import diagnose
+        from .ui import label
+        connection = getattr(self, "remote_connection", None)
+        if not connection:
+            return self.warn("Сначала настройте HTTPS-подключение к серверу.")
+        host, port, scope = self.latency_target()
+        tunnel = self.tunnel_status.text()
+        def show(report):
+            report.update(network_tcp_target=scope, tunnel=tunnel)
+            names = {"icmp":"ICMP RTT","network_tcp":scope,"dns":"DNS HTTPS","tcp":"TCP HTTPS",
+                     "tls":"TLS","ttfb":"TTFB","total":"API HTTPS","server":"Время на сервере",
+                     "gateway":"Discord Gateway"}
+            dialog, form = self.form_dialog("Диагностика задержки", size=(690,520))
+            form.addRow(label(f"Замеры {report['samples']} · ошибки HTTPS {report['https_errors']}", "title"))
+            form.addRow(label(tunnel,"muted"))
+            loss = report["icmp_loss_pct"]
+            form.addRow(label(f"Потери ICMP · {loss} %" if loss is not None else "Потери ICMP · нет данных"))
+            for key, title in names.items():
+                item = report["measurements"][key]
+                details = " · ".join(f"{name} {item[name]} мс" for name in ("min","median","p95","max")) if item else "Нет данных"
+                form.addRow(title, label(details))
+            def save():
+                path, _ = QFileDialog.getSaveFileName(dialog, "Экспорт диагностики", "cramer-latency.json", "JSON (*.json)")
+                if path:
+                    try:
+                        Path(path).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+                    except OSError:
+                        self.warn("Не удалось сохранить отчёт.")
+            form.addRow(self.button("Экспорт JSON", save, True))
+            dialog.exec()
+        self.submit(lambda: diagnose(connection, host, port), operation="Диагностика задержки", done=show)
+
+    def poll_remote(self, *, manual=False):
+        from .latency import network_sample
         connection = getattr(self, "remote_connection", None)
         if not connection:
             self.remote_note.setText("Настройте сервер и перезапустите приложение.")
             return
-        if self.job is not None:
+        if self.job is not None or (not manual and time.monotonic() < self.remote_retry_at):
             return
         self.start_tunnel()
+        health_due = time.monotonic() >= self.remote_health_due or manual
+        host, port, scope = self.latency_target()
 
         def probe():
-            start = time.monotonic()
-            health = connection.health()
-            return health, round((time.monotonic()-start)*1000)
+            health = None
+            try:
+                status, timings = connection.probe()
+            except TransportError as error:
+                if error.status != 404:
+                    raise
+                start = time.perf_counter()
+                health = connection.health()
+                status, timings = {"discord":health["discord"],"gateway_ms":None}, {"total":(time.perf_counter()-start)*1000}
+            if health_due and health is None:
+                health = connection.health()
+            return status, timings, health, network_sample(host,port) if health_due else None
 
         def success(result):
             from datetime import datetime
-            health, delay = result
+            status, timings, health, network = result
             was_online = self.store.online
             self.store.online = True
+            self.remote_failures = self.remote_retry_at = 0
             if not was_online:
-                self.store.cache.clear()
-            if self.preferences.value("ssh_target",""):
-                self.tunnel_status.setText("SSH · HTTPS доступен по локальному туннелю")
-            backup = datetime.fromtimestamp(health["last_backup"]).strftime("%d.%m.%Y %H:%M") if health["last_backup"] else "Нет данных"
-            self.remote_note.setText(f"Сервер подключён · API {health['version']} · {delay} мс\n"
-                                     f"Discord · {health['discord']} · Аптайм {health['uptime']} с · Копия {backup}")
-            if self.status != health["discord"]:
-                self.set_state(health["discord"])
-            if not was_online or not self.inventory:
-                self.receive_inventory(health.get("guilds", []))
-                if self.status == "Подключён":
-                    self.inventory_retry.start()
-            metrics = health.get("backup",{})
-            self.remote_note.setText(self.remote_note.text() +
-                f"\nРазмер копии: {metrics.get('size',0):,} Б · Свободно: {metrics.get('free',0)//1048576:,} МиБ"
-                + (f" · {metrics['error']}" if metrics.get("error") else ""))
+                self.store.invalidate()
+            if self.tunnel_started:
+                now = time.monotonic()
+                if self.tunnel_ready is None:
+                    self.tunnel_ready = now
+                self.tunnel_status.setText(
+                    f"SSH · подключён · доступ к HTTPS через {self.tunnel_ready-self.tunnel_started:.1f} с"
+                    f" · возраст {int(now-self.tunnel_ready)} с")
+            if network is not None:
+                if "icmp" in network:
+                    self.network_metric = f"ICMP RTT {network['icmp']:.1f} мс"
+                elif "network_tcp" in network:
+                    self.network_metric = f"{scope} {network['network_tcp']:.1f} мс"
+                else:
+                    self.network_metric = scope if not host else "Сетевой RTT · нет ответа"
+            gateway = status["gateway_ms"]
+            server_time = timings.get("server")
+            rows = [self.network_metric, f"API HTTPS · {timings['total']:.1f} мс",
+                    f"Обработка на сервере · {server_time:.1f} мс" if server_time is not None else "Обработка на сервере · нет данных",
+                    f"Discord Gateway · {gateway:.1f} мс" if gateway is not None else "Discord Gateway · нет данных"]
+            if health:
+                self.remote_health_due = time.monotonic() + 60
+                timestamp = health.get("last_backup")
+                backup = datetime.fromtimestamp(timestamp).strftime("%d.%m.%Y %H:%M") if timestamp else "Нет данных"
+                self.remote_health_note = f"Версия {health['version']} · Аптайм {health['uptime']} с · Копия {backup}"
+                if not was_online or not self.inventory:
+                    self.receive_inventory(health.get("guilds", []))
+            rows.append(getattr(self,"remote_health_note",""))
+            self.remote_note.setText("\n".join(rows))
+            if self.status != status["discord"]:
+                self.set_state(status["discord"])
+            if not was_online:
+                self.refresh()
 
         def failure(message):
             self.store.online = False
+            self.remote_health_due = 0
+            self.remote_failures += 1
+            self.remote_retry_at = time.monotonic() + min(120, 12 * 2**min(self.remote_failures-1,4))
             self.remote_note.setText(message + " Повторное подключение автоматически.")
             if self.status != "Сервер недоступен":
                 self.set_state("Сервер недоступен")

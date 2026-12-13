@@ -202,7 +202,7 @@ class Calculator(FinanceSession):
                     await current.response.send_modal(InputForm("Подтверждение выплаты",(
                         ("reason","Причина или подтверждение перевода","",500),),commit))
                 elif key=="approve":
-                    await wizard_reply(current,"Утвердить сохранённую ведомость?",ConfirmView(self.actor,commit))
+                    await wizard_reply(current,"Утвердить сохранённую ведомость?",ConfirmView(self.actor,commit,private_update=True))
                 else:
                     await commit(current)
             return command
@@ -231,7 +231,7 @@ async def rate_form(bot,interaction):
     async def owner(current):
         if (current.guild_id,current.user.id)!=(session.guild,session.actor):
             raise ValueError("Откройте собственное меню.")
-        await bot.require_guild(session.guild)
+        await session.check(current)
         await bot.require_owner(session.actor)
     await owner(interaction)
     enabled=await bot.call("settings",session.guild)
@@ -253,7 +253,7 @@ async def rate_form(bot,interaction):
         notice=(f"\nПодтверждение отменит {blocked}. Ранее скачанный TXT устареет." if blocked else "")
         await wizard_reply(current,f"**Ставка {plan['old']} → {rate}**\nКапты: {len(plan['events'])} · "
                            f"Начисление: {plan['before']} → {plan['after']} $\n"
-                           f"Исключения: {exceptions or 'нет'}\n{listed}{notice}",ConfirmView(session.actor,apply))
+                           f"Исключения: {exceptions or 'нет'}\n{listed}{notice}",ConfirmView(session.actor,apply,private_update=True))
     await interaction.response.send_modal(InputForm("Глобальная ставка каптов",(
         ("rate","Ставка за килл",str(enabled["capt_rate"]),10),("reason","Причина","",500),
         ("overrides","Включить исключения (да/нет)","нет",3)),preview))

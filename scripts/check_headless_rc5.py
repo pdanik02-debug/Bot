@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import secrets
 import ssl
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -84,7 +85,9 @@ async def check(root):
                 raise AssertionError("Invalid certificate hostname accepted")
     finally:
         await runner.cleanup()
-    return {"https_requests":200,"parallel_clients":20,"p50_ms":round(statistics.median(latencies),2),
+    with sqlite3.connect(path) as database:
+        schema=database.execute("PRAGMA user_version").fetchone()[0]
+    return {"version":VERSION,"schema":schema,"https_requests":200,"parallel_clients":20,"p50_ms":round(statistics.median(latencies),2),
             "p95_ms":round(latencies[189],2),"max_ms":round(latencies[-1],2),
             "restored_consistent_bundle":True,"valid_photo_without_qt":True,
             "wrong_key_rejected":True,"wrong_tls_hostname_rejected":True,"discord_gateway_connected":False}

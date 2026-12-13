@@ -151,15 +151,16 @@ class ReleaseThreeTests(unittest.TestCase):
             self.store.signup(event,2,"One",[])
             self.store.transition(event,"completed")
             state = {"profit":"101","percent":"50","excluded":[]}
-            async with FamilyBot(self.store) as bot:
-                first = Interaction(guild,actor)
-                await finance_menu(bot,first,100,event,actor.id,"bonus",state)
-                state["excluded"].append(2)
-                second = Interaction(guild,actor)
-                await first.response_view().children[0].callback(second)
-                final = Interaction(guild,actor)
-                await second.response_view().children[0].callback(final)
-                self.assertEqual(self.store.bonus_export(100,event,actor.id)[0]["each"],50)
+            with patch.object(type(guild),"fetch_member",new=AsyncMock(return_value=actor)):
+                async with FamilyBot(self.store) as bot:
+                    first = Interaction(guild,actor)
+                    await finance_menu(bot,first,100,event,actor.id,"bonus",state)
+                    state["excluded"].append(2)
+                    second = Interaction(guild,actor)
+                    await first.response_view().children[0].callback(second)
+                    final = Interaction(guild,actor)
+                    await second.response_view().children[0].callback(final)
+                    self.assertEqual(self.store.bonus_export(100,event,actor.id)[0]["each"],50)
         asyncio.run(run())
 
     def test_month_boundary_uses_server_zone_across_all_three_roles(self):

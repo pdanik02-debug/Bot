@@ -26,7 +26,7 @@ from .widgets import ChoiceBox, MultiChoice, LIST_STYLE, PageDateEdit, PageDateT
 from .bot import STATES
 from .workspace import attendance_rate, date_bounds, month_window, percentage
 from .service_ui import ServicePages
-from .remote_desktop import RemoteActions, RemoteDesktop
+from .remote_desktop import RemoteActions, RemoteDesktop, RemoteStore
 from .family_ui import FAMILY, FamilyPage
 from .capt_ui import CaptPages
 from .payout_ui import PayoutPages
@@ -475,14 +475,14 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         if not events:
             self.finance_list.addWidget(label("Завершённых мероприятий пока нет.", "muted"))
 
-    def bonus_dialog(self, event):
+    def bonus_dialog(self, event, defaults=None):
         from .service_discord import finance_text
         from .family_features import calc_bonus
         guild, number = event["guild"], event["id"]
-        try:
-            title, roster, excluded = self.store.finance_defaults(guild, number)
-        except ValueError as error:
-            return self.warn(error)
+        if defaults is None:
+            return self.read_for_dialog("finance_defaults", (guild, number), {},
+                                        lambda result: self.bonus_dialog(event, result))
+        title, roster, excluded = defaults
         dialog, form = self.form_dialog(f"Премия · {title}", size=(700, 515))
         profit, percent = QLineEdit(), QLineEdit()
         profit.setMaxLength(16)
@@ -649,7 +649,7 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
     def network(self, make, done=lambda _: None, error=None, *, operation=""):
         if connection := getattr(self, "remote_connection", None):
             def completed(result):
-                self.store.cache.clear()
+                self.store.invalidate()
                 done(result)
             self.submit(lambda: asyncio.run(make(RemoteActions(connection))), completed,
                         on_error=error, operation=operation)
@@ -680,6 +680,16 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
             self.family_sync_note.setText(f"Discord · {state}. Показан последний сохранённый состав.")
 
     def refresh(self):
+        if not isinstance(self.store, RemoteStore):
+            return self.render_page()
+        self.store.render_keys.clear()
+        self.store.rendering = True
+        try:
+            self.render_page()
+        finally:
+            self.store.rendering = False
+
+    def render_page(self):
         current = PAGES[self.stack.currentIndex()]
         if current in ("Каналы и права", "Оформление", "Настройки", "Журнал действий", "Финансы") and not self.owner_access():
             self.go("Подключения")

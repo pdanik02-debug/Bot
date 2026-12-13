@@ -85,8 +85,9 @@ class StageOneTests(unittest.TestCase):
                         await actions.configure_service(10, "finance", {"channel": 101}, expected={})
                     with self.assertRaisesRegex(ValueError, "Сохраните настройки"):
                         await actions.publish_service(10, "finance", expected={"channel": 101})
-                    with self.assertRaises(OSError):
+                    with self.assertRaisesRegex(ValueError, "/финансы"):
                         await actions.publish_service(10, "finance", expected=settings)
+                    install.assert_not_awaited()
                     self.assertEqual(self.store.settings(10)["finance"], settings)
                     self.assertEqual(len(self.store.audit(10)), 1)
         asyncio.run(run())

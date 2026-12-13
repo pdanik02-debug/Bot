@@ -1,0 +1,2 @@
+# Install with visudo -cf and mode 0440. The empty argument list is intentional.
+cramer-operator ALL=(root) NOPASSWD: /usr/local/sbin/cramer-manager ""

@@ -372,6 +372,8 @@ class DesktopActions:
             current = (await self.bot.call("settings", guild_id)).get(kind, {})
             if expected != current:
                 raise ValueError("Сохраните настройки перед публикацией или откройте форму заново.")
+            if kind == "finance":
+                raise ValueError("Финансовые операции доступны через /финансы.")
             await self.check_service(guild_id, kind, current)
             await install_panel(self.bot, guild, kind, options=current)
 

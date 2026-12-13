@@ -235,8 +235,6 @@ class CaptFinanceForm(SafeModal,title="Дневные ведомости кап�
         self.bot = bot
 
     async def on_submit(self,interaction):
-        from .service_discord import permission
-        await permission(self.bot,interaction,"finance")
         guild,actor=interaction.guild_id,interaction.user.id
         await finance_authorize(self.bot,interaction,guild,actor)
         raw=self.date_or_sheet.value.strip()
@@ -325,11 +323,12 @@ async def preview_day(bot,interaction,day,guild,actor,events):
         return await wizard_reply(interaction,"\n".join(result["problems"][:8]),view)
     async def confirm(current):
         await finance_authorize(bot,current,guild,actor)
-        saved=await bot.call("capt_sheet_action",guild,actor,"draft",day=day,events=events,digest=result["digest"])
+        saved=await bot.call("capt_sheet_action",guild,actor,"draft",day=day,events=events,digest=result["digest"],
+                             operation=f"discord-{interaction.id}")
         await capt_finance_panel(bot,current,saved["id"])
     preview=result["text"][:1300]
     await wizard_reply(interaction,f"К выплате: {result['total']:,} $. Создать черновик?\n"
-                       f"```\n{preview}```",ConfirmView(actor,confirm))
+                       f"```\n{preview}```",ConfirmView(actor,confirm,private_update=True))
 
 
 FINANCE_STATES = {"draft":"Черновик","approved":"Утверждена","exported":"Экспортирована",
@@ -339,12 +338,17 @@ FINANCE_STATES = {"draft":"Черновик","approved":"Утверждена","
 async def finance_authorize(bot,interaction,guild,actor):
     if (interaction.guild_id,interaction.user.id)!=(guild,actor):
         raise ValueError("Откройте собственную ведомость.")
-    from .service_discord import permission
-    await permission(bot,interaction,"finance")
-    member = await interaction.guild.fetch_member(actor)
+    if not guild or interaction.guild is None or interaction.guild.id != guild:
+        raise ValueError("Финансы доступны на сервере Discord.")
+    await bot.require_guild(guild)
+    try:
+        member = await interaction.guild.fetch_member(actor)
+    except discord.HTTPException:
+        raise ValueError("Discord не подтвердил финансовую роль. Повторите позже.") from None
     config = (await bot.call("settings",guild)).get("finance",{})
     if not (set(config.get("roles",[]))-{guild}).intersection(role.id for role in member.roles):
-        raise ValueError("Финансовая роль Discord недоступна.")
+        raise ValueError("У вас нет доступа к финансам. Финансовая роль Discord недоступна.")
+    return config
 
 
 class CaptSheetDecision(SafeModal,title="Подтверждение действия"):
@@ -364,6 +368,7 @@ class CaptSheetDecision(SafeModal,title="Подтверждение действ
 async def capt_finance_panel(bot,interaction,sheet):
     from .service_discord import send_private_file
     guild,actor = interaction.guild_id,interaction.user.id
+    await finance_authorize(bot,interaction,guild,actor)
     saved = await bot.call("capt_sheet",guild,sheet)
     view = SafeView(timeout=180)
     def action(key):

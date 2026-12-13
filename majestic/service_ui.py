@@ -115,7 +115,11 @@ class ServicePages(RecruitmentPages):
         form.addRow(self.button("Проверить права бота", lambda: apply("check")))
         footer = QHBoxLayout()
         footer.addWidget(action, 1)
-        footer.addWidget(publish, 1)
+        if kind == "recruitment":
+            footer.addWidget(publish, 1)
+        else:
+            publish.hide()
+            form.addRow(label("Команда /финансы открывает личное меню в выбранном канале.", "muted"))
         dialog.layout().addWidget(status)
         dialog.layout().addLayout(footer)
 
@@ -140,7 +144,8 @@ class ServicePages(RecruitmentPages):
                 nonlocal options, initial
                 options = data
                 initial = saved_snapshot
-                status.setText("Настройки сохранены. Панель можно опубликовать отдельно.")
+                status.setText("Настройки /финансы сохранены." if kind == "finance" else
+                               "Настройки сохранены. Панель можно опубликовать отдельно.")
 
             if operation == "check":
                 self.network(lambda worker: worker.check_service(guild, kind, data),

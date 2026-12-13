@@ -161,7 +161,7 @@ class FamilyFeaturesTests(unittest.TestCase):
                 response=SimpleNamespace(is_done=lambda:False,send_message=sender))
             rows = [{"nickname": f"Player {member}", "static_id": str(member), "member": member} for member in range(1,31)]
             state = {"excluded":[2, 26]}
-            with patch("majestic.service_discord.permission",new=AsyncMock()):
+            with patch("majestic.service_discord.check_finance",new=AsyncMock()):
                 await recipients_page(None,interaction,11,77,1,"bonus",state,rows,0)
                 select,next_page,*_ = sender.call_args.kwargs["view"].children
                 self.assertEqual(len(select.options),25)

@@ -23,10 +23,14 @@ def card(title, text):
 
 async def wizard_reply(interaction, text, view=None):
     flags = getattr(getattr(interaction, "message", None), "flags", None)
-    if getattr(flags, "ephemeral", False) and not interaction.response.is_done():
+    if getattr(flags, "ephemeral", False):
         try:
-            await interaction.response.edit_message(content=text, view=view, allowed_mentions=QUIET)
-            return
+            if not interaction.response.is_done():
+                await interaction.response.edit_message(content=text, view=view, allowed_mentions=QUIET)
+                return
+            if interaction.response.type == discord.InteractionResponseType.deferred_message_update:
+                await interaction.edit_original_response(content=text, view=view, allowed_mentions=QUIET)
+                return
         except discord.NotFound:
             pass
     await reply(interaction, text, view)
@@ -219,9 +223,10 @@ async def submit_event(bot, interaction, title, when, capacity, description, def
 
 
 class ConfirmView(SafeView):
-    def __init__(self, owner, action):
+    def __init__(self, owner, action, *, private_update=False):
         super().__init__(timeout=120)
         self.owner, self.action = owner, action
+        self.private_update = private_update
         self.used = False
         add_button(self, "Подтвердить", self.accept, discord.ButtonStyle.danger)
         add_button(self, "Отмена", self.cancel)
@@ -230,7 +235,8 @@ class ConfirmView(SafeView):
         if interaction.user.id != self.owner or self.used:
             return await feedback(interaction, "Подтверждение недоступно.")
         self.used = True
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        flags = getattr(getattr(interaction,"message",None),"flags",None)
+        await interaction.response.defer(ephemeral=True, thinking=not (self.private_update and getattr(flags,"ephemeral",False)))
         await self.action(interaction)
 
     async def cancel(self, interaction):

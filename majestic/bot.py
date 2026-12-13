@@ -118,8 +118,7 @@ class FamilyBot(commands.Bot):
                     if event["id"] in pending:
                         self.dirty.add(event["id"])
         from .service_discord import ServicePanel, ReviewPanel
-        for kind in ("finance","recruitment"):
-            self.add_view(ServicePanel(self,kind))
+        self.add_view(ServicePanel(self,"recruitment"))
         self.add_view(ReviewPanel(self))
         self.reminders.start()
 
