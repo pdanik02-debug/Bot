@@ -14,12 +14,17 @@ from .recruitment_ui import RecruitmentPages
 
 
 class ServicePages(RecruitmentPages):
-    def service_settings(self, kind):
+    def service_settings(self, kind, data=None):
         from .ui import label
         guild = self.current_guild()
         if not guild or not self.owner_access():
             return self.warn("Настройки доступны владельцу Cramer.")
-        options = self.store.settings(guild).get(kind, {})
+        if data is None:
+            def load():
+                return self.store.settings(guild).get(kind,{}),self.store.payout_candidates(guild) if kind=="finance" else ()
+            return self.load_dialog_data(load,lambda result:self.service_settings(kind,result)
+                                         if self.current_guild()==guild else None)
+        options, people = data
         inventory = self.inventory.get(guild, {})
         dialog, form = self.form_dialog("Финансы Discord" if kind == "finance" else "Настройки рекрутинга", size=(690, 440) if kind == "finance" else (760, 720))
         if kind == "finance":
@@ -51,7 +56,6 @@ class ServicePages(RecruitmentPages):
             role_lists[key] = self.role_picker(inventory.get("roles", []), options.get(key, []))
             form.addRow(title, role_lists[key])
         if kind == "finance":
-            people = self.store.payout_candidates(guild)
             names = {row["member"]: row["server_nickname"] or row["nickname"] for row in people}
             details = {row["member"]: " · ".join(value for value in (
                 row["static_id"] if (row["server_nickname"] or "").rpartition("|")[2].strip() != row["static_id"] else "", " / ".join(role[0] for role in json.loads(row["roles"]).values()))

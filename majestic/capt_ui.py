@@ -144,10 +144,14 @@ class CaptPages:
         panel.setContentsMargins(0,0,0,0)
         form.addRow(content)
 
-        def draw():
-            clear(panel)
+        def draw(*_):
             day = when.date().toPython().isoformat()
-            rows,sheets = self.store.capt_day(guild,day)
+            self.read_for_dialog("capt_day",(guild,day),{},lambda result:render(day,result))
+        def render(day,result):
+            if day != when.date().toPython().isoformat():
+                return
+            clear(panel)
+            rows,sheets = result
             values = []
             for row in rows:
                 count = sum(p["kills"] or 0 for p in row["players"])

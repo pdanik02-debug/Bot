@@ -1758,9 +1758,10 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         self.network(lambda worker: worker.export_contract(guild, number, static_ids=approved), save, self.warn,
                      operation="Формирование выплаты за контракт")
 
-    def add_late_dialog(self, event, dialog):
+    def add_late_dialog(self, event, dialog, players=None):
         guild, number = event["guild"], event["id"]
-        players = self.store.directory(guild)
+        if players is None:
+            return self.read_for_dialog("directory",(guild,),{},lambda rows:self.add_late_dialog(event,dialog,rows))
         if not players:
             self.warn("Обновите состав Discord.")
             return
@@ -1773,11 +1774,21 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
                          lambda _: (dialog.accept(), self.refresh()), self.warn,
                          operation="Ручное добавление участника")
 
-    def event_dialog(self, event, *, trash=False):
-        row = next((row for row in self.store.event_cards(self.current_guild(), trash=trash)
-                    if row["id"] == event), None)
-        if not row:
+    def event_dialog(self, event, *, trash=False, data=None):
+        guild = self.current_guild()
+        if data is None:
+            def load():
+                row = next((item for item in self.store.event_cards(guild,trash=trash) if item["id"]==event),None)
+                if not row:
+                    return ()
+                capt = (self.store.capt_detail(guild,event) if not trash and row["state"]=="completed"
+                        and row["event_type"]=="capt" else None)
+                return row,self.store.event_scope(event),self.store.registration(event),capt,list(self.store.event_detail(event))
+            return self.load_dialog_data(load,lambda result:self.event_dialog(event,trash=trash,data=result)
+                                         if self.current_guild()==guild else None)
+        if not data:
             return
+        row, (eligible,present,marks), config, capt, roster = data
         dialog, form = self.form_dialog(row["title"], key="event-details", size=(880, 620))
         form.addRow(label(row["title"], "title"))
         form.addRow(label(self.event_subtitle(row), "muted"))
@@ -1785,7 +1796,6 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
             form.addRow("Место", label(row["place"]))
         if row["description"]:
             form.addRow("Описание", label(row["description"]))
-        eligible, present, marks = self.store.event_scope(event)
         values = (("Допущено", eligible if eligible is not None else "Нет данных"),
                   ("Записалось", row["registered"]+row["reserve"]), ("Отметилось", len(marks)),
                   ("Основной состав", row["registered"]), ("Резерв", row["reserve"]),
@@ -1802,7 +1812,6 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         if row["message"]:
             url = QUrl(f"https://discord.com/channels/{row['guild']}/{row['channel']}/{row['message']}")
             form.addRow(self.button("Открыть в Discord", lambda: QDesktopServices.openUrl(url)))
-        config = self.store.registration(event)
         if not trash:
             form.addRow(self.button("Копировать в новый сбор", lambda: self.event_form(dict(row) | config)))
         def action(key, text):
@@ -1831,12 +1840,10 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
             buttons.addStretch()
             buttons.addWidget(self.button("Отменить сбор", lambda: action("cancelled", "Отменить сбор")))
             form.addRow(registration)
-        capt=None
         if row["state"] != "active" and not trash:
             if row["state"] == "completed":
                 if row["event_type"] == "capt":
                     from .capt_results import OUTCOMES
-                    capt = self.store.capt_detail(row["guild"],event)
                     form.addRow(label(OUTCOMES.get(capt["outcome"],"Ожидает исхода"),"title"))
                     if self.owner_access():
                         form.addRow(self.button("Проверка результатов",lambda: self.capt_review_dialog(row["guild"],event),True))
@@ -1845,7 +1852,6 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
             if self.owner_access():
                 form.addRow(self.button("Удалить сбор", lambda: self.history_operation("delete", ids=[event], done=dialog.accept)))
         results={p["member"]:p["kills"] for p in capt["players"]} if capt else {}
-        roster = list(self.store.event_detail(event))
         for reserved, title in ((False, "Основной состав"), (True, "Резерв")):
             form.addRow(label(title, "title"))
             players = [dict(player) for player in roster if bool(player["reserved"]) == reserved]

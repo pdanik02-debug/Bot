@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 import time
+import threading
 
 from PySide6.QtCore import QProcess, QTimer
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit
@@ -33,6 +34,7 @@ class RemoteStore:
         self.cache = {}
         self.online = False
         self.rendering = False
+        self.ui_thread = threading.get_ident()
         self.pending = {}
         self.render_keys = set()
         self.generation = 0
@@ -88,6 +90,8 @@ class RemoteStore:
                 key = (method, repr(args), repr(kwargs))
                 entry = self.cache.get(key)
                 now = time.monotonic()
+                if threading.get_ident() != self.ui_thread:
+                    return self.fresh(method,*args,**kwargs)
                 if self.online and not self.rendering:
                     return self.fresh(method, *args, **kwargs)
                 self.render_keys.add(key)
@@ -231,18 +235,21 @@ class RemoteDesktop:
         if isinstance(self.store, RemoteStore) and self.store.drain():
             self.refresh()
 
-    def read_for_dialog(self, method, args, kwargs, done):
+    def load_dialog_data(self, task, done):
         if isinstance(self.store, RemoteStore):
             if self.job is not None:
-                self.job_continuation = lambda: self.read_for_dialog(method,args,kwargs,done)
+                self.job_continuation = lambda: self.load_dialog_data(task,done)
                 return
-            self.submit(lambda: self.store.fresh(method, *args, **kwargs), done, operation="Получение данных VPS")
+            self.submit(task, done, operation="Получение данных VPS")
         else:
             try:
-                result = getattr(self.store, method)(*args, **kwargs)
+                result = task()
             except ValueError as error:
                 return self.warn(error)
             done(result)
+
+    def read_for_dialog(self, method, args, kwargs, done):
+        self.load_dialog_data(lambda:getattr(self.store,method)(*args,**kwargs),done)
 
     def store_write(self, task, done):
         if isinstance(self.store, RemoteStore):

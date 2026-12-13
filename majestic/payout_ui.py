@@ -119,10 +119,13 @@ class PayoutPages:
         dlg.exec()
         return False
 
-    def payout_history_dialog(self,guild,offset=0):
+    def payout_history_dialog(self,guild,offset=0,rows=None):
         from .ui import horizontal,label
+        if rows is None:
+            return self.read_for_dialog("payout_history",(guild,offset),{},
+                                        lambda result:self.payout_history_dialog(guild,offset,result))
         dialog,form=self.form_dialog("История самостоятельных выплат",size=(815,550))
-        rows=list(self.store.payout_history(guild,offset))
+        rows=list(rows)
         if rows:
             form.addRow(self.detail_table(("№","Дата","Причина","Автор","Сумма","Статус"),
                 [(r["id"],self.local_date(r["stamp"]).strftime("%d.%m.%Y %H:%M"),r["comment"],r["actor"],
