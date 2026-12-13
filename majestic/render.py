@@ -139,6 +139,8 @@ def event_embed(event, config, players, style=None):
     statics = {row["member"]: value for row in players
                if (value := row.get("static_id", "")) and value.isascii() and value.isdecimal()
                and (row.get("server_nickname") or "").rpartition("|")[2].strip() != value}
+    named=config.get("named_roster",False)
+    by_member={row["member"]:row for row in players}
     lines = []
     values = {
         "organizer": f"<@{event['organizer']}>",
@@ -161,11 +163,21 @@ def event_embed(event, config, players, style=None):
                 limit = config["capacity"] if key == "players" else config.get("reserve_limit")
                 label += f" ({len(ids)}/{limit})" if limit is not None else f" ({len(ids)})"
             lines.append(f"**{label}**")
-            lines.extend(" ".join(filter(None, (line, f"#{statics[member]}" if member in statics else "",
-                                               badges.get(member, "")[:16])))
-                         for line, member in zip(list_lines(ids[:27], style["format"]), ids[:27]))
-            if len(ids) > 27:
-                lines.append("Полный список прикреплён к карточке.")
+            if named:
+                from .discord_roster import roster_identity
+                for index,member in enumerate(ids[:12],1):
+                    player=by_member[member]
+                    number=f"{index}." if style["format"]=="numbered" else "•"
+                    kills=f" · Киллы: {player['kills'] if player['kills'] is not None else '—'}" if "kills" in player else ""
+                    lines.append(f"{number} {roster_identity(player)} {badges.get(member,'')}{kills}")
+                if len(ids)>12:
+                    lines.append(f"Ещё {len(ids)-12} · /состав номер:{event['id']}")
+            else:
+                lines.extend(" ".join(filter(None,(line,f"#{statics[member]}" if member in statics else "",
+                                                   badges.get(member,"")[:16])))
+                             for line,member in zip(list_lines(ids[:27],style["format"]),ids[:27]))
+                if len(ids)>27:
+                    lines.append("Полный список доступен через /состав.")
         elif values.get(key):
             lines.append(f"**{label}:** {values[key]}")
     legend = "✓ Готов · ○ Ожидается · 👑 Организатор"

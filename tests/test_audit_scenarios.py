@@ -87,6 +87,7 @@ class AuditScenarios(unittest.TestCase):
                     await command("опубликовать_сбор", other)
                     self.assertEqual(self.store.event(other)["message"], 701)
                     await command("сборы")
+                    await command("состав", number)
                     await command("изменить_сбор", number, название="Правка")
                     await command("закрыть_сбор", number, discord.app_commands.Choice(name="Завершить", value="completed"))
                 self.assertEqual(self.store.event(number)["title"], "Правка")
@@ -113,6 +114,8 @@ class AuditScenarios(unittest.TestCase):
                 self.assertNotIn("Копия", self.store.templates(100))
                 await command("личное_дело", user=self.member)
                 self.store.update_settings(100, finance={"roles": [102]}, recruitment={"recruiter_roles": [102]})
+                with self.assertRaisesRegex(ValueError,"закрытом канале"):
+                    await command("финансы")
                 bonus = await command("премия_исправить")
                 bonus.response.send_modal.assert_awaited_once()
                 recruiter = await command("рекрутер")

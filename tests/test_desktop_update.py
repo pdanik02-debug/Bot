@@ -54,7 +54,7 @@ class DesktopUpdateTests(unittest.TestCase):
             payload = edited.call_args.kwargs
             self.assertIsNone(payload["view"])
             self.assertEqual(payload["content"], "🛑 ЗАВЕРШЁН 🛑")
-            for line in ("<@3> 👑 ✓", "<@4>", "<@5>"):
+            for line in ("1. Имя не сохранено | Static ID не указан 👑 ✓","2. Имя не сохранено","3. Имя не сохранено"):
                 self.assertIn(line, payload["embed"].description)
             self.assertNotIn("❌", payload["embed"].description)
             await bot.close()

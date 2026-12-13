@@ -1,6 +1,5 @@
 import logging
 import time
-from collections import Counter
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -533,17 +532,12 @@ class MemberActionView(SafeView):
 
 async def statistics(bot, guild, days):
     end = int(time.time())
-    rows = await bot.call("analytics", guild, end - days * 86400, end)
-    completed = [row for row in rows if row["state"] == "completed"]
-    from .workspace import attendance_rate, percentage
-    types = Counter(row["kind"] for row in completed)
-    ranks = await bot.call("player_rankings", guild, end - days * 86400, end)
-    top = ", ".join(f"<@{row['member']}> {row['rate']:.0%}" for row in ranks[:3]) or "—"
-    bottom = ", ".join(f"<@{row['member']}> {row['rate']:.0%}" for row in ranks[-3:][::-1]) or "—"
-    return (f"Последние {days} дн.\nПроведено · {len(completed)}\n"
-            f"Средняя посещаемость · {percentage(attendance_rate(completed))}\n"
-            f"Выше всего · {top}\nНиже всего · {bottom}\n"
-            + "\n".join(f"{kind} · {count}" for kind, count in types.most_common(12)))
+    summary=await bot.call("attendance_summary",guild,end-days*86400,end)
+    from .workspace import percentage
+    lines=[f"**{title}** · Проведено {row['events']} · Явка {percentage(row['rate'])} "
+           f"({row['attended']}/{row['eligible']}) · Сборы без данных о допуске {row['unknown']}"
+           for kind,title in (("regular","Обычные сборы"),("capt","Капты")) if (row:=summary[kind])]
+    return f"Последние {days} дн.\n"+"\n".join(lines)
 
 
 async def templates(bot, interaction):
@@ -678,13 +672,16 @@ def register_control(bot):
     @tree.command(name="центр_управления", description="Показать настройки владельца")
     @app_commands.guild_only()
     async def panel(interaction: discord.Interaction):
-        await bot.require_owner(interaction.user.id)
-        await reply(interaction, "Глобальные настройки доступны через /настройки и Windows. "
-                    "Управление отдельным сбором открывается из его карточки.")
+        from .discord_roster import owner_menu
+        await owner_menu(bot,interaction)
 
     @tree.command(name="управление", description="Открыть управление конкретным сбором")
     @app_commands.guild_only()
     async def manage(interaction: discord.Interaction, номер: int):
+        event=await bot.checked_event(interaction,номер,active_only=False)
+        if event["event_type"]=="capt" and event["state"]=="completed":
+            from .capt_discord import manage_results
+            return await manage_results(bot,interaction,номер)
         await show_event(bot, interaction, номер)
 
     @tree.command(name="шаблон", description="Применить, сохранить, скопировать или удалить шаблон")
@@ -737,16 +734,14 @@ def register_control(bot):
             stored = await bot.call("profile", guild, member.id, ник or (stored["nickname"] if stored else ""),
                                     статический_id or (stored["static_id"] if stored else ""))
         history = await bot.call("report", guild, None, member.id)
-        completed = [row for row in history if row["state"] == "completed" and row["eligible"]]
-        rate = sum(row["present"] for row in completed)
-        percentage_text = f"{rate / len(completed):.1%}" if completed else "Нет статистики"
+        from .workspace import percentage
+        aggregate=await bot.call("attendance_summary",guild,0,2**62,member=member.id)
+        lines=[f"{label}: {percentage(aggregate[kind]['rate'])} · "
+               f"{aggregate[kind]['attended']}/{aggregate[kind]['eligible']} · "
+               f"Посещений {aggregate[kind]['visits']} · Без снимка {aggregate[kind]['unknown']}"
+               for kind,label in (("regular","Обычные сборы"),("capt","Капты"))]
         await reply(interaction, f"{member.mention} · {member.top_role.name}\n"
                     f"Игровой ник · {discord.utils.escape_markdown(stored['nickname']) if stored else '—'}\n"
-                    f"Статический ID · {stored['static_id'] if stored else '—'}\n"
-                    f"Доступно сборов · {len(completed)}\n"
-                    f"Подтвердил участие · {sum(row['checked'] for row in completed)}\n"
-                    f"Посетил · {rate}\n"
-                    f"Посещаемость · {percentage_text}\n"
-                    f"Последнее мероприятие · {f'<t:{history[0]["starts"]}:d>' if history else '—'}\n"
-                    + "\n".join(f"№{r['id']:03d} · {r['title']} · <t:{r['starts']}:d> · Посетил"
-                                for r in completed if r["present"])[:900])
+                    f"Статический ID · {stored['static_id'] if stored else '—'}\n"+"\n".join(lines)
+                    +"\n"+"\n".join(f"№{r['id']} · {r['title']} · <t:{r['starts']}:d>"
+                                   for r in history if r["state"]=="completed" and r["present"])[:850])

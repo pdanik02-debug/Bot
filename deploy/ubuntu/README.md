@@ -1,6 +1,6 @@
-# Cramer Helper RC.5 · Ubuntu 24.04 LTS
+# Cramer Helper RC.6 · Ubuntu 24.04 LTS
 
-Порядок обновления и отката: `docs/RC5_VPS_UPGRADE_RU.md`. Серверу Qt не требуется.
+Порядок обновления и отката: `docs/RC6_VPS_UPGRADE_RU.md`. Серверу Qt не требуется.
 
 Design target supplied by the owner: Germany, Micro, 2 vCPU, 4 GB RAM, 30 GB NVMe, 799 ₽/month. No machine or subscription is provisioned by this package.
 

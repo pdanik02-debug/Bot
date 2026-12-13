@@ -72,7 +72,7 @@ class CaptureTests(unittest.TestCase):
         example = self.store.capt_preview(100,self.day,[win,loss,second])
         self.assertEqual(example["total"],100_000)
         self.assertEqual([(p["visits"],p["kills"],p["paid_kills"]) for p in example["entries"]],[(3,10,5)])
-        self.assertTrue(example["text"].startswith(TXT_HEADER+"423305;100000;Капты "))
+        self.assertEqual(example["text"],TXT_HEADER+"423305;100000;Капты\r\n")
         self.assertEqual(self.store.capt_preview(100,self.day,[win,newer])["total"],110_000)
         self.assertEqual(self.store.capt_detail(100,win)["rate"],20_000)
         self.assertRaises(ValueError,self.store.bonus_preview,100,win,100_000,35)
@@ -95,8 +95,7 @@ class CaptureTests(unittest.TestCase):
         self.assertRaises(ValueError,self.store.capt_change,100,event,10,"rate",expected=current,value=10,reason="Проверка")
         self.action(event,"approve")
         self.action(event,"rate",value=25_000,reason="Проверка ставки")
-        self.assertIsNone(self.store.capt_detail(100,event)["approved"])
-        self.action(event,"approve")
+        self.assertIsNotNone(self.store.capt_detail(100,event)["approved"])
         self.assertEqual(self.store.capt_preview(100,self.day,[event])["total"],75_000)
         self.assertRaises(ValueError,self.store.capt_detail,101,event)
 

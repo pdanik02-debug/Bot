@@ -3,7 +3,7 @@ from pathlib import Path
 import time
 
 from PySide6.QtCore import QDate, Qt
-from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QInputDialog, QLineEdit, QVBoxLayout, QWidget
 
 from .capt_results import OUTCOMES
 from .widgets import PageDateEdit, PageSpinBox
@@ -24,10 +24,34 @@ class CaptPages:
         roles = self.role_picker(self.inventory.get(guild,{}).get("roles",[]),settings["capt_review_roles"],guild=guild)
         form.addRow("Ставка за килл",rate)
         form.addRow("Роли проверки",roles)
-        form.addRow(label("Оплачиваются киллы в победах. Новая ставка действует на новые капты.","muted"))
-        if self.accept(dialog,form):
-            self.network(lambda worker: worker.save_capt_settings(guild,rate.value(),list(roles.selected)),
-                         lambda _: self.refresh(),operation="Настройки каптов")
+        override=QCheckBox("Также заменить индивидуальные ставки")
+        reason=QLineEdit()
+        reason.setMaxLength(500)
+        form.addRow(override)
+        form.addRow("Причина",reason)
+        form.addRow(label("Ставка применяется к неоплаченным победам и будущим каптам.","muted"))
+        if not self.accept(dialog,form,ok="Предпросмотр"):
+            return
+        plan=self.store.capt_rate_preview(guild,rate.value(),override.isChecked())
+        summary,details=self.form_dialog("Предпросмотр глобальной ставки",size=(760,510))
+        details.addRow(label(f"{plan['old']} → {plan['rate']} $ за килл · {len(plan['events'])} каптов","title"))
+        details.addRow(label(f"Подтверждённые начисления: {plan['before']:,} → {plan['after']:,} $"))
+        for item in plan["events"][:20]:
+            details.addRow(label(f"№{item['event']} · {item['title']} · {item['kills']} киллов · {item['rate']} $"))
+        exceptions=", ".join(f"№{r['event']}" for r in plan["exceptions"][:30])
+        details.addRow(label(f"Индивидуальные исключения: {exceptions or 'нет'}","muted"))
+        cancel=QCheckBox("Отменить указанные ведомости и признать прежний TXT устаревшим")
+        if plan["sheets"]:
+            details.addRow(label("Связанные ведомости: "+", ".join(f"№{n}" for n in plan["sheets"])))
+            details.addRow(cancel)
+        if self.accept(summary,details,ok="Применить"):
+            if not reason.text().strip():
+                return self.warn("Укажите причину изменения.")
+            if plan["sheets"] and not cancel.isChecked():
+                return self.warn("Явно подтвердите отмену указанных ведомостей.")
+            self.network(lambda worker:worker.save_capt_settings(guild,rate.value(),list(roles.selected),
+                         digest=plan["digest"],reason=reason.text(),overrides=override.isChecked(),
+                         cancel_sheets=cancel.isChecked()),lambda _:self.refresh(),operation="Настройки каптов")
 
     def capt_finish_dialog(self,guild,event,*,historical=False,done=lambda:None):
         from .ui import label
@@ -81,15 +105,19 @@ class CaptPages:
               str(p["kills"]) + (" · закрыто" if p["locked"] else "") if p["kills"] is not None else "Не указано",
               f"{p['kills']*row['rate'] if row['outcome']=='win' else 0:,} $" if p["kills"] is not None else "—",
               self.button("Исправить",lambda p=p: revision("correct",p))
-              if paid or not row["approved"] and not row["sheet_state"] else "—") for p in row["players"]],
+              if (paid or not row["sheet_state"]) and not row["legacy_paid"] else "—") for p in row["players"]],
             accessible_name="Проверка киллов")
         form.addRow(table)
         if not row["players"]:
             form.addRow(label("Фактически отметившихся игроков нет.","muted"))
         if row["legacy_paid"]:
             form.addRow(label("Сохранена прежняя выплата. Новые начисления заблокированы.","muted"))
+        elif row["sheet_state"] in ("approved","exported"):
+            form.addRow(self.button(f"Открыть ведомость №{row['sheet_id']}",lambda:self.capt_sheet_dialog(guild,row["sheet_id"])))
         elif not row["sheet_state"]:
             form.addRow(self.button("Изменить ставку капта",lambda: revision("rate")))
+            if row["individual"]:
+                form.addRow(self.button("Вернуть глобальную ставку",lambda: revision("global_rate")))
             if row["approved"]:
                 form.addRow(self.button("Возобновить приём",lambda: revision("reopen")))
             else:
@@ -126,7 +154,7 @@ class CaptPages:
                 count = sum(p["kills"] or 0 for p in row["players"])
                 status = SHEET_STATES.get(row["sheet_state"]) or ("Прежняя выплата" if row["legacy_paid"] else
                          "Утверждены" if row["approved"] else "Ожидает проверки")
-                values.append(("", row["title"],OUTCOMES.get(row["outcome"],"Нет исхода"),
+                values.append(("", f"№{row['id']} · {self.local_date(row['starts']):%H:%M} · {row['title']}",OUTCOMES.get(row["outcome"],"Нет исхода"),
                                row["rate"] if row["rate"] is not None else "—",count,
                                f"{count*row['rate'] if row['outcome']=='win' else 0:,} $" if row["approved"] else "—",status))
             if rows:

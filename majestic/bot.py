@@ -1,6 +1,5 @@
 import asyncio
 from collections import OrderedDict
-import io
 import sqlite3
 import logging
 import time
@@ -106,10 +105,16 @@ class FamilyBot(commands.Bot):
         for event in await self.call("events", self.test_guild):
             if event["message"]:
                 if event["state"] == "active":
-                    self.add_view(EventView(self, event["id"], legacy=True), message_id=event["message"])
+                    from .discord_roster import add_roster_button
+                    view=EventView(self,event["id"],legacy=True)
+                    add_roster_button(view,self,event["id"])
+                    self.add_view(view,message_id=event["message"])
                     self.dirty.add(event["id"])
                 elif event["event_type"] == "capt" and event["state"] == "completed":
-                    self.add_view(CaptView(self, event["id"]), message_id=event["message"])
+                    from .discord_roster import add_roster_button
+                    view=CaptView(self,event["id"])
+                    add_roster_button(view,self,event["id"])
+                    self.add_view(view,message_id=event["message"])
                     if event["id"] in pending:
                         self.dirty.add(event["id"])
         from .service_discord import ServicePanel, ReviewPanel
@@ -350,57 +355,39 @@ class FamilyBot(commands.Bot):
             self.dirty.add(number)
         return message
 
-    async def presentation(self, event):
+    async def presentation(self,event):
         from .render import event_embed, event_kind, guild_style, status_text
-        settings = await self.call("settings", event["guild"])
-        config = await self.call("registration", event["id"])
-        kind = event_kind(event, config)
-        players = await self.call("event_detail", event["id"])
-        style = guild_style(settings, kind)
+        from .discord_roster import add_roster_button
+        settings=await self.call("settings",event["guild"])
+        config=await self.call("registration",event["id"])
+        kind=event_kind(event,config)
+        players=[dict(row) for row in await self.call("event_detail",event["id"])]
+        style=guild_style(settings,kind)
         if style.get("assets"):
             await self.resolve_assets(style)
         if style.get("local_images"):
-            await self.resolve_local_images(event["guild"], style)
-        view = None
-        if event["state"] == "active":
-            view = EventView(self, event["id"], kind, style)
-        embed = event_embed(event,config,[dict(row) for row in players],style)
-        if event["event_type"] == "capt" and event["state"] == "completed":
+            await self.resolve_local_images(event["guild"],style)
+        view=None
+        description=None
+        if event["state"]=="active":
+            view=EventView(self,event["id"],kind,style)
+        if event["event_type"]=="capt" and event["state"]=="completed":
             from .capt_discord import CaptView
             from .capt_results import OUTCOMES
-            capt = await self.call("capt_detail",event["guild"],event["id"])
-            open_for_kills = bool(capt["outcome"] and not capt["approved"] and not capt["sheet_state"] and not capt["legacy_paid"])
-            view = CaptView(self,event["id"],disabled=not open_for_kills)
-            description = OUTCOMES.get(capt["outcome"],"Ожидает исхода") + (" · Приём киллов открыт" if open_for_kills else " · Приём киллов закрыт")
-            if len(embed) < 5500:
-                embed.add_field(name="Результат капта", value=description, inline=False)
-                lines = [f"<@{p['member']}> · {p['kills'] if p['kills'] is not None else 'Не указано'}"
-                         for p in capt["players"][:20]]
-                if lines:
-                    if len(capt["players"]) > 20:
-                        lines.append("Полный список в прикреплённом файле.")
-                    embed.add_field(name="Киллы",value="\n".join(lines)[:1024],inline=False)
-        return {"embed": embed, "view": view, "content": status_text(style, kind)}
-
-    async def roster_files(self, event):
-        players = await self.call("lineup", event["id"])
-        sections = []
-        if event["event_type"] == "capt" and event["state"] == "completed":
-            capt = await self.call("capt_detail",event["guild"],event["id"])
-            sections.append("Киллы\n" + "\n".join(f"Discord ID {p['member']} · {p['kills'] if p['kills'] is not None else 'Не указано'}"
-                                                   for p in capt["players"]))
-        if not sections and not any(sum(bool(row["reserved"]) == reserved for row in players) > 27 for reserved in (False,True)):
-            return []
-        for reserved, title in ((False, "Итоговый состав" if event["state"] == "completed" else "Основной состав"),
-                                (True, "Резерв")):
-            members = [row for row in players if bool(row["reserved"]) == reserved]
-            if members:
-                lines = [f"{i}. Discord ID {row['member']}"
-                         + (" 👑" if row["member"] == event["organizer"] else "")
-                         + (" 🟢" if row["ready"] else " ⚪")
-                         + (" ✅" if row["present"] else "") for i, row in enumerate(members, 1)]
-                sections.append(title + "\n" + "\n".join(lines))
-        return [discord.File(io.BytesIO("\n\n".join(sections).encode()), filename="cramer-lineup.txt")]
+            capt=await self.call("capt_detail",event["guild"],event["id"])
+            results={p["member"]:p for p in capt["players"]}
+            for player in players:
+                if p:=results.get(player["member"]):
+                    player.update(kills=p["kills"],static_id=p["historic_static"] or player["static_id"])
+            opened=bool(capt["outcome"] and not capt["approved"] and not capt["sheet_state"] and not capt["legacy_paid"])
+            description=OUTCOMES.get(capt["outcome"],"Ожидает исхода")+(" · Приём киллов открыт" if opened else " · Приём киллов закрыт")
+            view=CaptView(self,event["id"],disabled=not opened)
+        if view:
+            add_roster_button(view,self,event["id"])
+        embed=event_embed(event,config|{"named_roster":True},players,style)
+        if description:
+            embed.add_field(name="Результат капта",value=description,inline=False)
+        return {"embed":embed,"view":view,"content":status_text(style,kind)}
 
     async def embed(self, event):
         return (await self.presentation(event))["embed"]
@@ -489,15 +476,13 @@ class FamilyBot(commands.Bot):
             channel = await self.channel(event["channel"])
             message = channel.get_partial_message(event["message"])
             payload = await self.presentation(event)
-            files = await self.roster_files(event)
             import hashlib
             digest = hashlib.sha256(repr((event["message"],payload["embed"].to_dict(),payload["content"],
-                        payload["view"].to_components() if payload["view"] else None,
-                        [f.fp.getvalue() for f in files])).encode()).digest()
+                        payload["view"].to_components() if payload["view"] else None)).encode()).digest()
             try:
                 if digest != self.card_updates.get(number):
-                    if files or isinstance(message, discord.PartialMessage):
-                        payload["attachments"] = files
+                    if isinstance(message,discord.PartialMessage):
+                        payload["attachments"] = []
                     await message.edit(**payload, allowed_mentions=QUIET)
                     self.card_updates[number] = digest
                 await self.remove_extra_cards(event, channel)
@@ -640,6 +625,12 @@ def register(bot):
                 await publish(bot, номер, channel, channel.guild.get_role(event["role"]), settings, quiet=True)
         await feedback(interaction, f"Публикация сбора №{номер} восстановлена.")
 
+    @tree.command(name="состав",description="Показать полный состав события в личном меню")
+    @app_commands.guild_only()
+    async def event_roster(interaction:discord.Interaction,номер:int):
+        from .discord_roster import roster
+        await roster(bot,interaction,номер)
+
     @tree.command(name="сборы", description="Показать предстоящие сборы")
     @app_commands.guild_only()
     async def upcoming(interaction: discord.Interaction):
@@ -716,6 +707,11 @@ def register(bot):
             result = summary[kind]
             card.add_field(name=label, value=f"Явка: {percentage(result['rate'])} · {result['attended']} из {result['eligible']}\n"
                            f"Посещений: {result['visits']} · Уникальных: {result['visitors']} · Без снимка: {result['unknown']}",inline=False)
+        capt=await bot.call("capt_statistics",interaction.guild_id,start,end,member=участник.id if участник else None)
+        known=capt["win"]+capt["loss"]
+        win_rate=percentage(capt["win"]/known if known else None)
+        card.add_field(name="Результаты каптов",value=f"Победы {capt['win']} · Поражения {capt['loss']} · "
+                       f"Побед {win_rate} · Без исхода {capt['unknown']}\nКиллы {capt['kills']} · В победах {capt['winning_kills']}",inline=False)
         await interaction.response.send_message(embed=card, ephemeral=True)
 
     @tree.command(name="настройки", description="Настроить сервер и проверить разрешения бота")
@@ -820,9 +816,6 @@ async def publish(bot, number, channel, role, settings, quiet=False):
             mention = ""
         payload = await bot.presentation(event)
         content = " ".join(filter(None, (mention, payload.pop("content"))))
-        files = await bot.roster_files(event)
-        if files:
-            payload["files"] = files
         message = await channel.send(content or None, nonce=f"cramer-event-{number}", **payload,
                                      allowed_mentions=discord.AllowedMentions(roles=[item for item, value in mentions if value] if mention else False,
                                                                                users=False, everyone=False, replied_user=False))

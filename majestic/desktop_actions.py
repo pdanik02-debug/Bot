@@ -71,10 +71,10 @@ class DesktopActions:
             events = await self.bot.call("events", guild_id)
             self.bot.dirty.update(row["id"] for row in events if row["message"])
 
-    async def manage_trash(self, guild_id, ids, action):
+    async def manage_trash(self, guild_id, ids, action, **confirmation):
         guild = self.resolve_guild(guild_id)
         operator, _ = await self.operator(guild, administrator=True)
-        await self.bot.call("trash_operation", guild_id, ids, operator.id, action)
+        await self.bot.call("trash_operation", guild_id, ids, operator.id, action, **confirmation)
 
     async def invitation(self):
         if not self.bot.user:
@@ -125,6 +125,10 @@ class DesktopActions:
     async def change_family_roles(self, guild_id, member_id, baseline, selected):
         guild = self.resolve_guild(guild_id)
         operator, _ = await self.operator(guild, administrator=True)
+        return await self.apply_family_roles(guild,operator,member_id,baseline,selected)
+
+    async def apply_family_roles(self,guild,operator,member_id,baseline,selected):
+        guild_id=guild.id
         baseline, selected = set(baseline), set(selected)
         changed = baseline ^ selected
         if not changed:
@@ -605,14 +609,19 @@ class DesktopActions:
                                "Сбор завершён" if key == "completed" else "Сбор отменён")
             bot.dirty.add(number)
 
-    async def save_capt_settings(self, guild_id, rate, roles):
-        guild = self.resolve_guild(guild_id)
-        actor, _ = await self.operator(guild, administrator=True)
-        fresh = {role.id for role in await guild.fetch_roles()} - {guild_id}
-        if not set(roles) <= fresh:
+    async def save_capt_settings(self,guild_id,rate,roles,**approval):
+        guild=self.resolve_guild(guild_id)
+        actor,_=await self.operator(guild,administrator=True)
+        fresh={role.id for role in await guild.fetch_roles()}-{guild_id}
+        if not set(roles)<=fresh:
             raise ValueError("Одна из ролей проверки недоступна на этом сервере.")
-        await self.bot.call("update_settings", guild_id, capt_rate=rate, capt_review_roles=list(dict.fromkeys(roles)))
-        await self.bot.call("audit", guild_id, None, actor.id, "Настройки каптов обновлены")
+        plan=await self.bot.call("capt_rate_apply",guild_id,actor.id,rate,roles=list(dict.fromkeys(roles)),**approval)
+        self.bot.dirty.update(item["event"] for item in plan["events"])
+
+    async def desktop_payout(self,guild_id,action,**fields):
+        guild=self.resolve_guild(guild_id)
+        actor,_=await self.operator(guild,administrator=True)
+        return await self.bot.call("payout_action",guild_id,actor.id,action,**fields)
 
     async def desktop_capt(self,guild_id,event,action,**fields):
         guild = self.resolve_guild(guild_id)

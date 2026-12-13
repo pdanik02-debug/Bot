@@ -8,16 +8,16 @@ import base64
 import json
 import sqlite3
 
-VERSION = "4.0.0-rc.5"
+VERSION = "4.0.0-rc.6"
 PROTOCOL = 1
 
 READS = frozenset("""analytics directory event event_cards event_detail event_scope family_history finance_defaults
 finance_events guild_enabled guild_ids guild_info lineup owner_id payout_candidates recruitment_report
-recruitment_row recruitment_rows registration report settings templates activity_by_actor audit_details attendance_summary capt_detail capt_day capt_preview capt_sheet capt_statistics""".split())
+recruitment_row recruitment_rows registration report settings templates activity_by_actor audit_details attendance_summary capt_detail capt_day capt_preview capt_sheet capt_blocking_sheets capt_statistics capt_rate_preview payout_preview payout_record payout_history""".split())
 ACTIONS = frozenset("""add_late_member attendance_admin change_caller change_family_roles check_routes check_service
 configure_service delete_guild_history desktop_action desktop_bonus desktop_event diagnose_discord edit_family_identity
 export_contract inventory invitation manage_trash publish_control publish_service refresh_members review_recruitment
-desktop_capt desktop_capt_sheet save_capt_settings save_rank_priorities save_routes service_roles set_system_owner test_embed toggle_guild update_bot_identity""".split()) - {
+desktop_payout desktop_capt desktop_capt_sheet save_capt_settings save_rank_priorities save_routes service_roles set_system_owner test_embed toggle_guild update_bot_identity""".split()) - {
     "delete_guild_history",
 }
 WRITES = frozenset({"edit_template", "update_settings"})

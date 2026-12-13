@@ -1,0 +1,259 @@
+"""Mobile financial workflows with issuer and guild checks at every step."""
+from uuid import uuid4
+
+import discord
+
+from .control import SafeView, SafeModal, ConfirmView, add_button, wizard_reply
+from .capt_discord import FINANCE_STATES, finance_authorize
+
+
+class FinanceSession:
+    def __init__(self,bot,interaction):
+        self.bot=bot
+        self.guild=interaction.guild_id
+        self.actor=interaction.user.id
+
+    async def check(self,interaction):
+        await finance_authorize(self.bot,interaction,self.guild,self.actor)
+
+
+class InputForm(SafeModal):
+    def __init__(self,title,fields,callback):
+        super().__init__(title=title)
+        self.callback=callback
+        self.fields={}
+        for key,label,default,limit in fields:
+            widget=discord.ui.TextInput(label=label,default=default,max_length=limit)
+            self.fields[key]=widget
+            self.add_item(widget)
+
+    async def on_submit(self,interaction):
+        await self.callback(interaction,**{key:field.value for key,field in self.fields.items()})
+
+
+def player_search(rows,query):
+    words=query.casefold().split()
+    return [row for row in rows if all(word in f"{row['nickname']} {row['static_id']}".casefold() for word in words)]
+
+
+def selected_page(previous, visible, picked):
+    return (previous-{p["member"] for p in visible})|{int(value) for value in picked}
+
+
+class Calculator(FinanceSession):
+    def __init__(self,bot,interaction):
+        super().__init__(bot,interaction)
+        self.operation=uuid4().hex
+        self.parameters=dict(amount="1000000",percent="35",comment="Премия")
+        self.members=set()
+        self.query=""
+        self.page=0
+        self.revision=0
+
+    async def show(self,interaction):
+        await self.check(interaction)
+        rows=await self.bot.call("payout_candidates",self.guild)
+        available={r["member"] for r in rows}
+        self.members.intersection_update(available)
+        filtered=player_search(rows,self.query)
+        pages=max(1,(len(filtered)+19)//20)
+        self.page=min(self.page,pages-1)
+        visible=filtered[self.page*20:(self.page+1)*20]
+        self.revision+=1
+        revision=self.revision
+        view=SafeView(timeout=180)
+
+        async def check(current):
+            await self.check(current)
+            if revision!=self.revision:
+                raise ValueError("Это меню устарело. Используйте последнее сообщение.")
+
+        if visible:
+            select=discord.ui.Select(placeholder="Получатели на этой странице",min_values=0,max_values=len(visible),options=[
+                discord.SelectOption(label=(p["nickname"] or "Без имени")[:100],value=str(p["member"]),
+                    description=("Static ID "+p["static_id"] if p["static_id"] else "Static ID отсутствует")[:100],
+                    default=p["member"] in self.members) for p in visible])
+            async def changed(current):
+                await check(current)
+                self.members=selected_page(self.members,visible,select.values)
+                await self.show(current)
+            select.callback=changed
+            view.add_item(select)
+
+        def turn(delta):
+            async def change(current):
+                await check(current)
+                self.page=max(0,min(pages-1,self.page+delta))
+                await self.show(current)
+            return change
+
+        async def parameters(current):
+            await check(current)
+            async def apply(submit,**values):
+                await check(submit)
+                self.parameters.update(values)
+                await self.show(submit)
+            await current.response.send_modal(InputForm("Параметры выплаты",(
+                ("amount","Общая сумма",self.parameters["amount"],25),
+                ("percent","Процент",self.parameters["percent"],12),
+                ("comment","Причина",self.parameters["comment"],500)),apply))
+
+        async def search(current):
+            await check(current)
+            async def apply(submit,query):
+                await check(submit)
+                self.query="" if query=="*" else query
+                self.page=0
+                await self.show(submit)
+            await current.response.send_modal(InputForm("Поиск получателей",(
+                ("query","Ник или Static ID (* — все)",self.query or "*",65),),apply))
+
+        def all_members(select_all):
+            async def change(current):
+                await check(current)
+                self.members=available.copy() if select_all else set()
+                await self.show(current)
+            return change
+
+        for label,fn in (("‹",turn(-1)),("›",turn(1)),("Поиск",search),("Параметры",parameters),
+                         ("Выбрать всех",all_members(True)),("Снять выбор",all_members(False))):
+            add_button(view,label,fn)
+
+        if self.members:
+            try:
+                params=dict(self.parameters,members=sorted(self.members))
+                result=await self.bot.call("payout_preview",self.guild,**params)
+            except ValueError as error:
+                result=None
+                details=str(error)
+            else:
+                details=summary(result)
+                if result["problems"]:
+                    details+="\n"+"\n".join(result["problems"][:5])
+                else:
+                    async def preview(current):
+                        await check(current)
+                        confirm=SafeView(timeout=120)
+                        async def save(confirmed):
+                            await check(confirmed)
+                            item=await self.bot.call("payout_action",self.guild,self.actor,"draft",
+                                operation=self.operation,digest=result["digest"],parameters=params)
+                            await self.history_item(confirmed,item["id"])
+                        add_button(confirm,"Сохранить черновик",save,discord.ButtonStyle.success)
+                        add_button(confirm,"Назад",self.show)
+                        await wizard_reply(current,details+"\n"+txt_preview(result["text"]),confirm)
+                    add_button(view,"Предпросмотр TXT",preview,discord.ButtonStyle.success)
+        else:
+            details="Укажите параметры и выберите получателей."
+
+        async def history(current):
+            await check(current)
+            await self.history(current)
+        add_button(view,"История выплат",history)
+        await wizard_reply(interaction,f"**Калькулятор выплат** · Страница {self.page+1}/{pages} · Выбрано {len(self.members)}\n"+details,view)
+
+    async def history(self,interaction,offset=0):
+        await self.check(interaction)
+        rows=await self.bot.call("payout_history",self.guild,offset)
+        view=SafeView(timeout=180)
+        if rows:
+            select=discord.ui.Select(placeholder="Открыть операцию",options=[
+                discord.SelectOption(label=f"№{r['id']} · {r['comment']}"[:100],value=str(r["id"]),
+                    description=f"{FINANCE_STATES[r['state']]} · {r['total']} $") for r in rows[:25]])
+            async def opened(current):
+                await self.history_item(current,int(select.values[0]))
+            select.callback=opened
+            view.add_item(select)
+
+        def turn(delta):
+            async def move(current):
+                await self.history(current,max(0,offset+delta))
+            return move
+
+        if offset:
+            add_button(view,"‹",turn(-25))
+        if len(rows)>25:
+            add_button(view,"›",turn(25))
+        async def back(current):
+            await self.check(current)
+            await Calculator(self.bot,current).show(current)
+        add_button(view,"Новый расчёт",back)
+        await wizard_reply(interaction,"**История самостоятельных выплат**"+("" if rows else " · Записей нет."),view)
+
+    async def history_item(self,interaction,number):
+        from .service_discord import send_private_file
+        await self.check(interaction)
+        item=await self.bot.call("payout_record",self.guild,number)
+        state=item["state"]
+        view=SafeView(timeout=180)
+        def perform(key):
+            async def command(current):
+                await self.check(current)
+                async def commit(confirmed,reason=""):
+                    await self.check(confirmed)
+                    result=await self.bot.call("payout_action",self.guild,self.actor,key,number=number,reason=reason)
+                    if key=="export":
+                        await wizard_reply(confirmed,"Повторный TXT. Не импортируйте его повторно." if result["repeated"]
+                                           else "Ведомость экспортирована. Перевод не выполнен.")
+                        await send_private_file(confirmed,result["snapshot"]["text"],f"payout-{number}.txt")
+                    else:
+                        await self.history_item(confirmed,number)
+                if key in ("pay","cancel"):
+                    await current.response.send_modal(InputForm("Подтверждение выплаты",(
+                        ("reason","Причина или подтверждение перевода","",500),),commit))
+                elif key=="approve":
+                    await wizard_reply(current,"Утвердить сохранённую ведомость?",ConfirmView(self.actor,commit))
+                else:
+                    await commit(current)
+            return command
+        for key,label,states in (
+            ("approve","Утвердить",("draft",)),("export","Скачать TXT",("approved","exported","paid")),
+            ("pay","Подтвердить оплату",("exported",)),("cancel","Отменить",("draft","approved","exported"))):
+            if state in states:
+                add_button(view,label,perform(key))
+        add_button(view,"К истории",self.history)
+        await wizard_reply(interaction,f"**Выплата №{number} · {FINANCE_STATES[state]}** · <t:{item['stamp']}:d> · "
+                           f"<@{item['actor']}>\n"+summary(item["snapshot"]),view)
+
+
+def summary(result):
+    return (f"{result['amount']} $ × {result['percent']}% · {discord.utils.escape_markdown(result['comment'])}\n"
+            f"Фонд {result['fund']} $ · Каждому {result['each']} $ · Перечень {len(result['recipients'])}\n"
+            f"Остаток фонда {result['fund_remainder']} $ · Остаток общей суммы {result['remainder']} $")
+
+
+def txt_preview(text):
+    return "\n".join(text.splitlines()[:9]).replace("`","ˋ")[:800]
+
+
+async def rate_form(bot,interaction):
+    session=FinanceSession(bot,interaction)
+    async def owner(current):
+        if (current.guild_id,current.user.id)!=(session.guild,session.actor):
+            raise ValueError("Откройте собственное меню.")
+        await bot.require_guild(session.guild)
+        await bot.require_owner(session.actor)
+    await owner(interaction)
+    enabled=await bot.call("settings",session.guild)
+    async def preview(current,rate,reason,overrides):
+        await owner(current)
+        if not rate.isascii() or not rate.isdecimal() or overrides.casefold().strip() not in ("да","нет"):
+            raise ValueError("Введите ставку целым числом, для исключений выберите да или нет.")
+        include=overrides.casefold().strip()=="да"
+        plan=await bot.call("capt_rate_preview",session.guild,int(rate),include)
+        async def apply(confirmed):
+            await owner(confirmed)
+            changed=await bot.call("capt_rate_apply",session.guild,session.actor,int(rate),digest=plan["digest"],
+                                   overrides=include,reason=reason,cancel_sheets=bool(plan["sheets"]))
+            bot.dirty.update(row["event"] for row in changed["events"])
+            await wizard_reply(confirmed,f"Ставка сохранена: {rate} $ за килл.")
+        listed="\n".join(f"№{r['event']} · {r['kills']} × {r['rate']}" for r in plan["events"][:12])
+        blocked=", ".join(f"№{number}" for number in plan["sheets"])
+        exceptions=", ".join(f"№{item['event']}" for item in plan["exceptions"][:16])
+        notice=(f"\nПодтверждение отменит {blocked}. Ранее скачанный TXT устареет." if blocked else "")
+        await wizard_reply(current,f"**Ставка {plan['old']} → {rate}**\nКапты: {len(plan['events'])} · "
+                           f"Начисление: {plan['before']} → {plan['after']} $\n"
+                           f"Исключения: {exceptions or 'нет'}\n{listed}{notice}",ConfirmView(session.actor,apply))
+    await interaction.response.send_modal(InputForm("Глобальная ставка каптов",(
+        ("rate","Ставка за килл",str(enabled["capt_rate"]),10),("reason","Причина","",500),
+        ("overrides","Включить исключения (да/нет)","нет",3)),preview))

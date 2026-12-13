@@ -52,7 +52,7 @@ class CaptResults:
     def migrate_capt(self):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("PRAGMA user_version").fetchone()[0] == 18:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 18:
                 return
             path = Path(self.path)
             if db.execute("SELECT 1 FROM events UNION ALL SELECT 1 FROM settings LIMIT 1").fetchone():
@@ -118,7 +118,7 @@ class CaptResults:
     def _capt_details(self, db, row):
         event, guild = row["id"], row["guild"]
         result = db.execute("SELECT * FROM capt_results WHERE event=?", (event,)).fetchone()
-        state = dict(result) if result else dict(outcome=None, rate=None, approved=None, revision=0)
+        state = dict(result) if result else dict(outcome=None, rate=None, approved=None, revision=0, individual=0)
         if row["state"] == "completed":
             eligible = scope_totals(db, event)[2]
         else:
@@ -135,7 +135,10 @@ class CaptResults:
                                  (event,)):
             if player["member"] in eligible:
                 players.append(dict(player))
-        return dict(row) | state | {"players": players, "sheet_state": self._capt_sheet_state(db, event),
+        sheet = db.execute("""SELECT s.id,s.state FROM capt_sheet_events c JOIN capt_sheets s ON s.id=c.sheet
+                           WHERE c.event=? AND c.reserved=1""",(event,)).fetchone()
+        return dict(row) | state | {"players": players, "sheet_state": sheet["state"] if sheet else None,
+                                    "sheet_id": sheet["id"] if sheet else None,
                                     "legacy_paid": self._capt_legacy_paid(db, event)}
 
     def capt_sync_pending(self):
@@ -173,12 +176,12 @@ class CaptResults:
                 self._capt_log(db, guild, event, actor, "Корректировка после оплаты", member=member,
                                old=json.loads(last[0]) if last else player["kills"], new=value, reason=reason_text(reason))
             elif sheet:
-                raise ValueError("Капт включён в ведомость. Оплаченные суммы зафиксированы.")
+                raise ValueError(f"Капт включён в ведомость №{row['sheet_id']}. Для изменения отмените неоплаченную ведомость.")
             elif action in ("submit", "correct", "unlock"):
                 if not player or action == "submit" and actor != member:
                     raise ValueError("Результат доступен только для фактически отметившегося игрока.")
-                if row["approved"]:
-                    raise ValueError("Результаты утверждены. Сначала возобновите приём.")
+                if row["approved"] and action != "correct":
+                    raise ValueError("Приём результатов закрыт.")
                 if action == "unlock":
                     reason = reason_text(reason)
                     if not player["locked"]:
@@ -205,11 +208,12 @@ class CaptResults:
                     raise ValueError("Укажите все отсутствующие результаты явно. Ноль тоже нужно указать.")
                 db.execute("UPDATE capt_results SET approved=? WHERE event=?", (int(time.time()),event))
                 self._capt_log(db, guild, event, actor, "Результаты капта утверждены", old="open", new="approved")
-            elif action in ("reopen", "rate"):
+            elif action in ("reopen", "rate", "global_rate"):
                 reason = reason_text(reason)
-                if action == "rate":
-                    value = whole(value, 1_000_000_000, "Укажите целую ставку от 0 до 1 000 000 000.")
-                    db.execute("UPDATE capt_results SET rate=?,approved=NULL WHERE event=?", (value,event))
+                if action in ("rate","global_rate"):
+                    value = self._capt_rate(db,guild) if action=="global_rate" else whole(value,1_000_000_000,
+                        "Укажите целую ставку от 0 до 1 000 000 000.")
+                    db.execute("UPDATE capt_results SET rate=?,individual=? WHERE event=?",(value,action=="rate",event))
                     self._capt_log(db, guild, event, actor, "Ставка капта изменена", old=row["rate"], new=value, reason=reason)
                 else:
                     db.execute("UPDATE capt_results SET approved=NULL WHERE event=?", (event,))
@@ -245,7 +249,7 @@ class CaptResults:
     def _capt_preview(self, db, guild, day, zone, events):
         if not events or len(events) > 100 or any(type(event) is not int for event in events):
             raise ValueError("Выберите от одного до ста каптов.")
-        date_value, start, end = self._capt_dates(day, zone)
+        _, start, end = self._capt_dates(day, zone)
         output, problems, used = {}, [], []
         for event in sorted(set(events)):
             row = self._capt_details(db, self._capt_event(db,guild,event))
@@ -253,7 +257,7 @@ class CaptResults:
             if not start <= stamp < end or row["state"] != "completed" or not row["approved"] or row["legacy_paid"]:
                 raise ValueError("Выберите утверждённые капты без прежних выплат за выбранный день.")
             if row["outcome"] == "win" and row["sheet_state"]:
-                raise ValueError(f"Капт №{event} уже включён в ведомость.")
+                raise ValueError(f"Капт №{event} уже включён в ведомость №{row['sheet_id']}.")
             if row["outcome"] == "win":
                 used.append(event)
             for player in row["players"]:
@@ -291,7 +295,7 @@ class CaptResults:
             problems.append("В выборке нет положительных начислений.")
         entries = list(output.values())
         total = sum(item["amount"] for item in entries)
-        text = TXT_HEADER + "".join(f"{item['static']};{item['amount']};Капты {date_value:%d.%m.%Y}\r\n"
+        text = TXT_HEADER + "".join(f"{item['static']};{item['amount']};Капты\r\n"
                                     for item in entries if item["amount"])
         digest = sha256(json.dumps([day,zone,sorted(set(events)),entries], sort_keys=True).encode()).hexdigest()
         return dict(entries=entries,total=total,problems=list(dict.fromkeys(problems)),digest=digest,
@@ -302,6 +306,12 @@ class CaptResults:
         with self.db() as db:
             db.execute("BEGIN")
             return self._capt_preview(db,guild,day,zone,events)
+
+    def capt_blocking_sheets(self,guild,events):
+        with self.db() as db:
+            return sorted({row["id"] for event in events for row in db.execute("""SELECT s.id FROM
+                capt_sheet_events i JOIN capt_sheets s ON s.id=i.sheet WHERE i.event=? AND i.reserved=1
+                AND s.guild=? AND s.state IN ('approved','exported')""",(event,guild))})
 
     def capt_sheet(self, guild, sheet):
         with self.db() as db:
@@ -337,6 +347,8 @@ class CaptResults:
                     raise ValueError("Расчёт изменился. Проверьте новый черновик.")
                 db.executemany("INSERT INTO capt_sheet_events VALUES(?,?,1)",
                                ((sheet,event) for event in current["reserved_events"]))
+                db.execute("UPDATE capt_sheets SET snapshot=?,file_text=? WHERE id=?",
+                           (json.dumps(current,ensure_ascii=False),current["text"],sheet))
                 target = "approved"
             elif action == "export" and state in ("approved","exported","paid"):
                 if state in ("exported","paid"):

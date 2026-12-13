@@ -15,6 +15,7 @@ from .family_features import FamilyFeatures
 from .workspace import WorkspaceData
 from .multiguild import MultiGuild
 from .capt_results import CaptResults, DEFAULT_RATE, OUTCOMES, whole
+from .payouts import Payouts
 
 DEFAULTS = {
     "zone": "Europe/Moscow", "intervals": [60, 30, 15, 5, 0],
@@ -104,7 +105,7 @@ def registration_defaults(settings, starts):
             if settings["auto_registration_close"] else starts, "extras": {"at_start": True}}
 
 
-class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults):
+class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts):
     def __init__(self, path):
         self.path = path
         self.migrate()
@@ -113,6 +114,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
             db.executescript(SCHEMA)
         self.migrate_workspace()
         self.migrate_capt()
+        self.migrate_payouts()
 
     @contextmanager
     def db(self):

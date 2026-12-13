@@ -29,6 +29,7 @@ from .service_ui import ServicePages
 from .remote_desktop import RemoteActions, RemoteDesktop
 from .family_ui import FAMILY, FamilyPage
 from .capt_ui import CaptPages
+from .payout_ui import PayoutPages
 
 PAGES = ("Главная", "Сборы", "Календарь", "Состав семьи", "Коллеры",
          "Статистика", "Шаблоны", "Каналы и права", "Оформление", "Подключения",
@@ -209,7 +210,7 @@ class Bars(QWidget):
 
 
 
-class GarpiWindow(RemoteDesktop, CaptPages, FamilyPage, ServicePages, BaseWindow):
+class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePages, BaseWindow):
     def __init__(self, store, directory, *, smoke=False, test_profile=None):
         QMainWindow.__init__(self)
         self.smoke = smoke
@@ -436,6 +437,9 @@ class GarpiWindow(RemoteDesktop, CaptPages, FamilyPage, ServicePages, BaseWindow
         self.finance_search.setPlaceholderText("Поиск по названию или номеру мероприятия")
         controls.addWidget(self.finance_search, 1)
         controls.addWidget(self.button("Дневные выплаты", self.capt_day_dialog, True))
+        actions=horizontal(body)
+        actions.addWidget(self.button("Калькулятор выплат",self.payout_calculator,True))
+        actions.addStretch()
         controls.addWidget(self.button("Настройки выплат Discord", lambda: self.service_settings("finance")))
         self.finance_search.textChanged.connect(lambda _: self.turn_finance_page(0, reset=True))
         self.finance_list = QVBoxLayout()
@@ -1173,16 +1177,23 @@ class GarpiWindow(RemoteDesktop, CaptPages, FamilyPage, ServicePages, BaseWindow
         selected = list(ids if ids is not None else self.history_selected)
         if not selected:
             return self.warn("Выберите сборы.")
-        if not self.confirm_dialog("Удалить сборы", f"Будет удалено мероприятий: {len(selected)}. "
-                "Действие необратимо. Сначала создаётся резервная копия. "
-                "Аудит и ранее оформленные выплаты сохранятся."):
+        bound=self.store.capt_blocking_sheets(guild,selected) if action=="delete" else []
+        reason=""
+        if bound:
+            names=", ".join(f"№{number}" for number in bound)
+            reason,ok=QInputDialog.getText(self,"Удаление и отмена ведомостей",
+                f"Будут отменены ведомости {names}. Прежний TXT устареет. Укажите причину.")
+            if not ok or not reason.strip():
+                return
+        elif not self.confirm_dialog("Удалить сборы",f"Будет удалено мероприятий: {len(selected)}. "
+                "Сначала создаётся резервная копия. Аудит и ранее оформленные выплаты сохранятся."):
             return
         def complete(_):
             self.history_selected.difference_update(selected)
             if done:
                 done()
             self.refresh()
-        self.network(lambda worker: worker.manage_trash(guild, selected, action), complete,
+        self.network(lambda worker: worker.manage_trash(guild,selected,action,cancel_sheets=bound,reason=reason),complete,
                      operation="Окончательное удаление мероприятий")
 
     def setup_calendar(self):
@@ -1590,7 +1601,7 @@ class GarpiWindow(RemoteDesktop, CaptPages, FamilyPage, ServicePages, BaseWindow
         if len(known) != len(rows):
             note += f" Без достоверного снимка: {len(rows) - len(known)}."
         self.stats_error.setText(note)
-        values = (("Проведено", len(rows)),("Допуски по снимкам",eligible),("Без снимка",len(rows)-len(known)),
+        values = (("Проведено", len(rows)),("Допущено к участию (по истории)",eligible),("Сборы без данных о допуске",len(rows)-len(known)),
                   ("Средняя явка", percentage(present / eligible if eligible else None)),
                   ("Уникальные посетители",len({row["member"] for row in people})),("Всего посещений",len(people)))
         for start in (0, 3):
@@ -1609,7 +1620,9 @@ class GarpiWindow(RemoteDesktop, CaptPages, FamilyPage, ServicePages, BaseWindow
             begin, end = date_bounds(first,last,self.zone().key)
             info = self.store.capt_statistics(guild,begin,end,events=[row["id"] for row in rows],
                                               member=self.stats_member.currentData())
-            self.capt_metrics.addWidget(label(f"Победы: {info['win']} · Поражения: {info['loss']} · Без исхода: {info['unknown']}"))
+            known_wins=info["win"]+info["loss"]
+            self.capt_metrics.addWidget(label(f"Победы: {info['win']} · Поражения: {info['loss']} · "
+                f"Побед: {percentage(info['win']/known_wins if known_wins else None)} · Без исхода: {info['unknown']}"))
             self.capt_metrics.addWidget(label(f"Киллы: {info['kills']} · В победах: {info['winning_kills']} · "
                                               f"Начислено: {info['accrued']:,} $ · Оплачено: {info['paid']:,} $"))
             if info["players"]:
@@ -1801,7 +1814,8 @@ class GarpiWindow(RemoteDesktop, CaptPages, FamilyPage, ServicePages, BaseWindow
             buttons.addStretch()
             buttons.addWidget(self.button("Отменить сбор", lambda: action("cancelled", "Отменить сбор")))
             form.addRow(registration)
-        elif not trash:
+        capt=None
+        if row["state"] != "active" and not trash:
             if row["state"] == "completed":
                 if row["event_type"] == "capt":
                     from .capt_results import OUTCOMES
@@ -1813,6 +1827,7 @@ class GarpiWindow(RemoteDesktop, CaptPages, FamilyPage, ServicePages, BaseWindow
                     form.addRow(self.button("Выплата за контракт", lambda: self.contract_dialog(row), True))
             if self.owner_access():
                 form.addRow(self.button("Удалить сбор", lambda: self.history_operation("delete", ids=[event], done=dialog.accept)))
+        results={p["member"]:p["kills"] for p in capt["players"]} if capt else {}
         roster = list(self.store.event_detail(event))
         for reserved, title in ((False, "Основной состав"), (True, "Резерв")):
             form.addRow(label(title, "title"))
@@ -1843,8 +1858,9 @@ class GarpiWindow(RemoteDesktop, CaptPages, FamilyPage, ServicePages, BaseWindow
                 actions.setEnabled(bool(menu.actions()))
                 values.append((avatar, player["name"], player["static_id"] or "Не указан",
                                player.get("rank") or "—", "Готов" if player["ready"] else "—",
-                               "Посетил" if member in marks else "—", actions))
-            table = self.detail_table(("Фото", "Ник", "Static ID", "Роль", "Готовность", "Отметка", "Действия"),
+                               "Посетил" if member in marks else "—",
+                               *((results.get(member) if results.get(member) is not None else "—",) if capt else ()),actions))
+            table = self.detail_table(("Фото", "Ник", "Static ID", "Роль", "Готовность", "Отметка", *(("Киллы",) if capt else ()), "Действия"),
                                       values, accessible_name=title)
             table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
             table.setColumnWidth(0, 52)

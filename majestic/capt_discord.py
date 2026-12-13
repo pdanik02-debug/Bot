@@ -48,7 +48,7 @@ async def finish_menu(bot, interaction, event, *, historical=False):
 class CaptEdit(SafeModal):
     def __init__(self,bot,event,action,revision,*,member=None,value=None,entry_revision=None):
         titles = {"submit":"Указать киллы","correct":"Исправить киллы","rate":"Изменить ставку",
-                  "reopen":"Возобновить приём","unlock":"Открыть ввод игроку","outcome":"Подтвердить исторический исход"}
+                  "reopen":"Возобновить приём","global_rate":"Вернуть глобальную ставку","unlock":"Открыть ввод игроку","outcome":"Подтвердить исторический исход"}
         super().__init__(title=titles[action])
         self.entry_revision = entry_revision
         self.bot,self.event,self.action,self.revision,self.member,self.value = bot,event,action,revision,member,value
@@ -131,7 +131,7 @@ async def manage_results(bot, interaction, event):
             await reviewer(bot,current)
             if key in ("correct","unlock"):
                 await current.response.send_modal(CaptTarget(bot,event,key,row["revision"]))
-            elif key in ("rate","reopen"):
+            elif key in ("rate","reopen","global_rate"):
                 await current.response.send_modal(CaptEdit(bot,event,key,row["revision"],value=row["rate"]))
             else:
                 await bot.call("capt_change",current.guild_id,event,current.user.id,key,expected=row["revision"])
@@ -141,13 +141,43 @@ async def manage_results(bot, interaction, event):
     if row["sheet_state"] == "paid":
         add_button(view,"Корректировка после оплаты",action("correct"))
     elif not row["sheet_state"]:
+        add_button(view,"Исправить киллы",action("correct"))
         if row["approved"]:
             add_button(view,"Возобновить приём",action("reopen"))
         else:
-            add_button(view,"Исправить киллы",action("correct"))
             add_button(view,"Открыть ввод игроку",action("unlock"))
             add_button(view,"Утвердить результаты",action("approve"),discord.ButtonStyle.success)
         add_button(view,"Изменить ставку",action("rate"))
+        if row["individual"]:
+            add_button(view,"Вернуть глобальную ставку",action("global_rate"))
+    elif row["sheet_state"] in ("approved","exported"):
+        async def settlement(current):
+            await finance_authorize(bot,current,*owner)
+            await capt_finance_panel(bot,current,row["sheet_id"])
+        add_button(view,f"Ведомость №{row['sheet_id']}",settlement)
+
+    async def view_players(current):
+        from .discord_roster import roster
+        await reviewer(bot,current)
+        await roster(bot,current,event,owner=owner)
+    add_button(view,"Посмотреть результаты",view_players)
+
+    if interaction.user.id==await bot.system_owner_id():
+        async def remove(current):
+            from .discord_roster import owner_check
+            from .payout_discord import InputForm
+            await owner_check(bot,current,owner)
+            bound=await bot.call("capt_blocking_sheets",owner[0],[event])
+            async def approve(submitted,reason):
+                await owner_check(bot,submitted,owner)
+                from .capt_results import reason_text
+                reason_text(reason)
+                await bot.call("trash_operation",owner[0],[event],owner[1],"delete",cancel_sheets=bound,reason=reason)
+                await wizard_reply(submitted,"Капт удалён из истории. Финансовый снимок оплаченного капта сохранён.")
+            caption="Отменить ведомости "+", ".join(map(str,bound))+" и удалить" if bound else "Удалить капт из истории"
+            await current.response.send_modal(InputForm(caption[:45],(("reason",
+                "Причина (связанный TXT станет недействительным)" if bound else "Причина удаления","",500),),approve))
+        add_button(view,"Удалить из истории",remove,discord.ButtonStyle.danger)
     missing = sum(p["kills"] is None for p in row["players"])
     await wizard_reply(interaction,f"{OUTCOMES[row['outcome']]} · Не указали киллы: {missing}.",view)
 
@@ -183,32 +213,99 @@ class CaptFinanceForm(SafeModal,title="Дневные ведомости кап�
     async def on_submit(self,interaction):
         from .service_discord import permission
         await permission(self.bot,interaction,"finance")
-        guild,actor = interaction.guild_id,interaction.user.id
-        raw = self.date_or_sheet.value.strip()
+        guild,actor=interaction.guild_id,interaction.user.id
+        await finance_authorize(self.bot,interaction,guild,actor)
+        raw=self.date_or_sheet.value.strip()
         if raw.isascii() and raw.isdecimal() and int(raw)<2**63:
             return await capt_finance_panel(self.bot,interaction,int(raw))
-        ids = self.event_ids.value.replace(","," ").split()
+        ids=self.event_ids.value.replace(","," ").split()
         if not ids:
-            rows,sheets = await self.bot.call("capt_day",guild,raw)
-            lines = [f"№{row['id']} · {discord.utils.escape_markdown(row['title'][:60])} · "
-                     f"{OUTCOMES.get(row['outcome'],'Нет исхода')}" for row in rows[:14]]
-            lines.extend(f"Ведомость №{sheet['id']} · {FINANCE_STATES[sheet['state']]}" for sheet in sheets[:8])
-            return await wizard_reply(interaction,"\n".join(lines)[:1750] or "За эту дату каптов нет.")
+            return await capt_day_menu(self.bot,interaction,raw,guild,actor)
         if any(not value.isascii() or not value.isdecimal() or int(value)>=2**63 for value in ids):
             raise ValueError("Укажите числовые номера каптов.")
-        events = [int(value) for value in ids]
-        result = await self.bot.call("capt_preview",guild,raw,events)
-        if result["problems"]:
-            raise ValueError("\n".join(result["problems"][:6]))
-        from .control import ConfirmView
-        async def confirm(current):
-            await finance_authorize(self.bot,current,guild,actor)
-            saved = await self.bot.call("capt_sheet_action",guild,actor,"draft",day=raw,events=events,digest=result["digest"])
-            await capt_finance_panel(self.bot,current,saved["id"])
-        preview = result["text"]
-        attachment_notice = "\nПолный файл доступен после утверждения ведомости." if len(preview)>1350 else ""
-        await wizard_reply(interaction,f"К выплате: {result['total']:,} $. Создать черновик?\n"
-                           f"```\n{preview[:1350]}```{attachment_notice}",ConfirmView(actor,confirm))
+        await preview_day(self.bot,interaction,raw,guild,actor,[int(value) for value in ids])
+
+
+async def capt_day_menu(bot,interaction,day,guild,actor,selected=frozenset(),page=0):
+    from .payout_discord import InputForm
+    await finance_authorize(bot,interaction,guild,actor)
+    rows,sheets=await bot.call("capt_day",guild,day)
+    view=SafeView(timeout=180)
+    pages=max(1,(len(rows)+14)//15)
+    page=max(0,min(page,pages-1))
+    visible=rows[page*15:(page+1)*15]
+    payable=[r for r in visible if r["approved"] and not r["legacy_paid"] and not r["sheet_state"]]
+    if payable:
+        pick=discord.ui.Select(placeholder="Выберите капты на странице",min_values=0,max_values=len(payable),
+            options=[discord.SelectOption(label=f"№{r['id']} · {r['title']}"[:100],value=str(r["id"]),
+                    description=f"{OUTCOMES.get(r['outcome'],'Нет исхода')} · {r['rate']} $",default=r["id"] in selected)
+                     for r in payable])
+        async def selection(current):
+            chosen=(selected-{r["id"] for r in payable})|{int(value) for value in pick.values}
+            await capt_day_menu(bot,current,day,guild,actor,chosen,page)
+        pick.callback=selection
+        view.add_item(pick)
+    def navigate(delta):
+        async def turn(current):
+            await capt_day_menu(bot,current,day,guild,actor,selected,page+delta)
+        return turn
+    if page:
+        add_button(view,"‹",navigate(-1))
+    if page+1<pages:
+        add_button(view,"›",navigate(1))
+    if selected:
+        async def preview(current):
+            await finance_authorize(bot,current,guild,actor)
+            await preview_day(bot,current,day,guild,actor,sorted(selected))
+        add_button(view,"Предпросмотр",preview,discord.ButtonStyle.success)
+    if sheets:
+        async def open_sheet(current):
+            await finance_authorize(bot,current,guild,actor)
+            async def opened(submitted,number):
+                await finance_authorize(bot,submitted,guild,actor)
+                if not number.isascii() or not number.isdecimal():
+                    raise ValueError("Введите номер ведомости.")
+                await capt_finance_panel(bot,submitted,int(number))
+            await current.response.send_modal(InputForm("Открыть ведомость",(("number","Номер",str(sheets[0]["id"]),18),),opened))
+        add_button(view,"Открыть ведомость",open_sheet)
+    lines=[f"№{r['id']} · <t:{r['starts']}:t> · {OUTCOMES.get(r['outcome'],'Без исхода')}"+
+           (f" · ведомость №{r['sheet_id']}" if r["sheet_id"] else "")
+           for r in visible]
+    summary=", ".join(f"№{r['id']} {FINANCE_STATES[r['state']]}" for r in sheets[:8])
+    await wizard_reply(interaction,f"**Капты за {day}** · {page+1}/{pages} · Выбрано {len(selected)}\n"+
+                       ("\n".join(lines) or "Мероприятий нет.")+(f"\nВедомости: {summary}" if summary else ""),view)
+
+
+async def preview_day(bot,interaction,day,guild,actor,events):
+    from .control import ConfirmView
+    result=await bot.call("capt_preview",guild,day,events)
+    if result["problems"]:
+        view=SafeView(timeout=180)
+        async def refresh(current):
+            await finance_authorize(bot,current,guild,actor)
+            await current.response.defer(ephemeral=True,thinking=True)
+            projects=await bot.call("capt_day",guild,day)
+            identifiers={p["member"] for r in projects[0] if r["id"] in events for p in r["players"]}
+            profiles=[]
+            for identifier in identifiers:
+                try:
+                    profiles.append(await current.guild.fetch_member(identifier))
+                except discord.NotFound:
+                    continue
+            await bot.update_member_profiles(current.guild,members=profiles)
+            await preview_day(bot,current,day,guild,actor,events)
+        async def back(current):
+            await capt_day_menu(bot,current,day,guild,actor,frozenset(events))
+        add_button(view,"Синхронизировать профили",refresh)
+        add_button(view,"Назад",back)
+        return await wizard_reply(interaction,"\n".join(result["problems"][:8]),view)
+    async def confirm(current):
+        await finance_authorize(bot,current,guild,actor)
+        saved=await bot.call("capt_sheet_action",guild,actor,"draft",day=day,events=events,digest=result["digest"])
+        await capt_finance_panel(bot,current,saved["id"])
+    preview=result["text"][:1300]
+    await wizard_reply(interaction,f"К выплате: {result['total']:,} $. Создать черновик?\n"
+                       f"```\n{preview}```",ConfirmView(actor,confirm))
 
 
 FINANCE_STATES = {"draft":"Черновик","approved":"Утверждена","exported":"Экспортирована",

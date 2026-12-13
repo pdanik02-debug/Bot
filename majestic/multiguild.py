@@ -43,7 +43,7 @@ class MultiGuild:
             row = db.execute("SELECT notes FROM player_notes WHERE guild=? AND member=?", (guild,member)).fetchone()
             return row[0] if row else ""
 
-    def trash_operation(self, guild, ids, actor, action):
+    def trash_operation(self, guild, ids, actor, action, *, cancel_sheets=(), reason=""):
         if action not in ("trash", "restore", "purge", "delete"):
             raise ValueError("Неизвестное действие с историей.")
         if action in ("delete", "purge"):
@@ -51,7 +51,18 @@ class MultiGuild:
             self.backup(path.with_name(f"{path.name}.before-delete-{time.time_ns()}.sqlite3"))
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            for event in dict.fromkeys(ids):
+            ids=list(dict.fromkeys(ids))
+            if cancel_sheets:
+                from .capt_results import reason_text
+                reason=reason_text(reason)
+                bound={r["id"] for event in ids for r in db.execute("""SELECT s.id FROM capt_sheet_events i
+                       JOIN capt_sheets s ON s.id=i.sheet WHERE i.event=? AND i.reserved=1
+                       AND s.guild=? AND s.state IN ('approved','exported')""",(event,guild))}
+                if action!="delete" or bound!=set(cancel_sheets):
+                    raise ValueError("Связанные ведомости изменились. Повторите подтверждение.")
+                for sheet in sorted(bound):
+                    self._cancel_capt_sheet(db,guild,actor,sheet,reason)
+            for event in ids:
                 row = db.execute("""SELECT e.title,h.event IS NOT NULL AS hidden
                    FROM events e LEFT JOIN hidden_events h ON h.event=e.id
                    WHERE e.id=? AND e.guild=? AND e.state<>'active'
@@ -61,6 +72,11 @@ class MultiGuild:
                 settlement = self._capt_sheet_state(db,event)
                 if settlement in ("approved","exported") and action != "restore":
                     raise ValueError("Сначала отмените неоплаченную ведомость каптов.")
+                if settlement=="paid" and action in ("purge","delete"):
+                    db.execute("INSERT OR IGNORE INTO hidden_events VALUES(?)",(event,))
+                    db.execute("INSERT OR IGNORE INTO purged_events VALUES(?,?,?)",(event,guild,int(time.time())))
+                    self._log(db,guild,event,actor,f"Оплаченный капт скрыт, финансовый снимок сохранён · {row['title']}")
+                    continue
                 if action == "trash":
                     db.execute("INSERT INTO hidden_events VALUES(?)", (event,))
                     db.execute("INSERT OR REPLACE INTO trash_details VALUES(?,?,?)", (event,int(time.time()),actor))

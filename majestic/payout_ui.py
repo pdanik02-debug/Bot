@@ -1,0 +1,178 @@
+"""Windows calculator using the same settlement operations as Discord."""
+from pathlib import Path
+from uuid import uuid4
+
+from PySide6.QtCore import QSignalBlocker, QTimer, Qt
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit, QHBoxLayout, QWidget
+
+from .capt_ui import SHEET_STATES
+from .compact_stats import RoundAvatar
+
+
+class PayoutPages:
+    def payout_calculator(self):
+        from .ui import horizontal,label
+        guild=self.current_guild()
+        people=list(self.store.payout_candidates(guild))
+        dialog,form=self.form_dialog("Калькулятор выплат",size=(860,640))
+        values={}
+        for key,caption,initial in (("amount","Общая сумма","1000000"),("percent","Процент","35"),
+                                     ("comment","Причина","Премия")):
+            edit=QLineEdit(initial)
+            edit.setMaxLength(500 if key=="comment" else 25)
+            form.addRow(caption,edit)
+            values[key]=edit
+        search=QLineEdit()
+        search.setPlaceholderText("Ник или Static ID")
+        form.addRow(search)
+        selected=set()
+        summary=label("Выберите получателей.","title")
+        request=uuid4().hex
+        rows=[]
+        for p in people:
+            avatar=RoundAvatar((p["nickname"] or "—")[:1].upper(),objectName="avatar")
+            avatar.setFixedSize(34,34)
+            self.show_avatar(avatar,p["avatar"])
+            rows.append(("",avatar,p["nickname"] or "Без имени",p["static_id"] or "Не указан"))
+        table=self.detail_table(("Выбор","Фото","Игрок","Static ID"),rows,accessible_name="Получатели независимой выплаты")
+        for index in range(len(rows)):
+            table.item(index,0).setCheckState(Qt.CheckState.Unchecked)
+        form.addRow(table)
+        form.addRow(summary)
+
+        def payload():
+            return {key:edit.text() for key,edit in values.items()}|{"members":sorted(selected)}
+
+        def calculate():
+            if not selected:
+                summary.setText("Выберите получателей.")
+                return
+            try:
+                result=self.store.payout_preview(guild,**payload())
+            except ValueError as error:
+                summary.setText(str(error))
+                return
+            summary.setText(f"Фонд {result['fund']} $ · Каждому {result['each']} $ · Получателей {len(selected)}\n"
+                            f"Остаток фонда {result['fund_remainder']} $ · Остаток суммы {result['remainder']} $\n"
+                            +"\n".join(result["problems"][:5]))
+        timer=QTimer(dialog,interval=300,singleShot=True)
+        timer.timeout.connect(calculate)
+        def changed(item):
+            if item.column()==0:
+                member=people[item.row()]["member"]
+                if item.checkState()==Qt.CheckState.Checked:
+                    selected.add(member)
+                else:
+                    selected.discard(member)
+                timer.start()
+        table.itemChanged.connect(changed)
+        for edit in values.values():
+            edit.textChanged.connect(lambda _:timer.start())
+        def filter_rows(term):
+            for index,p in enumerate(people):
+                haystack=f"{p['nickname']} {p['static_id']}".casefold()
+                table.setRowHidden(index,not all(word in haystack for word in term.casefold().split()))
+        search.textChanged.connect(filter_rows)
+        def all_members(enabled):
+            selected.clear()
+            if enabled:
+                selected.update(p["member"] for p in people)
+            with QSignalBlocker(table):
+                for index in range(len(rows)):
+                    table.item(index,0).setCheckState(Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked)
+            calculate()
+
+        tools=QWidget()
+        buttons=QHBoxLayout(tools)
+        buttons.setContentsMargins(0,0,0,0)
+        buttons.addWidget(self.button("Выбрать всех",lambda:all_members(True)))
+        buttons.addWidget(self.button("Снять выбор",lambda:all_members(False)))
+        form.addRow(tools)
+        def preview():
+            params=payload()
+            try:
+                result=self.store.payout_preview(guild,**params)
+            except ValueError as error:
+                return self.warn(error)
+            if result["problems"]:
+                return self.warn("\n".join(result["problems"][:8]))
+            if self.payout_snapshot(result,approve=True):
+                self.network(lambda worker:worker.desktop_payout(guild,"draft",operation=request,
+                             digest=result["digest"],parameters=params),
+                             lambda row:(dialog.accept(),self.payout_item(guild,row["id"])),operation="Черновик выплаты")
+        footer=horizontal(dialog.layout())
+        footer.addWidget(self.button("История выплат",lambda:self.payout_history_dialog(guild)))
+        footer.addWidget(self.button("Предпросмотр TXT",preview,True))
+        dialog.exec()
+
+    def payout_snapshot(self,result,*,approve=False):
+        from .ui import label
+        dlg,form=self.form_dialog("Предпросмотр TXT",size=(750,560))
+        form.addRow(label(f"{result['comment']} · Фонд {result['fund']} $ · Каждому {result['each']} $","title"))
+        form.addRow(label(f"Остаток фонда {result['fund_remainder']} $ · Остаток суммы {result['remainder']} $","muted"))
+        form.addRow(self.detail_table(("Игрок","Static ID","К выплате"),
+                    [(r["nickname"],r["static_id"],result["each"]) for r in result["recipients"]],
+                    accessible_name="Утверждаемые получатели"))
+        form.addRow(label("\n".join(result["text"].splitlines()[:6]),"muted"))
+        if approve:
+            return self.accept(dlg,form,ok="Сохранить черновик")
+        dlg.exec()
+        return False
+
+    def payout_history_dialog(self,guild,offset=0):
+        from .ui import horizontal,label
+        dialog,form=self.form_dialog("История самостоятельных выплат",size=(815,550))
+        rows=list(self.store.payout_history(guild,offset))
+        if rows:
+            form.addRow(self.detail_table(("№","Дата","Причина","Автор","Сумма","Статус"),
+                [(r["id"],self.local_date(r["stamp"]).strftime("%d.%m.%Y %H:%M"),r["comment"],r["actor"],
+                  r["total"],SHEET_STATES[r["state"]]) for r in rows[:25]],accessible_name="История выплат",
+                open_row=lambda i:self.payout_item(guild,rows[i]["id"])))
+        else:
+            form.addRow(label("Записей пока нет.","muted"))
+        footer=horizontal(dialog.layout())
+        for title,delta,visible in (("Назад",-25,offset>0),("Далее",25,len(rows)>25)):
+            if visible:
+                footer.addWidget(self.button(title,lambda step=delta:(dialog.accept(),self.payout_history_dialog(guild,offset+step))))
+        dialog.exec()
+
+    def payout_item(self,guild,number):
+        from .ui import label
+        item=self.store.payout_record(guild,number)
+        state=item["state"]
+        dialog,form=self.form_dialog(f"Выплата №{number}",size=(570,445))
+        form.addRow(label(f"{SHEET_STATES[state]} · {item['snapshot']['total']} $","title"))
+        form.addRow(label("Экспорт сохраняет файл. Подтверждайте оплату после перевода.","muted"))
+        form.addRow(self.button("Детализация",lambda:self.payout_snapshot(item["snapshot"])))
+
+        def apply(action):
+            path=""
+            reason=""
+            if action=="export":
+                if state!="approved" and not self.confirm_dialog("Повторный TXT","Не оплачивайте сохранённый TXT повторно. Скачать копию?"):
+                    return
+                path,_=QFileDialog.getSaveFileName(dialog,"Сохранить TXT",f"payout-{number}.txt","Текст (*.txt)")
+                if not path:
+                    return
+            elif action in ("pay","cancel"):
+                reason,ok=QInputDialog.getText(dialog,"Подтверждение","Причина или подтверждение оплаты")
+                if not ok or not reason.strip():
+                    return
+            elif not self.confirm_dialog("Утверждение","Зафиксировать этот состав и сумму?"):
+                return
+            def done(result):
+                if path:
+                    try:
+                        with Path(path).open("xb") as file:
+                            file.write(result["snapshot"]["text"].encode("utf-8"))
+                    except OSError:
+                        self.warn("Файл не записан. Выберите другое имя или скачайте сохранённую копию.")
+                dialog.accept()
+            self.network(lambda worker:worker.desktop_payout(guild,action,number=number,reason=reason),done,
+                         operation="Самостоятельная выплата")
+
+        for key,title,states in (("approve","Утвердить",("draft",)),("export","Скачать TXT",("approved","exported","paid")),
+                ("pay","Подтвердить оплату",("exported",)),("cancel","Отменить",("draft","approved","exported"))):
+            if state in states:
+                form.addRow(self.button(title,lambda op=key:apply(op),key in ("approve","export")))
+        dialog.exec()

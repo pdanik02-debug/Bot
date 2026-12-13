@@ -311,6 +311,16 @@ class ServicePanel(SafeView):
                 from .capt_discord import CaptFinanceForm
                 await interaction.response.send_modal(CaptFinanceForm(bot))
             add_button(self,"Дневные выплаты каптов",day,custom_id="cramer:finance:capt-day")
+            async def calculator(interaction):
+                await validate_panel(bot,interaction,"finance")
+                from .payout_discord import Calculator
+                await Calculator(bot,interaction).show(interaction)
+            async def rate(interaction):
+                await validate_panel(bot,interaction,"finance")
+                from .payout_discord import rate_form
+                await rate_form(bot,interaction)
+            add_button(self,"Калькулятор выплат",calculator,custom_id="cramer:finance:calculator")
+            add_button(self,"Настройки ставки",rate,custom_id="cramer:finance:rate")
         else:
             async def apply(interaction):
                 await validate_panel(bot,interaction,"recruitment")
@@ -332,7 +342,7 @@ async def validate_panel(bot,interaction,kind):
 
 
 def service_embed(kind, config):
-    title,description=("CRAMER | FINANCE","💰 **Калькулятор выплат**\nВыберите завершённое мероприятие.")
+    title,description=("CRAMER | FINANCE","**Финансовая панель**\nОбычные сборы · Капты · Самостоятельные выплаты. Нажмите действие ниже.")
     if kind=="recruitment":
         title,description=("CRAMER | RECRUITMENT",config.get("description") or
                            "Хочешь стать частью семьи? Заполни анкету. Фотография игрового персонажа обязательна.")
@@ -702,6 +712,39 @@ class ReviewPanel(SafeView):
 
 
 def register_services(bot):
+    @bot.tree.command(name="финансы",description="Закрытое меню выплат Cramer")
+    @app_commands.guild_only()
+    async def finance(interaction:discord.Interaction):
+        from .payout_discord import Calculator
+        from .capt_discord import CaptFinanceForm, finance_authorize
+        config=await permission(bot,interaction,"finance")
+        if not config.get("channel") or interaction.channel_id!=config["channel"]:
+            raise ValueError("Откройте эту команду в настроенном закрытом канале выплат.")
+        private_channel(interaction.channel,interaction.guild,set(config.get("roles",[])),"выплат")
+        guild,actor=interaction.guild_id,interaction.user.id
+        view=SafeView(timeout=180)
+        def general(action):
+            async def open_events(current):
+                await finance_authorize(bot,current,guild,actor)
+                await finance_events_menu(bot,current,action)
+            return open_events
+        async def day(current):
+            await finance_authorize(bot,current,guild,actor)
+            await current.response.send_modal(CaptFinanceForm(bot))
+        async def calculator(current):
+            await finance_authorize(bot,current,guild,actor)
+            await Calculator(bot,current).show(current)
+        async def history(current):
+            await finance_authorize(bot,current,guild,actor)
+            await Calculator(bot,current).history(current)
+        add_button(view,"Премия за сбор",general("bonus"))
+        add_button(view,"Контракты",general("contract"))
+        add_button(view,"Дневные капты",day)
+        add_button(view,"Калькулятор",calculator)
+        add_button(view,"История калькулятора",history)
+        rate=(await bot.call("settings",guild))["capt_rate"]
+        await wizard_reply(interaction,f"**Финансы Cramer** · Глобальная ставка капта: {rate:,} $",view)
+
     @bot.tree.command(name="анкета_фото",description="Отправить заполненную заявку с фотографией персонажа")
     @app_commands.guild_only()
     async def application_photo(interaction:discord.Interaction, фото:discord.Attachment):
