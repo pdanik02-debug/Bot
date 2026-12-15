@@ -203,6 +203,11 @@ class FamilyBot(commands.Bot):
             if guild.chunked and not guild.unavailable:
                 await self.sync_rank_members(guild)
             await self.update_member_profiles(guild)
+            from .service_discord import refresh_recruitment_panel
+            try:
+                await refresh_recruitment_panel(self,guild)
+            except (discord.HTTPException,OSError,ValueError):
+                LOG.warning("Не удалось обновить сохранённую панель рекрутинга на сервере %s",guild.id)
         try:
             if self.test_guild is None:
                 await self.tree.sync()
@@ -379,13 +384,18 @@ class FamilyBot(commands.Bot):
                 if p:=results.get(player["member"]):
                     player.update(kills=p["kills"],static_id=p["historic_static"] or player["static_id"])
             opened=bool(capt["outcome"] and not capt["approved"] and not capt["sheet_state"] and not capt["legacy_paid"])
-            description=OUTCOMES.get(capt["outcome"],"Ожидает исхода")+(" · Приём киллов открыт" if opened else " · Приём киллов закрыт")
+            description=OUTCOMES.get(capt["outcome"],"Ожидает исхода")+(" · Приём результатов открыт" if opened else " · Регистрация закрыта")
+            if capt["damage_rate"] is not None and capt["outcome"]:
+                description += (f"\nУчастники: {sum(not p['reserved'] for p in players)} · Отметились: {len(results)}"
+                                f"\nКиллы: {sum(p['kills'] or 0 for p in results.values())} · "
+                                f"Урон: {sum(p['damage'] or 0 for p in results.values()):,} · Начислено: "
+                                f"{sum(p['amount'] for p in results.values()):,} $")
             view=CaptView(self,event["id"],disabled=not opened)
         if view:
             add_roster_button(view,self,event["id"])
         embed=event_embed(event,config|{"named_roster":True},players,style)
         if description:
-            embed.add_field(name="Результат капта",value=description,inline=False)
+            embed.add_field(name="CRAMER | КАПТ ЗАВЕРШЁН" if capt["outcome"] else "Результат капта",value=description,inline=False)
         return {"embed":embed,"view":view,"content":status_text(style,kind)}
 
     async def embed(self, event):
@@ -710,7 +720,9 @@ def register(bot):
         known=capt["win"]+capt["loss"]
         win_rate=percentage(capt["win"]/known if known else None)
         card.add_field(name="Результаты каптов",value=f"Победы {capt['win']} · Поражения {capt['loss']} · "
-                       f"Побед {win_rate} · Без исхода {capt['unknown']}\nКиллы {capt['kills']} · В победах {capt['winning_kills']}",inline=False)
+                       f"Побед {win_rate} · Без исхода {capt['unknown']}\nКиллы {capt['kills']} · В победах {capt['winning_kills']}\n"
+                       f"Урон {capt['damage'] if capt['damage_records'] else 'нет данных'} · Начислено {capt['accrued']:,} $",
+                       inline=False)
         await interaction.response.send_message(embed=card, ephemeral=True)
 
     @tree.command(name="настройки", description="Настроить сервер и проверить разрешения бота")

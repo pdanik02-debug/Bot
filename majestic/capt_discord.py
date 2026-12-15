@@ -1,8 +1,8 @@
 """Discord capture dialogs and fresh authorization for persistent components."""
 import discord
 
-from .capt_results import OUTCOMES
-from .control import SafeModal, SafeView, add_button, reply, wizard_reply
+from .capt_results import OUTCOMES, combat_number
+from .control import SafeModal, SafeView, add_button, card, reply, wizard_reply
 
 
 async def reviewer(bot, interaction):
@@ -36,13 +36,113 @@ async def finish_menu(bot, interaction, event, *, historical=False):
                 row = await bot.checked_event(current,event["id"],manage=True)
                 if not await bot.can_manage(current,row["organizer"]):
                     raise ValueError("Завершить капт может его коллер или руководство.")
-                await bot.call("finish_capt",current.guild_id,event["id"],current.user.id,outcome)
-                bot.dirty.add(event["id"])
-                await wizard_reply(current,"Исход сохранён. Приём киллов открыт.")
+                await CaptCompletion(bot,current,event["id"],outcome).show(current)
         return run
     for outcome,title in OUTCOMES.items():
         add_button(view,title,choose(outcome),discord.ButtonStyle.success if outcome=="win" else discord.ButtonStyle.danger)
-    await wizard_reply(interaction,"Выберите итог капта. Отмена не считается поражением.",view)
+    await wizard_reply(interaction,None,view,embed=card("ЗАВЕРШЕНИЕ КАПТА","Выберите победу или поражение."))
+
+
+class CombatInput(SafeModal,title="Результат игрока"):
+    kills=discord.ui.TextInput(label="Киллы",required=False,max_length=7)
+    damage=discord.ui.TextInput(label="Урон",required=False,max_length=10)
+
+    def __init__(self,session,member,player,page):
+        super().__init__()
+        self.session,self.member,self.page=session,member,page
+        self.revision=session.revision
+        self.kills.default=str(player["kills"]) if player["kills"] else None
+        self.damage.default=str(player["damage"]) if player["damage"] else None
+
+    async def on_submit(self,interaction):
+        await self.session.check(interaction,self.revision)
+        self.session.entries[self.member]=(combat_number(self.kills.value,1_000_000),combat_number(self.damage.value))
+        await self.session.show(interaction,self.page)
+
+
+class CaptCompletion:
+    def __init__(self,bot,interaction,event,outcome):
+        self.bot,self.event,self.outcome=bot,event,outcome
+        self.scope=interaction.guild_id,interaction.user.id
+        self.entries={}
+        self.revision=0
+        self.finished=False
+
+    async def check(self,interaction,revision):
+        if (interaction.guild_id,interaction.user.id)!=self.scope or self.finished or revision!=self.revision:
+            raise ValueError("Откройте актуальное меню завершения капта.")
+        row=await self.bot.checked_event(interaction,self.event,manage=True)
+        if not await self.bot.can_manage(interaction,row["organizer"]):
+            raise ValueError("Завершить капт может его коллер или руководство.")
+        if self.finished or revision!=self.revision:
+            raise ValueError("Меню капта уже изменилось.")
+
+    async def show(self,interaction,page=0,*,summary=False):
+        guild,actor=self.scope
+        revision=self.revision
+        await self.check(interaction,revision)
+        result=await self.bot.call("capt_finish_preview",guild,self.event,self.outcome,self.entries)
+        if revision!=self.revision:
+            return
+        self.revision+=1
+        revision=self.revision
+        players=result["players"]
+        pages=max(1,(len(players)+4)//5)
+        page=min(page,pages-1)
+        visible=players[page*5:(page+1)*5]
+        totals=f"Киллы {sum(p['kills'] for p in players)} · Урон {sum(p['damage'] for p in players):,} · Выплаты {result['total']:,} $"
+        embed=card("ПРЕДПРОСМОТР ВЫПЛАТ" if summary else "РЕЗУЛЬТАТЫ ИГРОКОВ",
+                   f"{OUTCOMES[self.outcome]} · Отметились {len(players)} · Страница {page+1}/{pages}\n"
+                   f"{totals}\nПустые поля считаются нулём.")
+        for player in visible:
+            embed.add_field(name=player["name"][:150],inline=False,
+                            value=f"Static ID: {player['static_id'] or 'нет'} · Киллы {player['kills']} · "
+                                  f"Урон {player['damage']:,} · {player['amount']:,} $")
+        view=SafeView(timeout=480)
+
+        def turn(target,preview=summary):
+            async def move(current):
+                await self.check(current,revision)
+                await self.show(current,target,summary=preview)
+            return move
+
+        if visible and not summary:
+            select=discord.ui.Select(placeholder="Выбрать игрока", options=[
+                discord.SelectOption(label=p["name"][:100],description=f"Static ID: {p['static_id'] or 'нет'}",
+                                     value=str(p["member"])) for p in visible])
+            async def edit(current):
+                await self.check(current,revision)
+                player=next(p for p in visible if str(p["member"])==select.values[0])
+                await current.response.send_modal(CombatInput(self,player["member"],player,page))
+            select.callback=edit
+            view.add_item(select)
+        if page:
+            add_button(view,"‹ Назад",turn(page-1))
+        if page+1<pages:
+            add_button(view,"Далее ›",turn(page+1))
+        if summary:
+            async def finish(current):
+                await self.check(current,revision)
+                self.finished=True
+                try:
+                    await self.bot.call("complete_capt_results",guild,self.event,actor,self.outcome,self.entries,digest=result["digest"])
+                except (ValueError,OSError):
+                    self.finished=False
+                    raise
+                self.bot.dirty.add(self.event)
+                await wizard_reply(current,"Капт завершён. Результаты сохранены, публичная карточка обновляется.",
+                                   embed=card("КАПТ ЗАВЕРШЁН",f"{OUTCOMES[self.outcome]} · {totals}"))
+            add_button(view,"Изменить",turn(page,False))
+            add_button(view,"Подтвердить завершение",finish,discord.ButtonStyle.success)
+        else:
+            add_button(view,"Предпросмотр выплат",turn(page,True),discord.ButtonStyle.primary)
+            async def outcome(current):
+                await self.check(current,revision)
+                self.finished=True
+                row=await self.bot.checked_event(current,self.event,manage=True)
+                await finish_menu(self.bot,current,row)
+            add_button(view,"К выбору исхода",outcome)
+        await wizard_reply(interaction,None,view,embed=embed)
 
 
 class CaptEdit(SafeModal):
@@ -54,10 +154,16 @@ class CaptEdit(SafeModal):
         self.bot,self.event,self.action,self.revision,self.member,self.value = bot,event,action,revision,member,value
         self.number = None
         self.reason = None
+        self.damage = None
         if action in ("submit","correct","rate"):
             self.number = discord.ui.TextInput(label="Ставка за килл" if action=="rate" else "Киллы",max_length=10,
                                                default=str(value) if value is not None else None)
             self.add_item(self.number)
+            if action in ("submit","correct","rate"):
+                self.number.required = action=="rate"
+                self.damage=discord.ui.TextInput(label="Ставка за 500 урона" if action=="rate" else "Урон",
+                                                required=False,max_length=10)
+                self.add_item(self.damage)
         if action != "submit":
             self.reason = discord.ui.TextInput(label="Причина", style=discord.TextStyle.paragraph,max_length=500)
             self.add_item(self.reason)
@@ -72,16 +178,25 @@ class CaptEdit(SafeModal):
         value = self.value
         if self.number:
             raw = self.number.value.strip()
-            if not raw.isascii() or not raw.isdecimal():
-                raise ValueError("Введите целое неотрицательное число.")
-            value = int(raw)
+            value=combat_number(raw,1_000_000_000 if action=="rate" else 1_000_000)
         reason = self.reason.value if self.reason else ""
         if action == "outcome":
             await bot.call("finish_capt",interaction.guild_id,event,interaction.user.id,value,historical=True,reason=reason)
         else:
+            fields={}
+            if self.damage:
+                detail=await bot.call("capt_detail",interaction.guild_id,event)
+                if detail["damage_rate"] is not None:
+                    if action=="rate":
+                        if self.damage.value.strip():
+                            fields["damage_rate"]=combat_number(self.damage.value)
+                    else:
+                        fields["damage"]=combat_number(self.damage.value)
+                elif self.damage.value.strip():
+                    raise ValueError("Для исторического капта действует прежняя формула выплат.")
             await bot.call("capt_change",interaction.guild_id,event,interaction.user.id,action,expected=self.revision,
                            member=interaction.user.id if action=="submit" else self.member,value=value,reason=reason,
-                           entry_revision=self.entry_revision)
+                           entry_revision=self.entry_revision,**fields)
         bot.dirty.add(event)
         if action == "submit":
             await bot.personal_status(interaction,event,"Киллы сохранены.")

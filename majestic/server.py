@@ -108,7 +108,7 @@ class Server(DiscordDesktopActions):
             allowed = {"read": READS, "write": WRITES, "discord": ACTIONS}.get(kind, ())
             if method not in allowed:
                 raise ValueError("Операция API недоступна.")
-            if method == "update_settings" and {"capt_review_roles","capt_rate"}.intersection(kwargs):
+            if method == "update_settings" and {"capt_review_roles","capt_rate","capt_damage_rate"}.intersection(kwargs):
                 raise ValueError("Роли и ставки каптов сохраняются через настройки с проверкой Discord.")
             if self.test_profile and (kind == "write" or method.startswith(("capt_","payout_","desktop_capt","desktop_payout")) or method=="attendance_summary"):
                 guild = args[0] if args else kwargs.get("guild")

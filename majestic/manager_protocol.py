@@ -3,6 +3,11 @@ import json
 import re
 import subprocess
 
+def silent_process_options():
+    """Skip console creation for background OpenSSH and related tools on Windows."""
+    return {"creationflags":subprocess.CREATE_NO_WINDOW} if hasattr(subprocess,"CREATE_NO_WINDOW") else {}
+
+
 OPERATIONS = frozenset({"overview", "release", "stage", "backups", "backup", "verify", "download",
                         "logs", "plan", "activate", "rollback"})
 
@@ -27,7 +32,8 @@ class ManagerConnection:
         try:
             result = subprocess.run(self.arguments, input=payload, stdout=output or subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, timeout=480 if operation in
-                                    ("activate","rollback","stage","backup","download","verify") else 35, check=False)
+                                    ("activate","rollback","stage","backup","download","verify") else 35, check=False,
+                                    **silent_process_options())
         except (OSError, subprocess.TimeoutExpired):
             raise ValueError("SSH недоступен или превышено время ожидания. Проверьте хост, ключ и состояние операции.") from None
         if result.returncode != 0:

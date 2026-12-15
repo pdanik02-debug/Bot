@@ -39,11 +39,9 @@ def capture(destination,width,height):
                 store.signup(item,player,str(player),[91])
                 store.checkin(item,player,now=start)
             if outcome:
-                store.finish_capt(guild,item,1,outcome)
-                for player,count in ((1,3),(2,2)):
-                    config = store.capt_detail(guild,item)
-                    store.capt_change(guild,item,player,"submit",expected=config["revision"],member=player,value=count)
-                store.capt_change(guild,item,1,"approve",expected=store.capt_detail(guild,item)["revision"])
+                results={1:(3,900),2:(0,1500)}
+                draft=store.capt_finish_preview(guild,item,outcome,results)
+                store.complete_capt_results(guild,item,1,outcome,results,digest=draft["digest"])
             return item
         win = event("Вечерний капт","win")
         loss = event("Дневной капт","loss")
@@ -80,6 +78,7 @@ def capture(destination,width,height):
         window.go("Финансы")
         modal("01-daily-payments",window.capt_day_dialog)
         modal("02-finish",lambda:window.capt_finish_dialog(guild,active))
+        modal("09-enter-results",lambda:window.capt_finish_results(guild,active,store.capt_finish_preview(guild,active,"win"),lambda:None))
         modal("03-review",lambda:window.capt_review_dialog(guild,win))
         window.go("Статистика")
         window.stats_event_type.setCurrentIndex(1)

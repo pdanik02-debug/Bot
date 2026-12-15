@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import time
 
-from .capt_results import TXT_HEADER, reason_text, whole
+from .capt_results import TXT_HEADER, capt_payment, reason_text, whole
 
 
 def fingerprint(value):
@@ -170,9 +170,11 @@ class Payouts:
             self._log(db,guild,None,actor,f"Самостоятельная выплата №{number}: {state} → {target} · {reason}")
             return self._manual_saved(db,guild,number)|{"repeated":False}
 
-    def _rate_plan(self,db,guild,rate,overrides):
+    def _rate_plan(self,db,guild,rate,overrides,damage_rate=None):
         rate=whole(rate,10**9,"Укажите целую ставку от 0 до 1 000 000 000.")
         old=self._capt_rate(db,guild)
+        old_damage=self._damage_rate(db,guild)
+        damage_rate=old_damage if damage_rate is None else whole(damage_rate,1_000_000_000,"Некорректная ставка за урон.")
         events=[]
         exceptions=[]
         for row in db.execute("""SELECT e.*,r.rate,r.individual,r.outcome,r.approved,r.revision FROM capt_results r
@@ -186,20 +188,25 @@ class Payouts:
                 exceptions.append({"event":row["id"],"title":row["title"],"rate":row["rate"]})
                 if not overrides:
                     continue
-            if row["rate"]!=rate or row["individual"]:
-                details=self._capt_details(db,row)
+            details=self._capt_details(db,row)
+            damage_target=damage_rate if details["damage_rate"] is not None else None
+            if row["rate"]!=rate or row["individual"] or details["damage_rate"]!=damage_target:
                 kills=sum(p["kills"] or 0 for p in details["players"] if row["approved"])
                 events.append(dict(event=row["id"],title=row["title"],rate=row["rate"],revision=row["revision"],
-                                   kills=kills,sheet=details["sheet_id"],sheet_state=details["sheet_state"]))
+                                   kills=kills,sheet=details["sheet_id"],sheet_state=details["sheet_state"],
+                                   damage_old=details["damage_rate"],damage_target=damage_target,
+                                   before=sum(p["amount"] for p in details["players"]) if row["approved"] else 0,
+                                   after=sum(capt_payment(row["outcome"],p["kills"],p["damage"],rate,damage_target)[0]
+                                             for p in details["players"]) if row["approved"] else 0))
         blocked=sorted({row["sheet"] for row in events if row["sheet"]})
-        return dict(old=old,rate=rate,events=events,exceptions=exceptions,sheets=blocked,
-                    before=sum(e["rate"]*e["kills"] for e in events),after=sum(rate*e["kills"] for e in events),
-                    digest=fingerprint([guild,old,rate,overrides,events,exceptions]))
+        return dict(old=old,rate=rate,old_damage=old_damage,damage_rate=damage_rate,events=events,exceptions=exceptions,sheets=blocked,
+                    before=sum(e["before"] for e in events),after=sum(e["after"] for e in events),
+                    digest=fingerprint([guild,old,rate,old_damage,damage_rate,overrides,events,exceptions]))
 
-    def capt_rate_preview(self,guild,rate,overrides=False):
+    def capt_rate_preview(self,guild,rate,overrides=False,damage_rate=None):
         with self.db() as db:
             db.execute("BEGIN")
-            return self._rate_plan(db,guild,rate,overrides)
+            return self._rate_plan(db,guild,rate,overrides,damage_rate)
 
     def _cancel_capt_sheet(self,db,guild,actor,sheet,reason):
         saved=self._capt_get_sheet(db,guild,sheet)
@@ -209,11 +216,11 @@ class Payouts:
         db.execute("UPDATE capt_sheet_events SET reserved=0 WHERE sheet=?",(sheet,))
         self._log(db,guild,None,actor,f"Ведомость №{sheet} отменена. Прежний TXT недействителен. {reason}")
 
-    def capt_rate_apply(self,guild,actor,rate,*,digest,reason,overrides=False,cancel_sheets=False,roles=None):
+    def capt_rate_apply(self,guild,actor,rate,*,digest,reason,overrides=False,cancel_sheets=False,roles=None,damage_rate=None):
         reason=reason_text(reason)
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            plan=self._rate_plan(db,guild,rate,overrides)
+            plan=self._rate_plan(db,guild,rate,overrides,damage_rate)
             if plan["digest"]!=digest:
                 raise ValueError("Ставки или ведомости изменились. Откройте свежий предпросмотр.")
             if plan["sheets"] and not cancel_sheets:
@@ -223,12 +230,16 @@ class Payouts:
             row=db.execute("SELECT data FROM settings WHERE guild=?",(guild,)).fetchone()
             settings=json.loads(row[0]) if row else {}
             settings["capt_rate"]=rate
+            settings["capt_damage_rate"]=plan["damage_rate"]
             if roles is not None:
                 settings["capt_review_roles"]=roles
             db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",(guild,json.dumps(settings)))
             for item in plan["events"]:
                 db.execute("UPDATE capt_results SET rate=?,individual=0,revision=revision+1,needs_sync=1 WHERE event=?",
                            (rate,item["event"]))
-                self._capt_log(db,guild,item["event"],actor,"Применена глобальная ставка",old=item["rate"],new=rate,reason=reason)
-            self._log(db,guild,None,actor,f"Глобальная ставка каптов: {plan['old']} → {rate} · {reason}")
+                if item["damage_target"] is not None:
+                    db.execute("UPDATE rc3_capt_policy SET damage_rate=? WHERE event=?",(item["damage_target"],item["event"]))
+                self._capt_log(db,guild,item["event"],actor,"Применена глобальная ставка",
+                               old=[item["rate"],item["damage_old"]],new=[rate,item["damage_target"]],reason=reason)
+            self._log(db,guild,None,actor,f"Глобальные ставки каптов: {plan['old']} → {rate} за килл; {plan['old_damage']} → {plan['damage_rate']} за урон · {reason}")
             return plan

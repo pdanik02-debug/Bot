@@ -21,19 +21,27 @@ def card(title, text):
     return discord.Embed(title=f"CRAMER | {title}", description=text, color=RED)
 
 
-async def wizard_reply(interaction, text, view=None):
+async def wizard_reply(interaction, text, view=None, *, embed=None, file=None):
+    payload={"content":text,"view":view,"allowed_mentions":QUIET}
+    if embed is not None:
+        payload["embed"]=embed
     flags = getattr(getattr(interaction, "message", None), "flags", None)
     if getattr(flags, "ephemeral", False):
         try:
             if not interaction.response.is_done():
-                await interaction.response.edit_message(content=text, view=view, allowed_mentions=QUIET)
+                await interaction.response.edit_message(**payload, **({"attachments":[file] if file else []} if embed is not None else {}))
                 return
             if interaction.response.type == discord.InteractionResponseType.deferred_message_update:
-                await interaction.edit_original_response(content=text, view=view, allowed_mentions=QUIET)
+                await interaction.edit_original_response(**payload, **({"attachments":[file] if file else []} if embed is not None else {}))
                 return
         except discord.NotFound:
             pass
-    await reply(interaction, text, view)
+    if embed is None and file is None:
+        return await reply(interaction, text, view)
+    sender=interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
+    if file:
+        payload["file"]=file
+    await sender(**payload,ephemeral=True)
 
 
 async def reply(interaction, text, view=None):
@@ -259,13 +267,13 @@ def notification_roles(guild, identifiers, channel, bot, settings):
     return roles
 
 
-async def create_event(bot, interaction, data, config):
+async def create_event(bot, interaction, data, config, *, channel_id=None, request=None, preferences=None, capt_rates=None):
     await guard(bot, interaction)
     guild = interaction.guild
     settings = await bot.call("settings", guild.id)
     from .channels import configured_text_channel
     target = "capt" if data.get("event_type") == "capt" else "public"
-    public = await configured_text_channel(bot, guild, settings["channels"].get(target), target)
+    public = await configured_text_channel(bot,guild,channel_id or settings["channels"].get(target),target)
     notification_roles(guild, config.get("extras", {}).get("notification_roles", []), public, bot, settings)
     if config.get("voice") and not isinstance(guild.get_channel(config["voice"]), (discord.VoiceChannel, discord.StageChannel)):
         raise ValueError("Выбранный голосовой канал недоступен этому серверу.")
@@ -277,6 +285,8 @@ async def create_event(bot, interaction, data, config):
     if not guild.chunked:
         await guild.chunk()
     allowed = set(config["roles"])
+    if any(not (item:=guild.get_role(key)) or item.is_default() or item.is_bot_managed() for key in allowed):
+        raise ValueError("Одна из сохранённых ролей доступа недоступна. Проверьте настройки.")
     family = set(settings.get("family_roles", [])) - {guild.id}
     members = [(m.id, m.display_name) for m in guild.members if not m.bot and not m.pending
                and (not allowed or allowed.intersection(item.id for item in m.roles))
@@ -285,14 +295,14 @@ async def create_event(bot, interaction, data, config):
     member_roles = {member.id: [role.id for role in member.roles] for member in guild.members if member.id in eligible}
     number = await bot.call("create", guild=guild.id, channel=public.id, organizer=interaction.user.id,
                             role=role.id if role else 0, members=members, member_roles=member_roles,
-                            registration=config, **data)
+                            registration=config,request=request,preferences=preferences,capt_rates=capt_rates,**data)
     await audit(bot, interaction, number, "Создан сбор")
     try:
         await publish(bot, number, public, role, settings)
     except (discord.HTTPException, OSError):
-        await reply(interaction, f"Сбор №{number} сохранён. Проверьте канал и используйте /опубликовать_сбор.")
+        await wizard_reply(interaction, None, embed=card("МЕРОПРИЯТИЕ СОХРАНЕНО", f"№{number}. Проверьте канал и используйте /опубликовать_сбор."))
         return
-    await reply(interaction, f"«{data['title']}» опубликован в {public.mention}.")
+    await wizard_reply(interaction,None,embed=card("ОПУБЛИКОВАНО",f"«{data['title']}» опубликован в {public.mention}."))
 
 
 async def audit(bot, interaction, number, label, *, history=False):

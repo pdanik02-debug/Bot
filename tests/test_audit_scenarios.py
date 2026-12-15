@@ -182,7 +182,7 @@ class AuditScenarios(unittest.TestCase):
                     await interaction.response_view().children[0].callback(confirmed)
                 event, = self.store.events(100)
                 self.assertFalse(event["message"])
-                self.assertIn("сохранён", confirmed.followup.send.call_args.args[0])
+                self.assertIn("СОХРАНЕНО",confirmed.followup.send.call_args.kwargs["embed"].title)
 
                 forbidden = discord.Forbidden(Obj(status=403, reason="Forbidden"), {"message": "test"})
                 error = Interaction(self.guild, self.admin)

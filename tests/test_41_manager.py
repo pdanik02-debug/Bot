@@ -40,6 +40,16 @@ class ManagerTests(unittest.TestCase):
         (folder/".cramer-manager.json").write_text(json.dumps({"tag":tag,"staging":"PASS","schema":19}))
         return folder
 
+    def test_old_and_new_backup_status_persists(self):
+        from scripts.server_backup import bundle
+        old=bundle(self.manager.database,self.manager.backup_dir)
+        self.assertIsNone(self.manager.backups()[0].get("restore"))
+        self.manager.verify(old.name)
+        new=self.manager.backup()
+        rows={item["file"]:item for item in self.manager.backups()}
+        self.assertEqual(rows[old.name]["restore"],"PASS")
+        self.assertEqual(rows[new["file"]]["restore"],"PASS")
+
     def test_operation_allowlist_and_ssh_host_key(self):
         cmd=ssh_arguments("operator@example.test",22)
         self.assertIn("StrictHostKeyChecking=yes",cmd)

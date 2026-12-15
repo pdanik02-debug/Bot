@@ -235,25 +235,26 @@ async def rate_form(bot,interaction):
         await bot.require_owner(session.actor)
     await owner(interaction)
     enabled=await bot.call("settings",session.guild)
-    async def preview(current,rate,reason,overrides):
+    async def preview(current,rate,damage,reason,overrides):
         await owner(current)
-        if not rate.isascii() or not rate.isdecimal() or overrides.casefold().strip() not in ("да","нет"):
+        if not rate.isascii() or not rate.isdecimal() or not damage.isascii() or not damage.isdecimal() or overrides.casefold().strip() not in ("да","нет"):
             raise ValueError("Введите ставку целым числом, для исключений выберите да или нет.")
         include=overrides.casefold().strip()=="да"
-        plan=await bot.call("capt_rate_preview",session.guild,int(rate),include)
+        plan=await bot.call("capt_rate_preview",session.guild,int(rate),include,int(damage))
         async def apply(confirmed):
             await owner(confirmed)
             changed=await bot.call("capt_rate_apply",session.guild,session.actor,int(rate),digest=plan["digest"],
-                                   overrides=include,reason=reason,cancel_sheets=bool(plan["sheets"]))
+                                   overrides=include,reason=reason,cancel_sheets=bool(plan["sheets"]),damage_rate=int(damage))
             bot.dirty.update(row["event"] for row in changed["events"])
-            await wizard_reply(confirmed,f"Ставка сохранена: {rate} $ за килл.")
+            await wizard_reply(confirmed,f"Ставки сохранены: {rate} $ за килл, {damage} $ за 500 урона.")
         listed="\n".join(f"№{r['event']} · {r['kills']} × {r['rate']}" for r in plan["events"][:12])
         blocked=", ".join(f"№{number}" for number in plan["sheets"])
         exceptions=", ".join(f"№{item['event']}" for item in plan["exceptions"][:16])
         notice=(f"\nПодтверждение отменит {blocked}. Ранее скачанный TXT устареет." if blocked else "")
-        await wizard_reply(current,f"**Ставка {plan['old']} → {rate}**\nКапты: {len(plan['events'])} · "
+        await wizard_reply(current,f"**Килл {plan['old']} → {rate} · Урон {plan['old_damage']} → {damage}**\nКапты: {len(plan['events'])} · "
                            f"Начисление: {plan['before']} → {plan['after']} $\n"
                            f"Исключения: {exceptions or 'нет'}\n{listed}{notice}",ConfirmView(session.actor,apply,private_update=True))
     await interaction.response.send_modal(InputForm("Глобальная ставка каптов",(
-        ("rate","Ставка за килл",str(enabled["capt_rate"]),10),("reason","Причина","",500),
+        ("rate","Ставка за килл",str(enabled["capt_rate"]),10),
+        ("damage","Ставка за 500 урона",str(enabled["capt_damage_rate"]),10),("reason","Причина","",500),
         ("overrides","Включить исключения (да/нет)","нет",3)),preview))

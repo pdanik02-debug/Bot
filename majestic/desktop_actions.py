@@ -635,14 +635,17 @@ class DesktopActions:
 
     async def desktop_capt(self,guild_id,event,action,**fields):
         guild = self.resolve_guild(guild_id)
-        member,tier = await self.operator(guild,administrator=action!="finish")
+        member,tier = await self.operator(guild,administrator=action not in ("finish","finish_results"))
         bot = self.bot
         async with bot.event_lock(event):
             row = await bot.call("capt_detail",guild_id,event)
-            if action == "finish":
+            if action in ("finish","finish_results"):
                 if tier < 2 and row["organizer"] != member.id:
                     raise ValueError("Завершать можно только свои капты.")
-                await bot.call("finish_capt",guild_id,event,member.id,fields["outcome"])
+                if action=="finish_results":
+                    await bot.call("complete_capt_results",guild_id,event,member.id,fields["outcome"],fields["entries"],digest=fields["digest"])
+                else:
+                    await bot.call("finish_capt",guild_id,event,member.id,fields["outcome"])
             elif action == "historical":
                 await bot.call("finish_capt",guild_id,event,member.id,fields["outcome"],historical=True,
                                reason=fields["reason"])

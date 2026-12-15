@@ -12,7 +12,7 @@ from PIL import Image, UnidentifiedImageError
 
 from .bot import QUIET
 from .channels import configured_text_channel
-from .control import SafeModal, SafeView, ConfirmView, add_button, reply
+from .control import SafeModal, SafeView, ConfirmView, add_button, card, reply
 from .family_features import PHOTO_QUESTION, QUESTIONS, QUESTIONS_PER_STEP
 
 LIMIT = 8 * 1024 * 1024
@@ -302,14 +302,23 @@ class ServicePanel(SafeView):
             raise ValueError("Финансовые операции доступны через /финансы.")
         async def apply(interaction):
             await validate_panel(bot,interaction,"recruitment")
+            status=await bot.call("recruitment_status",interaction.guild_id,interaction.user.id)
+            if status and status["status"] in ("pending","interview","processing"):
+                return await application_status(bot,interaction)
             settings=await bot.call("settings",interaction.guild_id)
             draft=await bot.call("recruitment_draft",interaction.guild_id,interaction.user.id,
                                  settings.get("recruitment",{}).get("questions",QUESTIONS), versioned=True)
             questions, answers, version = draft
             if all(q["id"] in answers for q in questions):
-                return await interaction.response.send_modal(ApplicationPhoto(bot, interaction.guild_id, interaction.user.id, version))
+                return await application_preview(bot,interaction,version)
             await interaction.response.send_modal(ApplicationStep(bot,*draft))
-        add_button(self,"Подать заявку",apply,discord.ButtonStyle.success,custom_id="cramer:recruitment:apply")
+
+        async def status(interaction):
+            await validate_panel(bot,interaction,"recruitment")
+            await application_status(bot,interaction)
+
+        add_button(self,"Подать заявку",apply,discord.ButtonStyle.danger,custom_id="cramer:recruitment:apply")
+        add_button(self,"Моя заявка",status,custom_id="cramer:recruitment:status")
 
 
 async def validate_panel(bot,interaction,kind):
@@ -325,7 +334,31 @@ def service_embed(kind, config):
     title = "CRAMER | RECRUITMENT"
     description = config.get("description") or (
         "Хочешь стать частью семьи? Заполни анкету. Фотография игрового персонажа обязательна.")
-    return discord.Embed(title=title, description=description, colour=int(config.get("color", "#ff5365")[1:], 16))
+    embed=discord.Embed(title=title,description=description,colour=0xd93446)
+    embed.add_field(name="Порядок вступления",value="Заполните анкету и приложите фото → рассмотрение рекрутером → решение.",inline=False)
+    return embed
+
+
+async def refresh_recruitment_panel(bot,guild):
+    """Upgrade only the existing bot-authored panel, without sending a message."""
+    saved=await bot.call("service_panel",guild.id,"recruitment")
+    if not saved or not bot.user:
+        return
+    channel=await configured_text_channel(bot,guild,saved["channel"],"recruitment")
+    async with bot.event_lock(("service",guild.id,"recruitment")):
+        current=await bot.call("service_panel",guild.id,"recruitment")
+        if current!=saved:
+            return
+        message=await channel.fetch_message(saved["message"])
+        if message.id!=saved["message"] or message.author.id!=bot.user.id or not any(
+                embed.title=="CRAMER | RECRUITMENT" for embed in message.embeds):
+            return
+        buttons={getattr(component,"custom_id",None) for row in message.components for component in row.children}
+        if "cramer:recruitment:apply" not in buttons or "cramer:recruitment:status" in buttons:
+            return
+        config=(await bot.call("settings",guild.id)).get("recruitment",{})
+        await message.edit(embed=service_embed("recruitment",config),
+                           view=ServicePanel(bot,"recruitment"),allowed_mentions=QUIET)
 
 
 async def install_panel(bot,guild,kind,*,options=None):
@@ -415,23 +448,108 @@ async def submit_application_photo(bot, interaction, photo, *, expected=None):
         expected = draft[2]
     data=await photo.read()
     filename=await asyncio.to_thread(photo_format,data,photo.filename)
-    number=await bot.call("recruitment_submit",guild.id,interaction.user.id,data,filename,expected=expected)
+    draft=await bot.call("recruitment_draft",guild.id,interaction.user.id,versioned=True)
+    if not draft:
+        raise ValueError("Сначала заполните анкету.")
+    questions,answers,version=draft
+    if version!=expected or any(q["id"] not in answers for q in questions):
+        raise ValueError("Сначала заполните анкету и откройте актуальный предпросмотр.")
+    version=await bot.call("recruitment_photo",guild.id,interaction.user.id,expected=expected,photo=data,filename=filename)
+    await application_preview(bot,interaction,version)
+
+
+async def application_status(bot,interaction):
+    await bot.require_guild(interaction.guild_id)
+    latest=await bot.call("recruitment_status",interaction.guild_id,interaction.user.id)
+    description="Отправленных заявок пока нет."
+    if latest:
+        description=f"Заявка №{latest['id']} · {STATES.get(latest['status'],latest['status'])}"
+        if latest["reason"] and latest["status"]=="rejected":
+            description+=f"\nПричина: {latest['reason'][:500]}"
+    await wizard_reply(interaction,None,embed=card("МОЯ ЗАЯВКА",description))
+
+
+async def application_preview(bot,interaction,version,page=0):
+    guild,owner=interaction.guild_id,interaction.user.id
+
+    async def checked(current):
+        if (current.guild_id,current.user.id)!=(guild,owner):
+            raise ValueError("Откройте собственную анкету.")
+        await bot.require_guild(guild)
+        fresh=await bot.call("recruitment_draft",guild,owner,versioned=True)
+        if not fresh or fresh[2]!=version:
+            raise ValueError("Черновик изменился. Откройте его через «Подать заявку».")
+        return fresh
+
+    questions,answers,_=await checked(interaction)
+    photo=await bot.call("recruitment_photo",guild,owner,expected=version)
+    embed=card("ТВОЯ ЗАЯВКА","Фото прикреплено." if photo else "Прикрепите обязательную фотографию персонажа.")
+    total=max(1,(len(questions)+3)//4)
+    page=min(page,total-1)
+    embed.set_footer(text=f"Страница {page+1}/{total}")
+    for q in questions[page*4:(page+1)*4]:
+        embed.add_field(name=q["label"][:256],value=(answers.get(q["id"]) or "—")[:1000],inline=False)
+    complete=all(q["id"] in answers and (answers[q["id"]] or not q["required"]) for q in questions)
+    if photo:
+        embed.set_image(url=f"attachment://{photo[1]}")
+    view=SafeView(timeout=420)
+
+    async def edit(current):
+        await checked(current)
+        await current.response.send_modal(ApplicationStep(bot,questions,answers,version,start=page*4))
+
+    async def upload(current):
+        await checked(current)
+        await current.response.send_modal(ApplicationPhoto(bot,guild,owner,version))
+
+    async def send(current):
+        await checked(current)
+        await current.response.defer(ephemeral=True,thinking=not getattr(getattr(getattr(current,"message",None),"flags",None),"ephemeral",False))
+        config=(await bot.call("settings",guild)).get("recruitment",{})
+        await review_channel(bot,current.guild,config)
+        number=await bot.call("recruitment_submit",guild,owner,expected=version)
+        await deliver_application(bot,current,number)
+
+    def turn(target):
+        async def change(current):
+            await checked(current)
+            await application_preview(bot,current,version,target)
+        return change
+
+    async def close(current):
+        await checked(current)
+        await wizard_reply(current,None,embed=card("АНКЕТА","Черновик сохранён. Продолжите через «Подать заявку»."))
+
+    if complete and photo:
+        add_button(view,"Отправить заявку",send,discord.ButtonStyle.success)
+    add_button(view,"Изменить",edit)
+    add_button(view,"Заменить фото" if photo else "Прикрепить фото",upload,discord.ButtonStyle.primary)
+    add_button(view,"Отмена",close,discord.ButtonStyle.danger)
+    if page:
+        add_button(view,"‹ Назад",turn(page-1),row=1)
+    if page+1<total:
+        add_button(view,"Далее ›",turn(page+1),row=1)
+    await wizard_reply(interaction,None,view,embed=embed,file=discord.File(io.BytesIO(photo[0]),filename=photo[1]) if photo else None)
+
+
+async def deliver_application(bot,interaction,number):
+    guild=interaction.guild
     try:
         async with bot.event_lock(("application",guild.id,number)):
             await publish_review(bot,guild,number)
     except (discord.HTTPException,OSError,ValueError):
         LOG.warning("Заявка %s сохранена, доставка рекрутерам ожидает повтора",number)
-        return await reply(interaction,f"Заявка №{number} сохранена. Доставка в канал рассмотрения ожидает повтора.")
-    await reply(interaction,f"Заявка №{number} передана рекрутерам.")
+        return await wizard_reply(interaction,None,embed=card("ТВОЯ ЗАЯВКА",f"Заявка №{number} сохранена. Доставка рекрутерам ожидает повтора."))
+    await wizard_reply(interaction,None,embed=card("ТВОЯ ЗАЯВКА",f"Заявка №{number} передана рекрутерам."))
 
 
 class ApplicationStep(SafeModal,title="Анкета кандидата"):
-    def __init__(self,bot,questions,answers,version):
+    def __init__(self,bot,questions,answers,version,*,start=None):
         super().__init__()
         self.bot,self.questions,self.answers=bot,questions,answers
         self.version = version
         missing=[i for i,q in enumerate(questions) if q["id"] not in answers]
-        self.step=(missing or list(range(len(questions))))[:QUESTIONS_PER_STEP]
+        self.step=(missing or list(range(len(questions))))[:QUESTIONS_PER_STEP] if start is None else list(range(start,min(start+4,len(questions))))
         for i in self.step:
             q=questions[i]
             self.add_item(discord.ui.TextInput(label=q["label"],placeholder=q.get("hint") or None,required=q["required"],
@@ -455,20 +573,7 @@ class ApplicationStep(SafeModal,title="Анкета кандидата"):
         _, saved, version = await self.bot.call("recruitment_draft", interaction.guild_id, interaction.user.id,
                                                answers=data, expected=self.version, versioned=True)
         if all(q["id"] in saved for q in self.questions):
-            guild, owner = interaction.guild_id, interaction.user.id
-            upload = SafeView(timeout=300)
-
-            async def choose_photo(choose):
-                if (choose.guild_id, choose.user.id) != (guild, owner):
-                    raise ValueError("Откройте собственную анкету.")
-                current = await self.bot.call("recruitment_draft", guild, owner, versioned=True)
-                if not current or current[2] != version:
-                    raise ValueError("Черновик уже изменился. Откройте анкету заново.")
-                await choose.response.send_modal(ApplicationPhoto(self.bot, guild, owner, version))
-
-            add_button(upload, "Прикрепить фотографию", choose_photo, discord.ButtonStyle.primary)
-            return await wizard_reply(interaction, f"**{PHOTO_QUESTION['label']}** · обязательный последний шаг. "
-                               "Также доступна команда /анкета_фото.", upload)
+            return await application_preview(self.bot,interaction,version,self.step[0]//4)
         owner=interaction.user.id
         view=SafeView(timeout=300)
         async def next_step(choose):
@@ -813,7 +918,7 @@ def register_services(bot):
     async def finance(interaction:discord.Interaction):
         await finance_home(bot,interaction,interaction.guild_id,interaction.user.id)
 
-    @bot.tree.command(name="анкета_фото",description="Отправить заполненную заявку с фотографией персонажа")
+    @bot.tree.command(name="анкета_фото",description="Прикрепить фото и открыть приватный предпросмотр анкеты")
     @app_commands.guild_only()
     async def application_photo(interaction:discord.Interaction, фото:discord.Attachment):
         await submit_application_photo(bot, interaction, фото)

@@ -118,7 +118,8 @@ class QuestionBuilderTests(unittest.TestCase):
                         next_step = interaction()
                         await view.children[0].callback(next_step)
                         modal = next_step.response.send_modal.call_args.args[0]
-                self.assertIn("/анкета_фото", step.response.send_message.call_args.args[0])
+                self.assertIn("Прикрепите",step.response.send_message.call_args.kwargs["embed"].description)
+                self.assertFalse(any(b.label=="Отправить заявку" for b in step.response_view().children))
                 # Encode a fresh valid PNG through Qt for the real attachment decoder.
                 from PySide6.QtGui import QImage
                 image = QImage(8, 8, QImage.Format.Format_RGB32)
@@ -136,10 +137,15 @@ class QuestionBuilderTests(unittest.TestCase):
                 with patch("majestic.service_discord.review_channel", new=AsyncMock(return_value=channel)), patch.object(
                         type(guild), "filesize_limit", new=8 * 1024 * 1024):
                     choose = interaction()
-                    await step.response_view().children[0].callback(choose)
+                    await next(b for b in step.response_view().children if b.label=="Прикрепить фото").callback(choose)
                     upload_modal = choose.response.send_modal.call_args.args[0]
                     with patch.object(type(upload_modal.image.component), "values", new_callable=lambda: property(lambda _: [photo])):
                         await upload_modal.on_submit(upload)
+                    self.assertIsNone(reopened.recruitment_row(100,number+1))
+                    preview=upload.followup.send.call_args.kwargs
+                    self.assertIn("Фото прикреплено",preview["embed"].description)
+                    send=next(b for b in preview["view"].children if b.label=="Отправить заявку")
+                    await send.callback(interaction())
                 sent = channel.send.call_args.kwargs
                 self.assertEqual(sent["file"].filename, "character.png")
                 self.assertTrue(upload.followup.send.call_args.kwargs["ephemeral"])

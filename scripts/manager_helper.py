@@ -278,8 +278,20 @@ class Manager:
                 "switch_enabled":(self.config/"manager-enable-switch").is_file()}
 
     def backups(self):
-        return [{"file":p.name,"bytes":p.stat().st_size} for p in
-                sorted(self.backup_dir.glob("*.tar.gz"),reverse=True)[:150] if BACKUP.fullmatch(p.name) and not p.is_symlink()]
+        items=[]
+        for path in sorted(self.backup_dir.glob("*.tar.gz"),reverse=True)[:150]:
+            if not BACKUP.fullmatch(path.name) or path.is_symlink() or not path.is_file():
+                continue
+            stat=path.stat()
+            item={"file":path.name,"bytes":stat.st_size}
+            try:
+                checked=json.loads(path.with_suffix(".verified.json").read_text())
+                if checked["mtime"]==stat.st_mtime_ns and checked["bytes"]==stat.st_size:
+                    item["restore"]="PASS"
+            except (OSError,ValueError,KeyError):
+                pass
+            items.append(item)
+        return items
 
     def backup(self):
         item=bundle(self.database,self.backup_dir)
@@ -297,7 +309,12 @@ class Manager:
         with tempfile.TemporaryDirectory(dir=self.workspace) as work:
             restored=restore_bundle(path,Path(work)/"restored")
             schema=validate(restored/"database.sqlite3")
-        return {"file":backup,"schema":schema,"sha256":digest(path),"bytes":path.stat().st_size,"restore":"PASS"}
+        stat=path.stat()
+        with tempfile.NamedTemporaryFile(dir=self.backup_dir,mode="w",delete=False) as stream:
+            json.dump({"mtime":stat.st_mtime_ns,"bytes":stat.st_size},stream)
+            temporary=Path(stream.name)
+        os.replace(temporary,path.with_suffix(".verified.json"))
+        return {"file":backup,"schema":schema,"sha256":digest(path),"bytes":stat.st_size,"restore":"PASS"}
 
     def download(self, backup, recipient):
         self.verify(backup)

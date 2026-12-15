@@ -168,7 +168,9 @@ class Registration:
         row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
         settings = json.loads(row[0]) if row else {}
         key_name = "capt_priorities" if event["event_type"]=="capt" else "rank_priorities"
-        ordered = settings.get(key_name, []) if settings.get(key_name+"_enabled") else []
+        extras=db.execute("SELECT options FROM registration_extras WHERE event=?",(number,)).fetchone()
+        policy=json.loads(extras[0]) if extras else {}
+        ordered = settings.get(key_name, []) if policy.get("priority_enabled",settings.get(key_name+"_enabled")) else []
         order = {role: position for position, role in enumerate(ordered)}
         players = db.execute("""SELECT s.*, EXISTS(SELECT 1 FROM checkins c WHERE c.event=s.event
                              AND c.member=s.member AND c.method IN ('ready','self')) AS ready,
@@ -239,7 +241,9 @@ class Registration:
             if main_full and row["event_type"] == "capt":
                 record = db.execute("SELECT data FROM settings WHERE guild=?",(row["guild"],)).fetchone()
                 settings = json.loads(record[0]) if record else {}
-                if settings.get("capt_priorities_enabled"):
+                extras=db.execute("SELECT options FROM registration_extras WHERE event=?",(event,)).fetchone()
+                policy=json.loads(extras[0]) if extras else {}
+                if policy.get("priority_enabled",settings.get("capt_priorities_enabled")):
                     order={role:i for i,role in enumerate(settings.get("capt_priorities",[]))}
                     def rank(ids):
                         return min((order.get(role,len(order)) for role in ids),default=len(order))

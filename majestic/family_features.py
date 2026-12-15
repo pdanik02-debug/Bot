@@ -244,11 +244,16 @@ class FamilyFeatures:
             result = json.loads(row["questions"]), data
             return (*result, (row["draft_key"], revision)) if versioned else result
 
-    def recruitment_submit(self, guild, member, photo, filename, *, expected=None):
+    def recruitment_submit(self, guild, member, photo=None, filename=None, *, expected=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT * FROM recruitment_drafts WHERE guild=? AND member=?",(guild,member)).fetchone()
             self._check_draft_version(row, expected)
+            if photo is None:
+                attachment=db.execute("SELECT photo,filename FROM rc3_recruitment_photo WHERE guild=? AND member=?",
+                                      (guild,member)).fetchone()
+                if attachment:
+                    photo,filename=attachment
             if not row or not photo:
                 raise ValueError("Сначала заполните анкету и прикрепите фотографию персонажа.")
             answers=json.loads(row["answers"])

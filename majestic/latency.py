@@ -7,6 +7,8 @@ import subprocess
 import time
 from statistics import median
 
+from .manager_protocol import silent_process_options
+
 
 def network_sample(host,port):
     if not host or host.startswith("-"):
@@ -14,7 +16,7 @@ def network_sample(host,port):
     windows=platform.system()=="Windows"
     try:
         command=["ping","-n","1","-w","1200",host] if windows else ["ping","-n","-c","1","-W","1",host]
-        result=subprocess.run(command,capture_output=True,timeout=2,check=False)
+        result=subprocess.run(command,capture_output=True,timeout=2,check=False,**silent_process_options())
         output=result.stdout
         value=re.search(rb"(?:time|tiempo|temps|\xa2\xe0\xa5\xac\xef)[=<]\s*(\d+(?:[.,]\d+)?)\s*ms",
                         output,re.I) or re.search(rb"[=<]\s*(\d+(?:[.,]\d+)?)\s*(?:ms|\xac\xe1)",output,re.I)

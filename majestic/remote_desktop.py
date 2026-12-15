@@ -135,8 +135,9 @@ class RemoteDesktop:
         buttons = horizontal(layout)
         buttons.addWidget(self.button("Настроить адрес и ключ", self.configure_remote))
         buttons.addWidget(self.button("Проверить соединение", lambda: self.poll_remote(manual=True), True))
-        buttons.addWidget(self.button("Туннель SSH",self.configure_tunnel))
-        buttons.addWidget(self.button("Диагностика задержки", self.latency_dialog))
+        diagnostics = horizontal(layout)
+        diagnostics.addWidget(self.button("Туннель SSH",self.configure_tunnel))
+        diagnostics.addWidget(self.button("Диагностика задержки",self.latency_dialog))
         self.tunnel_started = self.tunnel_ready = None
         self.remote_health_due = 0
         self.remote_failures = 0

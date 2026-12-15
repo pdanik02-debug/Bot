@@ -18,7 +18,7 @@ from .ui import STYLE
 
 
 class ManagerWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, *, auto_connect=True):
         super().__init__()
         self.setWindowTitle("Cramer Server Manager")
         self.resize(1100,720)
@@ -26,6 +26,7 @@ class ManagerWindow(QMainWindow):
         self.job=None
         self.buttons=[]
         self.last_plan=None
+        self.verified_copies={}
         self.connection_factory=ManagerConnection
         outer=QWidget()
         self.setCentralWidget(outer)
@@ -70,28 +71,45 @@ class ManagerWindow(QMainWindow):
 
         update=self.pages["Обновления"]
         update.addWidget(QLabel("Тег опубликованного релиза GitHub"))
-        self.tag=QLineEdit(f"v{VERSION}")
+        self.tag=QLineEdit(self.settings.value("tag",f"v{VERSION}"))
         update.addWidget(self.tag)
+        self.update_checks={}
+        self.check_table=self.table(update,("Проверка","Статус"))
+        self.check_table.setMaximumHeight(170)
+        self.paint_checks()
         self.add_buttons(update,("Проверить релиз",self.check_release),("Проверить в staging",self.stage),
-                         ("План переключения",lambda:self.plan("activate")))
+                         ("Подготовить план",lambda:self.plan("activate")),("Подтвердить обновление",lambda:self.confirm_plan("activate")))
         self.release_notes=QTextEdit(readOnly=True)
         update.addWidget(self.release_notes,1)
+        self.update_plan=QTextEdit(readOnly=True)
+        update.addWidget(self.update_plan,1)
 
         backup=self.pages["Резервные копии"]
-        self.add_buttons(backup,("Показать копии",self.backups),("Создать снимок",self.create_backup),
-                         ("Проверить восстановление",self.verify_backup),("Скачать в формате age",self.download_backup))
-        self.backup_table=self.table(backup,("Архив","Размер"))
+        backup_row=QHBoxLayout()
+        backup_row.addWidget(self.button("Создать копию",self.create_backup,True))
+        self.verify_button=self.button("Проверить",self.verify_backup)
+        self.download_button=self.button("Скачать в формате age",self.download_backup)
+        backup_row.addWidget(self.verify_button)
+        backup_row.addWidget(self.download_button)
+        backup_row.addWidget(self.button("Обновить",self.backups))
+        backup.addLayout(backup_row)
+        self.backup_table=self.table(backup,("Архив","Размер","Восстановление"))
         self.backup_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.backup_table.itemSelectionChanged.connect(self.backup_selection_changed)
+        self.backup_note=QLabel("Выберите копию для проверки или скачивания.")
+        self.backup_note.setWordWrap(True)
+        backup.addWidget(self.backup_note)
+        self.backup_controls()
 
         rollback=self.pages["Откат"]
         form=QFormLayout()
         self.previous=QLineEdit(placeholderText="v4.0.0-rc.6")
-        self.archive=QLineEdit(placeholderText="Имя файла из списка резервных копий")
+        self.archive=QLineEdit(placeholderText="Выберите файл на вкладке резервных копий",readOnly=True)
         form.addRow("Проверенная версия",self.previous)
         form.addRow("Резервная копия",self.archive)
         rollback.addLayout(form)
         self.add_buttons(rollback,("План отката",lambda:self.plan("rollback")),
-                         ("Подтвердить план",self.confirm_plan))
+                         ("Подтвердить откат",lambda:self.confirm_plan("rollback")))
         self.plan_text=QTextEdit(readOnly=True)
         rollback.addWidget(self.plan_text,1)
 
@@ -108,6 +126,66 @@ class ManagerWindow(QMainWindow):
         logs.addLayout(filters)
         self.add_buttons(logs,("Загрузить журнал",self.logs))
         self.log_table=self.table(logs,("Время","Уровень","Событие"))
+        self.target.textEdited.connect(self.invalidate_profile)
+        self.port.textEdited.connect(self.invalidate_profile)
+        self.tag.textEdited.connect(self.invalidate_release)
+        self.previous.textEdited.connect(lambda _:self.invalidate_plan())
+        self.auto_connect=auto_connect
+        self.nav.currentRowChanged.connect(self.tab_refresh)
+        self.timer=QTimer(self,interval=45000)
+        self.timer.timeout.connect(self.auto_refresh)
+        if auto_connect:
+            self.timer.start()
+            QTimer.singleShot(0,self.auto_refresh)
+
+    def invalidate_plan(self):
+        self.last_plan=None
+
+    def invalidate_release(self,*_):
+        self.invalidate_plan()
+        for key in ("SHA-256","Staging"):
+            self.update_checks.pop(key,None)
+        self.paint_checks()
+        self.release_notes.clear()
+        self.update_plan.clear()
+
+    def paint_checks(self):
+        self.rows(self.check_table,[(name,self.update_checks.get(name,"Ожидает проверки")) for name in
+                                   ("Подключение","SHA-256","Копия и восстановление","Staging")])
+        for row in range(self.check_table.rowCount()):
+            item=self.check_table.item(row,1)
+            if item.text()=="PASS":
+                from PySide6.QtGui import QColor
+                item.setForeground(QColor("#7ee0a4"))
+
+    def invalidate_profile(self,*_):
+        self.verified_copies.clear()
+        self.update_checks.clear()
+        self.paint_checks()
+        self.invalidate_plan()
+        self.backup_table.clearSelection()
+        self.backup_table.setRowCount(0)
+        self.archive.clear()
+        self.release_notes.clear()
+        self.update_plan.clear()
+        self.plan_text.clear()
+        self.overview_table.setRowCount(0)
+
+    def auto_refresh(self):
+        if not self.auto_connect or self.job or not self.target.text().strip() or "--smoke-test" in sys.argv:
+            return
+        if self.nav.currentRow()==2:
+            self.backups()
+        elif self.nav.currentRow()==4:
+            self.diagnostics()
+        elif self.nav.currentRow()==5:
+            self.logs()
+        else:
+            self.overview()
+
+    def tab_refresh(self,index):
+        if index in (0,2,4,5):
+            self.auto_refresh()
 
     def button(self, text, action, primary=False):
         button=QPushButton(text)
@@ -158,6 +236,9 @@ class ManagerWindow(QMainWindow):
             return
         self.settings.setValue("target",target)
         self.settings.setValue("port",port)
+        self.settings.setValue("ssh_user",target.split("@",1)[0])
+        self.settings.setValue("ssh_host",target.split("@",1)[1])
+        self.settings.setValue("tag",self.tag.text().strip())
         self.status.setText(f"{name} · выполняется…")
         for button in self.buttons:
             button.setEnabled(False)
@@ -184,6 +265,7 @@ class ManagerWindow(QMainWindow):
             button.setEnabled(True)
         self.target.setEnabled(True)
         self.port.setEnabled(True)
+        self.backup_controls()
 
     def closeEvent(self,event):
         if self.job:
@@ -208,37 +290,94 @@ class ManagerWindow(QMainWindow):
                 ("Переключение версии","Разрешено на VPS" if result["switch_enabled"] else "Отключено на VPS")]
 
     def overview(self):
-        self.request("overview","Обзор",lambda result:self.rows(self.overview_table,self.overview_rows(result)))
+        def show(result):
+            self.update_checks["Подключение"]="PASS"
+            self.paint_checks()
+            self.rows(self.overview_table,self.overview_rows(result))
+        self.request("overview","Обзор",show)
 
     def check_release(self):
         def show(metadata):
+            self.update_checks["Подключение"]="PASS"
+            self.update_checks["SHA-256"]="Манифест получен"
+            self.paint_checks()
             signature="Подпись проверена" if metadata["signed"] else "Опубликован SHA-256"
             self.release_notes.setPlainText(f"{metadata['tag']} · {signature}\nSHA-256  {metadata['sha256']}\n\n{metadata['notes']}")
         self.request("release","Релиз GitHub",show,tag=self.tag.text().strip())
 
     def stage(self):
-        self.request("stage","Проверки staging",
-                     lambda item:self.release_notes.setPlainText(f"{item['tag']} · staging {item['staging']}\n"
-                         f"Схема SQLite {item['schema']}\nSHA-256  {item['sha256']}"),tag=self.tag.text().strip())
+        def staged(item):
+            self.update_checks.update({"Подключение":"PASS","SHA-256":"PASS","Staging":item["staging"]})
+            self.paint_checks()
+            self.release_notes.setPlainText(f"{item['tag']} · staging {item['staging']}\n"
+                f"Схема SQLite {item['schema']}\nSHA-256  {item['sha256']}")
+        self.request("stage","Проверки staging",staged,tag=self.tag.text().strip())
+
+    def render_backups(self,items,selected=None):
+        selected=selected or self.selected_archive()
+        self.rows(self.backup_table,[(row["file"],self.size(row["bytes"]),
+                   row.get("restore") or self.verified_copies.get(row["file"],"Не проверено")) for row in items])
+        self.backup_table.clearSelection()
+        for index,row in enumerate(items):
+            if row["file"]==selected:
+                self.backup_table.selectRow(index)
+                break
+        self.backup_controls()
 
     def backups(self):
-        self.request("backups","Резервные копии",lambda items:self.rows(self.backup_table,
-                     [(row["file"],self.size(row["bytes"])) for row in items]))
+        self.request("backups","Резервные копии",self.render_backups)
 
     def create_backup(self):
-        self.request("backup","Создание копии",self.backup_result)
+        def run(peer,*_):
+            result=peer.request("backup")
+            try:
+                items=peer.request("backups")
+            except ValueError:
+                items=None
+            return result,items
+        def done(data):
+            result,items=data
+            self.backup_result(result)
+            if items is None:
+                self.backup_note.setText("Копия создана и проверена. Обновите список после восстановления связи.")
+                return
+            self.render_backups(items,result["file"])
+        self.task("Создание копии",run,done)
+
+    def backup_selection_changed(self):
+        selection=self.selected_archive()
+        if selection and selection!=self.archive.text():
+            self.archive.setText(selection)
+            self.invalidate_plan()
+        self.backup_controls()
+
+    def backup_controls(self):
+        available=bool(self.selected_archive()) and self.job is None
+        self.verify_button.setEnabled(available)
+        self.download_button.setEnabled(available)
 
     def selected_archive(self):
-        item=self.backup_table.item(self.backup_table.currentRow(),0)
-        return item.text() if item else self.archive.text().strip()
+        selected=self.backup_table.selectedItems()
+        return self.backup_table.item(selected[0].row(),0).text() if selected else ""
 
     def backup_result(self, result):
-        self.archive.setText(result["file"])
-        QMessageBox.information(self,"Резервная копия",f"{result['file']}\nСхема SQLite {result['schema']}\n"
-                                f"Проверочное восстановление {result['restore']}\nSHA-256 {result['sha256']}")
+        filename=result["file"]
+        self.archive.setText(filename)
+        self.verified_copies[filename]=result["restore"]
+        self.update_checks["Копия и восстановление"]=result["restore"]
+        self.paint_checks()
+        for index in range(self.backup_table.rowCount()):
+            if self.backup_table.item(index,0).text()==filename:
+                self.backup_table.item(index,2).setText(result["restore"])
+                break
+        self.backup_note.setText(f"{filename} · Схема {result['schema']} · Восстановление {result['restore']}")
 
     def verify_backup(self):
-        self.request("verify","Проверка копии",self.backup_result,backup=self.selected_archive())
+        selected=self.selected_archive()
+        if not selected:
+            self.status.setText("Выберите копию в списке резервных копий.")
+            return
+        self.request("verify","Проверка копии",self.backup_result,backup=selected)
 
     def download_backup(self):
         archive=self.selected_archive()
@@ -277,8 +416,12 @@ class ManagerWindow(QMainWindow):
         requested=self.target.text().strip(),self.port.text()
         def show(item):
             self.last_plan=(item,requested)
-            self.nav.setCurrentRow(3)
-            self.plan_text.setPlainText(f"{item['current']} → {item['tag']}\n"
+            if mode=="activate":
+                self.update_checks["Копия и восстановление"]=item["backup"]["restore"]
+                self.update_checks["Staging"]="PASS"
+                self.paint_checks()
+            output=self.update_plan if mode=="activate" else self.plan_text
+            output.setPlainText(f"{item['current']} → {item['tag']}\n"
                 f"Резервная копия {item['backup']['file']}\nSHA-256  {item['backup']['sha256']}\n"
                 f"Схема SQLite {item['current_schema']} → {item['target_schema']}\n"
                 "Discord временно отключится. Сервер создаст и проверит финальный снимок.\n"
@@ -287,11 +430,15 @@ class ManagerWindow(QMainWindow):
                 + "Подтверждение действует 5 минут.")
         self.request("plan","Проверка плана",show,tag=tag,backup=archive,mode=mode)
 
-    def confirm_plan(self):
+    def confirm_plan(self,mode):
         if not self.last_plan or self.last_plan[1]!=(self.target.text().strip(),self.port.text()):
             self.status.setText("Сначала получите план для текущего VPS.")
             return
         plan,_=self.last_plan
+        if plan["mode"]!=mode:
+            self.status.setText("Сначала подготовьте план для этой операции.")
+            return
+        output=self.update_plan if mode=="activate" else self.plan_text
         typed,ok=QInputDialog.getText(self,"Подтвердить остановку службы",
                                      f"VPS {self.target.text()}\nВведите целевой тег {plan['tag']}")
         if not ok:
@@ -301,7 +448,7 @@ class ManagerWindow(QMainWindow):
             return
         self.last_plan=None
         self.request(plan["mode"],"Переключение версии",
-                     lambda row:self.plan_text.setPlainText(f"Работает {row['active']}\nПроверка {row['health']}\n"
+                     lambda row:output.setPlainText(f"Работает {row['active']}\nПроверка {row['health']}\n"
                                    f"Финальная копия {row['final_backup']['file']}"),
                      receipt=plan["receipt"],confirm=plan["tag"])
 
