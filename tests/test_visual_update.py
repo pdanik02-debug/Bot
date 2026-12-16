@@ -112,10 +112,10 @@ class VisualUpdateTests(unittest.TestCase):
                     await start.response_view().children[0].callback(quick)
                     preview = interaction()
                     await quick.response_view().children[-1].callback(preview)
-                    self.assertIn("<#111>",preview.response.send_message.call_args.args[0])
+                    self.assertIn("<#111>",preview.response.send_message.call_args.kwargs["embed"].description)
                     back = interaction()
                     await preview.response_view().children[0].callback(back)
-                    self.assertIn("Капт",back.response.send_message.call_args.args[0])
+                    self.assertIn("Капт",back.response.send_message.call_args.kwargs["embed"].description)
                     latest = interaction()
                     await back.response_view().children[-1].callback(latest)
                     publish = latest.response_view().children[-1]
@@ -123,6 +123,8 @@ class VisualUpdateTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         await publish.callback(interaction())
                     self.assertEqual(len(self.store.events(100)),1)
+                    self.assertEqual(self.store.event_preferences(100,owner.id,"capt")["voice"],111)
+                    self.assertEqual(self.store.event_preferences(100,owner.id,"regular"),{})
         asyncio.run(run())
 
     def test_role_picker_search_apply_and_cancel(self):

@@ -126,6 +126,21 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(self.store.capt_sheet(100,other)["file_text"],initial["file_text"])
         self.assertRaises(ValueError,self.store.capt_detail,100,event)
 
+    def test_confirmed_draft_replay_survives_approval_and_restart(self):
+        event=self.finish("win",3)
+        preview=self.store.capt_preview(100,self.day,[event])
+        fields={"day":self.day,"events":[event],"digest":preview["digest"],"operation":"discord-55"}
+        with ThreadPoolExecutor(2) as pool:
+            tasks=[pool.submit(self.store.capt_sheet_action,100,10,"draft",**fields) for _ in range(2)]
+            first,second=[task.result() for task in tasks]
+        self.assertEqual(first["id"],second["id"])
+        self.store.capt_sheet_action(100,10,"approve",sheet=first["id"])
+        reopened=Store(self.store.path)
+        replay=reopened.capt_sheet_action(100,10,"draft",**fields)
+        self.assertEqual((replay["id"],replay["state"],replay["repeated"]),(first["id"],"approved",True))
+        with self.assertRaisesRegex(ValueError,"другого расчёта"):
+            reopened.capt_sheet_action(100,10,"draft",**(fields|{"digest":"different"}))
+
     def test_conflicting_and_missing_static_are_reported(self):
         self.save_profiles(("", ""))
         event = self.finish("win",3)

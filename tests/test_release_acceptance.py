@@ -62,7 +62,7 @@ class AcceptanceTests(unittest.TestCase):
             return (member, "", static, "", {}, nickname, "")
 
         self.store.update_directory(10, [], profiles=[profile(2,"Игрок | 00265","00265"),
-                                                     profile(1,"Старый | 423305 | Имя","423305")])
+                                                     profile(1,"Старый 423305 | Имя","")])
         with self.assertRaisesRegex(ValueError, "никнеймы"):
             self.store.contract_payout(10,event,1)
         self.store.update_directory(10, [], profiles=[profile(1,"Игрок | 265","265")])

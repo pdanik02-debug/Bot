@@ -14,13 +14,15 @@ from .event_operations import EventOperations
 from .family_features import FamilyFeatures
 from .workspace import WorkspaceData
 from .multiguild import MultiGuild
-from .capt_results import CaptResults, DEFAULT_RATE, OUTCOMES, whole
+from .rc3_data import RC3Data
+from .rc4_data import RC4Data
+from .capt_results import CaptResults, DEFAULT_RATE, DEFAULT_DAMAGE_RATE, OUTCOMES, whole
 from .payouts import Payouts
 
 DEFAULTS = {
     "zone": "Europe/Moscow", "intervals": [60, 30, 15, 5, 0],
     "theme": "Красный", "logo": "", "organizer_role": 0, "test": True,
-    "capt_rate": DEFAULT_RATE, "capt_review_roles": [], "channels": {}, "access": {}, "check_before": 15, "check_after": 60,
+    "capt_rate": DEFAULT_RATE, "capt_damage_rate": DEFAULT_DAMAGE_RATE, "capt_review_roles": [], "channels": {}, "access": {}, "check_before": 15, "check_after": 60,
     "auto_registration_close": False, "auto_check_close": True, "registration_close_before": 0, "statistics_roles": [],
 }
 SCHEMA = """
@@ -105,7 +107,7 @@ def registration_defaults(settings, starts):
             if settings["auto_registration_close"] else starts, "extras": {"at_start": True}}
 
 
-class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts):
+class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data):
     def __init__(self, path):
         self.path = path
         self.migrate()
@@ -115,6 +117,8 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
         self.migrate_workspace()
         self.migrate_capt()
         self.migrate_payouts()
+        self.migrate_rc3()
+        self.migrate_rc4()
 
     @contextmanager
     def db(self):
@@ -158,11 +162,13 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
             for kind in ("regular", "capt"):
                 if updates.get("auto_finish_" + kind) is False:
                     db.execute("""UPDATE registration_extras SET options=json_remove(options,'$.auto_finish_due')
-                                  WHERE event IN (SELECT id FROM events WHERE guild=? AND event_type=? AND state='active')""",
+                                  WHERE json_type(options,'$.rc4_finish_minutes') IS NULL
+                                  AND event IN (SELECT id FROM events WHERE guild=? AND event_type=? AND state='active')""",
                                (guild, kind))
 
     def create(self, *, guild, channel, organizer, role, title, description, starts,
-               place, kind, mandatory, emergency, members, member_roles=None, registration=None, event_type="regular"):
+               place, kind, mandatory, emergency, members, member_roles=None, registration=None, event_type="regular",
+               request=None, preferences=None, capt_rates=None):
         self.validate(title, description, starts, place, kind)
         if event_type not in ("regular", "capt"):
             raise ValueError("Неизвестный тип сбора.")
@@ -170,6 +176,11 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM guild_registry WHERE guild=? AND disabled=1", (guild,)).fetchone():
                 raise ValueError("Сервер отключён.")
+            if request is not None:
+                existing=db.execute("SELECT event FROM rc3_event_requests WHERE guild=? AND member=? AND request=?",
+                                    (guild,organizer,request)).fetchone()
+                if existing:
+                    return existing[0]
             event = db.execute("SELECT MAX(value)+1 FROM (SELECT COALESCE(MAX(id),0) value FROM events "
                                "UNION ALL SELECT COALESCE(MAX(event),0) FROM purged_events)").fetchone()[0]
             db.execute("""
@@ -194,7 +205,18 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
                 db.execute("INSERT INTO registration_extras VALUES(?,?)", (event, json.dumps(config["extras"])))
             db.execute("INSERT INTO attendance_capture VALUES(?,'waiting')", (event,))
             if event_type == "capt":
-                db.execute("INSERT INTO capt_results(event,rate) VALUES(?,?)", (event,self._capt_rate(db,guild)))
+                kill,damage = self._capt_rate(db,guild), self._damage_rate(db,guild)
+                if capt_rates is not None:
+                    kill,damage=(whole(v,1_000_000_000,"Некорректная ставка капта.") for v in capt_rates)
+                db.execute("INSERT INTO capt_results(event,rate,individual) VALUES(?,?,?)",(event,kill,capt_rates is not None))
+                db.execute("INSERT INTO rc3_capt_policy VALUES(?,?)",(event,damage))
+                if capt_rates is not None:
+                    self._capt_log(db,guild,event,organizer,"Индивидуальные ставки при создании",new=[kill,damage])
+            if request is not None:
+                db.execute("INSERT INTO rc3_event_requests VALUES(?,?,?,?)",(guild,organizer,request,event))
+            if preferences is not None:
+                db.execute("INSERT OR REPLACE INTO rc3_event_preferences VALUES(?,?,?,?)",
+                           (guild,organizer,event_type,json.dumps(preferences,ensure_ascii=False)))
             return event
 
     @staticmethod

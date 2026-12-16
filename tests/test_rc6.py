@@ -64,7 +64,7 @@ class RC6Tests(unittest.TestCase):
         selected=selected_page(selected,rows[20:],[str(rows[-1]["member"])])
         self.assertEqual(selected,{rows[0]["member"],rows[-1]["member"]})
         preview=self.store.payout_preview(100,"100","10.5","Тест",[1,2,3])
-        self.assertEqual((preview["each"],preview["fund_remainder"]), (3,"1.5"))
+        self.assertEqual((preview["each"],preview["fund_remainder"]), (3,"0.5"))
         self.assertFalse(self.store.payout_preview(100,"100","0","Тест",[1])["text"])
         for values in (("nan","10","Тест"),("0","101","Тест"),("10","35","Оплата;копия"),("10","35","a\nb")):
             self.assertRaises(ValueError,self.store.payout_preview,100,*values,[1])

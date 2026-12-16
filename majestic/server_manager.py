@@ -1,0 +1,517 @@
+"""Separate Windows UI for maintenance over the Server Manager SSH protocol."""
+from datetime import datetime
+import logging
+from logging.handlers import RotatingFileHandler
+from time import perf_counter
+import os
+from pathlib import Path
+import sys
+from tempfile import NamedTemporaryFile
+
+from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFormLayout, QHBoxLayout, QInputDialog,
+    QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPushButton, QStackedWidget,
+    QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QHeaderView)
+
+from .app import Job, configure_fonts
+from .latency import network_sample
+from .manager_protocol import ManagerConnection
+from .server_api import VERSION
+from .ui import STYLE
+
+
+class ManagerWindow(QMainWindow):
+    def __init__(self, *, auto_connect=True):
+        super().__init__()
+        self.setWindowTitle("Cramer Server Manager")
+        self.resize(1100,720)
+        self.settings=QSettings("Cramer","CramerServerManager")
+        self.job=None
+        self.buttons=[]
+        self.last_plan=None
+        self.verified_copies={}
+        self.connection_factory=ManagerConnection
+        outer=QWidget()
+        self.setCentralWidget(outer)
+        shell=QHBoxLayout(outer)
+        side=QVBoxLayout()
+        shell.addLayout(side)
+        side.addWidget(QLabel("CRAMER",objectName="title"))
+        side.addWidget(QLabel("Server Manager",objectName="muted"))
+        self.nav=QListWidget(objectName="managerNavigation")
+        self.nav.setStyleSheet("#managerNavigation::item {padding: 9px 8px;} "
+                               "#managerNavigation::item:selected {background: #3e2430; color: #ff7487;}")
+        self.nav.setFixedWidth(175)
+        names=("Обзор","Обновления","Резервные копии","Откат","Диагностика","Журналы")
+        self.nav.addItems(names)
+        side.addWidget(self.nav)
+        body=QVBoxLayout()
+        shell.addLayout(body,1)
+        bar=QHBoxLayout()
+        body.addLayout(bar)
+        self.target=QLineEdit(self.settings.value("target",""))
+        self.target.setPlaceholderText("Пользователь@VPS")
+        self.port=QLineEdit(str(self.settings.value("port","22")))
+        self.port.setMaximumWidth(75)
+        bar.addWidget(self.target,1)
+        bar.addWidget(self.port)
+        bar.addWidget(self.button("Обновить обзор", self.overview, True))
+        self.stack=QStackedWidget()
+        body.addWidget(self.stack,1)
+        self.status=QLabel("Введите SSH-адрес и порт. Используется ключ из OpenSSH.",objectName="muted")
+        self.status.setWordWrap(True)
+        body.addWidget(self.status)
+        self.pages={}
+        for name in names:
+            widget=QWidget()
+            column=QVBoxLayout(widget)
+            column.addWidget(QLabel(name,objectName="title"))
+            self.stack.addWidget(widget)
+            self.pages[name]=column
+        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.nav.setCurrentRow(0)
+        self.overview_table=self.table(self.pages["Обзор"],("Показатель","Значение"))
+
+        update=self.pages["Обновления"]
+        update.addWidget(QLabel("Тег опубликованного релиза GitHub"))
+        self.tag=QLineEdit(self.settings.value("tag",f"v{VERSION}"))
+        update.addWidget(self.tag)
+        self.update_checks={}
+        self.check_table=self.table(update,("Проверка","Статус"))
+        self.check_table.setMaximumHeight(170)
+        self.paint_checks()
+        self.add_buttons(update,("Проверить релиз",self.check_release),("Проверить в staging",self.stage),
+                         ("Подготовить план",lambda:self.plan("activate")),("Подтвердить обновление",lambda:self.confirm_plan("activate")))
+        self.release_notes=QTextEdit(readOnly=True)
+        update.addWidget(self.release_notes,1)
+        self.update_plan=QTextEdit(readOnly=True)
+        update.addWidget(self.update_plan,1)
+
+        backup=self.pages["Резервные копии"]
+        backup_row=QHBoxLayout()
+        backup_row.addWidget(self.button("Создать копию",self.create_backup,True))
+        self.verify_button=self.button("Проверить",self.verify_backup)
+        self.download_button=self.button("Скачать в формате age",self.download_backup)
+        backup_row.addWidget(self.verify_button)
+        backup_row.addWidget(self.download_button)
+        backup_row.addWidget(self.button("Обновить",self.backups))
+        backup.addLayout(backup_row)
+        self.backup_table=self.table(backup,("Архив","Размер","Восстановление"))
+        self.backup_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.backup_table.itemSelectionChanged.connect(self.backup_selection_changed)
+        self.backup_note=QLabel("Выберите копию для проверки или скачивания.")
+        self.backup_note.setWordWrap(True)
+        backup.addWidget(self.backup_note)
+        self.backup_controls()
+
+        rollback=self.pages["Откат"]
+        form=QFormLayout()
+        self.previous=QLineEdit(placeholderText="v4.0.0-rc.6")
+        self.archive=QLineEdit(placeholderText="Выберите файл на вкладке резервных копий",readOnly=True)
+        form.addRow("Проверенная версия",self.previous)
+        form.addRow("Резервная копия",self.archive)
+        rollback.addLayout(form)
+        self.add_buttons(rollback,("План отката",lambda:self.plan("rollback")),
+                         ("Подтвердить откат",lambda:self.confirm_plan("rollback")))
+        self.plan_text=QTextEdit(readOnly=True)
+        rollback.addWidget(self.plan_text,1)
+
+        diagnostics=self.pages["Диагностика"]
+        self.add_buttons(diagnostics,("Проверить сеть и службы",self.diagnostics))
+        self.diagnosis=self.table(diagnostics,("Метрика","Значение"))
+
+        logs=self.pages["Журналы"]
+        filters=QFormLayout()
+        self.minutes=QLineEdit("60")
+        self.level=QLineEdit("6")
+        filters.addRow("Последние минуты",self.minutes)
+        filters.addRow("Уровень 0–7 (7 · все)",self.level)
+        logs.addLayout(filters)
+        self.add_buttons(logs,("Загрузить журнал",self.logs))
+        self.log_table=self.table(logs,("Время","Уровень","Событие"))
+        self.target.textEdited.connect(self.invalidate_profile)
+        self.port.textEdited.connect(self.invalidate_profile)
+        self.tag.textEdited.connect(self.invalidate_release)
+        self.previous.textEdited.connect(lambda _:self.invalidate_plan())
+        self.auto_connect=auto_connect
+        self.nav.currentRowChanged.connect(self.tab_refresh)
+        self.timer=QTimer(self,interval=45000)
+        self.timer.timeout.connect(self.auto_refresh)
+        if auto_connect:
+            self.timer.start()
+            QTimer.singleShot(0,self.auto_refresh)
+
+    def invalidate_plan(self):
+        self.last_plan=None
+
+    def invalidate_release(self,*_):
+        self.invalidate_plan()
+        for key in ("SHA-256","Staging"):
+            self.update_checks.pop(key,None)
+        self.paint_checks()
+        self.release_notes.clear()
+        self.update_plan.clear()
+
+    def paint_checks(self):
+        self.rows(self.check_table,[(name,self.update_checks.get(name,"Ожидает проверки")) for name in
+                                   ("Подключение","SHA-256","Копия и восстановление","Staging")])
+        for row in range(self.check_table.rowCount()):
+            item=self.check_table.item(row,1)
+            if item.text()=="PASS":
+                from PySide6.QtGui import QColor
+                item.setForeground(QColor("#7ee0a4"))
+
+    def invalidate_profile(self,*_):
+        self.verified_copies.clear()
+        self.update_checks.clear()
+        self.paint_checks()
+        self.invalidate_plan()
+        self.backup_table.clearSelection()
+        self.backup_table.setRowCount(0)
+        self.archive.clear()
+        self.release_notes.clear()
+        self.update_plan.clear()
+        self.plan_text.clear()
+        self.overview_table.setRowCount(0)
+
+    def auto_refresh(self):
+        if not self.auto_connect or self.job or not self.target.text().strip() or "--smoke-test" in sys.argv:
+            return
+        if self.nav.currentRow()==2:
+            self.backups()
+        elif self.nav.currentRow()==4:
+            self.diagnostics()
+        elif self.nav.currentRow()==5:
+            self.logs()
+        else:
+            self.overview()
+
+    def tab_refresh(self,index):
+        if index in (0,2,4,5):
+            self.auto_refresh()
+
+    def button(self, text, action, primary=False):
+        button=QPushButton(text)
+        button.clicked.connect(action)
+        if primary:
+            button.setObjectName("primary")
+        self.buttons.append(button)
+        return button
+
+    def add_buttons(self,column,*operations):
+        row=QHBoxLayout()
+        for name, action in operations:
+            row.addWidget(self.button(name,action))
+        column.addLayout(row)
+
+    @staticmethod
+    def table(column, headings):
+        widget=QTableWidget(0,len(headings))
+        widget.setHorizontalHeaderLabels(headings)
+        widget.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        widget.verticalHeader().hide()
+        widget.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        column.addWidget(widget,1)
+        return widget
+
+    @staticmethod
+    def rows(widget, rows):
+        widget.setRowCount(len(rows))
+        for i,row in enumerate(rows):
+            for j,value in enumerate(row):
+                widget.setItem(i,j,QTableWidgetItem(str(value) if value is not None else "Нет данных"))
+
+    @staticmethod
+    def size(value):
+        return f"{value/1024**2:,.0f} МиБ" if value is not None else "Нет данных"
+
+    def destination(self):
+        return self.target.text().strip(),int(self.port.text())
+
+    def task(self, name, perform, done):
+        if self.job:
+            return
+        try:
+            target,port=self.destination()
+            connection=self.connection_factory(target,port)
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
+        self.settings.setValue("target",target)
+        self.settings.setValue("port",port)
+        self.settings.setValue("ssh_user",target.split("@",1)[0])
+        self.settings.setValue("ssh_host",target.split("@",1)[1])
+        self.settings.setValue("tag",self.tag.text().strip())
+        self.status.setText(f"{name} · выполняется…")
+        for button in self.buttons:
+            button.setEnabled(False)
+        self.target.setEnabled(False)
+        self.port.setEnabled(False)
+        job=self.job=Job(lambda:perform(connection,target,port),name)
+        self.done_callback=done
+        job.result.connect(self.complete, Qt.ConnectionType.QueuedConnection)
+        job.error.connect(self.status.setText, Qt.ConnectionType.QueuedConnection)
+        job.finished.connect(self.idle)
+        job.finished.connect(job.deleteLater)
+        job.start()
+
+    def complete(self,result):
+        self.status.setText("Операция выполнена.")
+        try:
+            self.done_callback(result)
+        except (ValueError,OSError,KeyError,TypeError):
+            self.status.setText("Сервер вернул данные, которые не удалось отобразить.")
+
+    def idle(self):
+        self.job=None
+        for button in self.buttons:
+            button.setEnabled(True)
+        self.target.setEnabled(True)
+        self.port.setEnabled(True)
+        self.backup_controls()
+
+    def closeEvent(self,event):
+        if self.job:
+            self.status.setText("Дождитесь ответа VPS. Закрытие окна не отменяет команду на сервере.")
+            event.ignore()
+        else:
+            event.accept()
+
+    def request(self, operation, message, done, **kwargs):
+        def run(peer,*_):
+            started=perf_counter()
+            outcome="PASS"
+            try:
+                return peer.request(operation,**kwargs)
+            except Exception as error:
+                outcome=type(error).__name__
+                raise
+            finally:
+                logging.getLogger("cramer.manager").info("%s · %s · %.0f мс",
+                    operation,outcome,(perf_counter()-started)*1000)
+        self.task(message,run,done)
+
+
+    @classmethod
+    def overview_rows(cls, result):
+        health=result.get("health",{})
+        backups=result.get("last_backup",[])
+        ms=lambda x:f"{x:.2f} мс" if x is not None else "Нет данных"
+        return [("VPS по SSH","Доступен"),("Активная версия",result["active"]),("systemd · cramer.service",result["systemd"]),
+                ("API · полное время на VPS",ms(health.get("api_ms"))),("API · обработка",ms(health.get("server_ms"))),
+                ("Discord",health.get("discord")),("Discord Gateway",ms(health.get("gateway_ms"))),
+                ("Свободно на диске",cls.size(result.get("disk_free"))),
+                ("Последняя копия Server Manager",backups[0]["file"] if backups else "Нет данных"),
+                ("Переключение версии","Разрешено на VPS" if result["switch_enabled"] else "Отключено на VPS")]
+
+    def overview(self):
+        def show(result):
+            self.update_checks["Подключение"]="PASS"
+            self.paint_checks()
+            self.rows(self.overview_table,self.overview_rows(result))
+        self.request("overview","Обзор",show)
+
+    def check_release(self):
+        def show(metadata):
+            self.update_checks["Подключение"]="PASS"
+            self.update_checks["SHA-256"]="Манифест получен"
+            self.paint_checks()
+            signature="Подпись проверена" if metadata["signed"] else "Опубликован SHA-256"
+            self.release_notes.setPlainText(f"{metadata['tag']} · {signature}\nSHA-256  {metadata['sha256']}\n\n{metadata['notes']}")
+        self.request("release","Релиз GitHub",show,tag=self.tag.text().strip())
+
+    def stage(self):
+        def staged(item):
+            self.update_checks.update({"Подключение":"PASS","SHA-256":"PASS","Staging":item["staging"]})
+            self.paint_checks()
+            self.release_notes.setPlainText(f"{item['tag']} · staging {item['staging']}\n"
+                f"Схема SQLite {item['schema']}\nSHA-256  {item['sha256']}")
+        self.request("stage","Проверки staging",staged,tag=self.tag.text().strip())
+
+    def render_backups(self,items,selected=None):
+        selected=selected or self.selected_archive()
+        self.rows(self.backup_table,[(row["file"],self.size(row["bytes"]),
+                   row.get("restore") or self.verified_copies.get(row["file"],"Не проверено")) for row in items])
+        self.backup_table.clearSelection()
+        for index,row in enumerate(items):
+            if row["file"]==selected:
+                self.backup_table.selectRow(index)
+                break
+        self.backup_controls()
+
+    def backups(self):
+        self.request("backups","Резервные копии",self.render_backups)
+
+    def create_backup(self):
+        def run(peer,*_):
+            result=peer.request("backup")
+            try:
+                items=peer.request("backups")
+            except ValueError:
+                items=None
+            return result,items
+        def done(data):
+            result,items=data
+            self.backup_result(result)
+            if items is None:
+                self.backup_note.setText("Копия создана и проверена. Обновите список после восстановления связи.")
+                return
+            self.render_backups(items,result["file"])
+        self.task("Создание копии",run,done)
+
+    def backup_selection_changed(self):
+        selection=self.selected_archive()
+        if selection and selection!=self.archive.text():
+            self.archive.setText(selection)
+            self.invalidate_plan()
+        self.backup_controls()
+
+    def backup_controls(self):
+        available=bool(self.selected_archive()) and self.job is None
+        self.verify_button.setEnabled(available)
+        self.download_button.setEnabled(available)
+
+    def selected_archive(self):
+        selected=self.backup_table.selectedItems()
+        return self.backup_table.item(selected[0].row(),0).text() if selected else ""
+
+    def backup_result(self, result):
+        filename=result["file"]
+        self.archive.setText(filename)
+        self.verified_copies[filename]=result["restore"]
+        self.update_checks["Копия и восстановление"]=result["restore"]
+        self.paint_checks()
+        for index in range(self.backup_table.rowCount()):
+            if self.backup_table.item(index,0).text()==filename:
+                self.backup_table.item(index,2).setText(result["restore"])
+                break
+        self.backup_note.setText(f"{filename} · Схема {result['schema']} · Восстановление {result['restore']}")
+
+    def verify_backup(self):
+        selected=self.selected_archive()
+        if not selected:
+            self.status.setText("Выберите копию в списке резервных копий.")
+            return
+        self.request("verify","Проверка копии",self.backup_result,backup=selected)
+
+    def download_backup(self):
+        archive=self.selected_archive()
+        if not archive:
+            self.status.setText("Выберите резервную копию.")
+            return
+        recipient,accepted=QInputDialog.getText(self,"Шифрование","Открытый ключ получателя age (age1…)")
+        if not accepted:
+            return
+        path,_=QFileDialog.getSaveFileName(self,"Сохранить зашифрованную копию",archive+".age","Архив age (*.age)")
+        if not path:
+            return
+        def save(peer,*_):
+            destination=Path(path)
+            with NamedTemporaryFile(dir=destination.parent,delete=False) as stream:
+                temp=Path(stream.name)
+                try:
+                    peer.request("download",output=stream,backup=archive,recipient=recipient.strip())
+                except Exception:
+                    stream.close()
+                    temp.unlink(missing_ok=True)
+                    raise
+            try:
+                os.replace(temp,destination)
+            finally:
+                temp.unlink(missing_ok=True)
+            return destination.name
+        self.task("Зашифрованная выгрузка",save,lambda name:self.status.setText(f"Сохранено · {name}"))
+
+    def plan(self, mode):
+        tag=self.tag.text().strip() if mode=="activate" else self.previous.text().strip()
+        archive=self.selected_archive() if mode=="activate" else self.archive.text().strip()
+        if not archive:
+            self.status.setText("Сначала создайте или выберите проверенную копию.")
+            return
+        requested=self.target.text().strip(),self.port.text()
+        def show(item):
+            self.last_plan=(item,requested)
+            if mode=="activate":
+                self.update_checks["Копия и восстановление"]=item["backup"]["restore"]
+                self.update_checks["Staging"]="PASS"
+                self.paint_checks()
+            output=self.update_plan if mode=="activate" else self.plan_text
+            output.setPlainText(f"{item['current']} → {item['tag']}\n"
+                f"Резервная копия {item['backup']['file']}\nSHA-256  {item['backup']['sha256']}\n"
+                f"Схема SQLite {item['current_schema']} → {item['target_schema']}\n"
+                "Discord временно отключится. Сервер создаст и проверит финальный снимок.\n"
+                + ("Выбранная копия заменит текущую базу и вложения. Последующие изменения останутся в финальном снимке.\n"
+                   if mode=="rollback" else "База сохранится. При неуспешной проверке сервер восстановит прежнюю версию и финальный снимок.\n")
+                + "Подтверждение действует 5 минут.")
+        self.request("plan","Проверка плана",show,tag=tag,backup=archive,mode=mode)
+
+    def confirm_plan(self,mode):
+        if not self.last_plan or self.last_plan[1]!=(self.target.text().strip(),self.port.text()):
+            self.status.setText("Сначала получите план для текущего VPS.")
+            return
+        plan,_=self.last_plan
+        if plan["mode"]!=mode:
+            self.status.setText("Сначала подготовьте план для этой операции.")
+            return
+        output=self.update_plan if mode=="activate" else self.plan_text
+        typed,ok=QInputDialog.getText(self,"Подтвердить остановку службы",
+                                     f"VPS {self.target.text()}\nВведите целевой тег {plan['tag']}")
+        if not ok:
+            return
+        if typed.strip()!=plan["tag"]:
+            self.status.setText("Введённый тег не совпадает с планом.")
+            return
+        self.last_plan=None
+        self.request(plan["mode"],"Переключение версии",
+                     lambda row:output.setPlainText(f"Работает {row['active']}\nПроверка {row['health']}\n"
+                                   f"Финальная копия {row['final_backup']['file']}"),
+                     receipt=plan["receipt"],confirm=plan["tag"])
+
+    def diagnostics(self):
+        def measure(peer,target,port):
+            return peer.request("overview"),network_sample(target.split("@",1)[1],port)
+        def show(result):
+            overview, network=result
+            rows=self.overview_rows(overview)
+            if "icmp" in network:
+                rows.append(("Сетевой RTT ICMP",f"{network['icmp']:.2f} мс"))
+            elif "network_tcp" in network:
+                rows.append(("TCP к порту SSH",f"{network['network_tcp']:.2f} мс"))
+            rows.extend([("Нагрузка CPU за 1 минуту",overview.get("cpu_load_1m")),
+                         ("Доступная RAM", self.size(overview.get("ram_available"))),
+                         ("Объём диска",self.size(overview.get("disk_total")))])
+            self.rows(self.diagnosis,rows)
+        self.task("Диагностика",measure,show)
+
+    def logs(self):
+        try:
+            minutes,level=int(self.minutes.text()),int(self.level.text())
+        except ValueError:
+            self.status.setText("Укажите время и уровень целыми числами.")
+            return
+        self.request("logs","Журнал systemd",
+            lambda items:self.rows(self.log_table,[(datetime.fromtimestamp(row["timestamp"]).strftime("%d.%m.%Y %H:%M:%S"),
+                  row["level"],row["message"]) for row in items]),minutes=minutes,level=level)
+
+
+def main():
+    app=QApplication(sys.argv)
+    configure_fonts(app)
+    app.setStyleSheet(STYLE)
+    app.setApplicationName("CramerServerManager")
+    if "--smoke-test" not in sys.argv:
+        directory=Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
+        try:
+            directory.mkdir(parents=True,exist_ok=True)
+            handler=RotatingFileHandler(directory/"manager.log",maxBytes=512*1024,backupCount=2,encoding="utf-8")
+            handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
+            root=logging.getLogger()
+            root.addHandler(handler)
+            root.setLevel(logging.INFO)
+        except OSError:
+            pass
+    window=ManagerWindow()
+    window.show()
+    if "--smoke-test" in sys.argv:
+        QTimer.singleShot(250,app.quit)
+    return app.exec()

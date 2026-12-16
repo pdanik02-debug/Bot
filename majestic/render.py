@@ -133,8 +133,11 @@ def event_embed(event, config, players, style=None):
     if style.get("reserve") is False:
         style["fields"] = [item for item in style["fields"] if item != "reserve"]
     out = base_embed(style, event["title"], event["description"], number=event["id"])
+    simple=dict(event).get("event_type")=="regular" and bool(config.get("rc4_finish_minutes"))
+    if simple:
+        style["fields"]=[field for field in style["fields"] if field!="reserve"]
     main = [row["member"] for row in players if not row["reserved"]]
-    badges = attendance_badges(event, players, style)
+    badges = attendance_badges(event, players, style,modern=bool(config.get("rc4_finish_minutes")))
     reserve = [row["member"] for row in players if row["reserved"]]
     statics = {row["member"]: value for row in players
                if (value := row.get("static_id", "")) and value.isascii() and value.isdecimal()
@@ -171,7 +174,7 @@ def event_embed(event, config, players, style=None):
                     kills=f" · Киллы: {player['kills'] if player['kills'] is not None else '—'}" if "kills" in player else ""
                     lines.append(f"{number} {roster_identity(player)} {badges.get(member,'')}{kills}")
                 if len(ids)>12:
-                    lines.append(f"Ещё {len(ids)-12} · /состав номер:{event['id']}")
+                    lines.append(f"Ещё {len(ids)-12} · кнопка «Состав»")
             else:
                 lines.extend(" ".join(filter(None,(line,f"#{statics[member]}" if member in statics else "",
                                                    badges.get(member,"")[:16])))
@@ -180,7 +183,16 @@ def event_embed(event, config, players, style=None):
                     lines.append("Полный список доступен через /состав.")
         elif values.get(key):
             lines.append(f"**{label}:** {values[key]}")
-    legend = "✓ Готов · ○ Ожидается · 👑 Организатор"
+    legend = ("Запись считается явкой." if simple else "● Отметился · ✓ Готов в резерве · ○ Ожидается"
+              if config.get("rc4_finish_minutes") else "✓ Готов · ○ Ожидается · 👑 Организатор")
+    if config.get("rc4_finish_minutes") and event["state"]=="active":
+        if dict(event).get("event_type")=="capt":
+            lines.append(f"**Отметки:** <t:{event['starts']-300}:t>")
+            if config.get("display_rates"):
+                kill,damage=config["display_rates"]
+                lines.append(f"**Ставки за победу:** {kill:,} $ за килл · {damage:,} $ за 500 урона при 0 киллов")
+        if config.get("auto_finish_due"):
+            lines.append(f"**Завершение:** <t:{config['auto_finish_due']}:t>")
     body = "\n".join(part for part in (out.description, "\n".join(lines).strip()) if part)
     out.description = body[:4096-len(legend)-1] + "\n" + legend if players else body[:4096] or None
     return out
@@ -208,11 +220,11 @@ def preview_embed(kind, style):
     return event_embed(*sample(kind), style)
 
 
-def attendance_badges(event, players, style):
+def attendance_badges(event, players, style, *, modern=False):
     icons = DEFAULT_STYLE["icons"] | style["icons"]
     return {row["member"]: " ".join(filter(None, (
         icons["organizer"] if row["member"] == event["organizer"] else "",
-        "✓" if (row.get("ready") if row.get("reserved") else row.get("present")) else "○",
+        ("✓" if row.get("ready") else "○") if row.get("reserved") else (("●" if modern else "✓") if row.get("present") else "○"),
     ))) for row in players}
 
 
@@ -226,5 +238,5 @@ def overflow_texts(number, players, reserve_visible=True, formatting="numbered",
         for start in range(27, len(members), step):
             group = members[start:start+step]
             lines = list_lines(group, formatting, start+1)
-            yield (f"**Сбор №{number:03d} · {title}**\n" +
+            yield (f"**{title}**\n" +
                    "\n".join(f"{line} {badges.get(member, '')[:16]}".rstrip() for line, member in zip(lines, group)))

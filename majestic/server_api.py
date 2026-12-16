@@ -1,23 +1,24 @@
 """Explicit wire contract for the owner-only server API."""
-from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
-import http.client
-import ssl
 import base64
+import http.client
 import json
+import socket
 import sqlite3
+import ssl
+import threading
+import time
 
-VERSION = "4.0.0-rc.6"
+VERSION = "4.1.0-rc.4"
 PROTOCOL = 1
 
 READS = frozenset("""analytics directory event event_cards event_detail event_scope family_history finance_defaults
-finance_events guild_enabled guild_ids guild_info lineup owner_id payout_candidates recruitment_report
-recruitment_row recruitment_rows registration report settings templates activity_by_actor audit_details attendance_summary capt_detail capt_day capt_preview capt_sheet capt_blocking_sheets capt_statistics capt_rate_preview payout_preview payout_record payout_history""".split())
-ACTIONS = frozenset("""add_late_member attendance_admin change_caller change_family_roles check_routes check_service
+finance_events finance_history legacy_finance_file settlement_events settlement_players settlement guild_enabled guild_ids guild_info lineup owner_id payout_candidates recruitment_report
+recruitment_row recruitment_rows registration report settings templates activity_by_actor audit_details attendance_summary statistics_period capt_detail capt_day capt_finish_preview capt_preview capt_sheet capt_blocking_sheets capt_statistics capt_rate_preview payout_preview payout_record payout_history""".split())
+ACTIONS = frozenset("""add_late_member archive_test_rows attendance_admin change_caller change_family_roles check_routes check_service
 configure_service delete_guild_history desktop_action desktop_bonus desktop_event diagnose_discord edit_family_identity
 export_contract inventory invitation manage_trash publish_control publish_service refresh_members review_recruitment
-desktop_payout desktop_capt desktop_capt_sheet save_capt_settings save_rank_priorities save_routes service_roles set_system_owner test_embed toggle_guild update_bot_identity""".split()) - {
+publish_statistics reset_statistics_period desktop_settlement desktop_payout desktop_capt desktop_capt_sheet save_capt_settings save_rank_priorities save_routes service_roles set_system_owner test_embed toggle_guild update_bot_identity""".split()) - {
     "delete_guild_history",
 }
 WRITES = frozenset({"edit_template", "update_settings"})
@@ -45,58 +46,127 @@ def unpack(value):
     return value
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 class TransportError(ValueError):
     """The API could not be reached or authenticated."""
 
+    def __init__(self, message, *, status=None):
+        super().__init__(message)
+        self.status = status
 
-class LoopbackHTTPS(HTTPSHandler):
-    def https_open(self, request):
-        class Connection(http.client.HTTPSConnection):
-            def __init__(self, host, **kwargs):
-                super().__init__(host, **kwargs)
-                connect = self._create_connection
-                self._create_connection = lambda address, *options: connect(("127.0.0.1",address[1]),*options)
-        return self.do_open(Connection, request, context=ssl.create_default_context())
+
+class TimedHTTPS(http.client.HTTPSConnection):
+    def __init__(self, host, port, *, loopback, context):
+        super().__init__(host, port, context=context)
+        self.connect_host = "127.0.0.1" if loopback else host
+        self.timings = {}
+
+    def connect(self):
+        started = time.perf_counter()
+        candidates = socket.getaddrinfo(self.connect_host, self.port, type=socket.SOCK_STREAM)
+        resolved = time.perf_counter()
+        error = OSError("TCP unavailable")
+        for family, kind, protocol, _, address in candidates:
+            stream = socket.socket(family, kind, protocol)
+            try:
+                remaining = self.timeout - (time.perf_counter()-started)
+                if remaining <= 0:
+                    raise TimeoutError()
+                stream.settimeout(remaining)
+                stream.connect(address)
+                connected = time.perf_counter()
+                stream.settimeout(max(.01,self.timeout-(connected-started)))
+                self.sock = self._context.wrap_socket(stream, server_hostname=self.host)
+            except ssl.SSLError:
+                stream.close()
+                raise
+            except OSError as exc:
+                stream.close()
+                error = exc
+            else:
+                self.timings.update(dns=(resolved-started)*1000, tcp=(connected-resolved)*1000,
+                                    tls=(time.perf_counter()-connected)*1000)
+                return
+        raise error
 
 
 class ServerConnection:
-    def __init__(self, address, key, *, loopback=False):
-        parts = urlsplit(address.strip())
-        if (parts.scheme != "https" or not parts.hostname or parts.username or parts.password or
-                parts.path not in ("", "/") or parts.query or parts.fragment):
+    def __init__(self,address,key,*,loopback=False):
+        parts=urlsplit(address.strip())
+        if (parts.scheme!="https" or not parts.hostname or parts.username or parts.password or
+                parts.path not in ("","/") or parts.query or parts.fragment):
             raise ValueError("Введите адрес HTTPS сервера без пути и учётных данных.")
-        self.address = address.strip().rstrip("/")
-        self.key = key
-        self.opener = (build_opener(ProxyHandler({}),LoopbackHTTPS(),NoRedirect())
-                       if loopback else build_opener(NoRedirect()))
+        self.address=address.strip().rstrip("/")
+        self.host,self.port=parts.hostname,parts.port or 443
+        self.loopback=loopback
+        self.key=key
+        self._context=None
+        self._pool=[]
+        self._lock=threading.Lock()
 
-    def request(self, endpoint, payload=None, *, timeout=8):
-        body = json.dumps(pack(payload), ensure_ascii=False).encode() if payload is not None else None
-        request = Request(self.address + "/v1/" + endpoint, data=body,
-                          headers={"Authorization": "Bearer " + self.key, "Content-Type": "application/json"})
-        try:
-            with self.opener.open(request, timeout=timeout) as response:
-                return unpack(json.load(response))
-        except HTTPError as error:
-            if error.code == 401:
-                raise TransportError("Сервер отклонил ключ владельца.") from None
-            if error.code == 409:
-                data = unpack(json.load(error))
-                raise ValueError(data["error"]) from None
-            raise TransportError(f"Сервер вернул HTTP {error.code}.") from None
-        except OSError:
-            raise TransportError("Не удалось подключиться к серверу по HTTPS.") from None
+    def _acquire(self,fresh):
+        with self._lock:
+            if self._context is None:
+                self._context=ssl.create_default_context()
+            if self._pool and not fresh:
+                return self._pool.pop()
+            return TimedHTTPS(self.host,self.port,loopback=self.loopback,context=self._context)
+
+    def _request(self,endpoint,payload,timeout,*,fresh=False,retry=False):
+        started=time.perf_counter()
+        body=json.dumps(pack(payload),ensure_ascii=False).encode() if payload is not None else None
+        headers={"Authorization":"Bearer "+self.key,"Content-Type":"application/json"}
+        for attempt in range(2 if retry else 1):
+            peer=self._acquire(fresh)
+            peer.timings={}
+            peer.timeout=max(.05,timeout-(time.perf_counter()-started))
+            if peer.sock:
+                peer.sock.settimeout(peer.timeout)
+            reusable=False
+            try:
+                peer.request("GET" if body is None else "POST","/v1/"+endpoint,body,headers)
+                response=peer.getresponse()
+                # HTTP headers have arrived. The body is measured separately in total.
+                headers_at=time.perf_counter()
+                content=response.read(32*1024*1024+1)
+                if len(content)>32*1024*1024:
+                    raise TransportError("Ответ API слишком велик.")
+                reusable=peer.sock is not None and not response.will_close and not fresh
+                if response.status==401:
+                    raise TransportError("Сервер отклонил ключ владельца.")
+                if response.status==409:
+                    raise ValueError(unpack(json.loads(content))["error"])
+                if response.status!=200:
+                    raise TransportError(f"Сервер вернул HTTP {response.status}.", status=response.status)
+                timings=peer.timings|{"ttfb":(headers_at-started)*1000,"total":(time.perf_counter()-started)*1000}
+                server=response.getheader("Server-Timing","")
+                if server.startswith("cramer;dur="):
+                    try:
+                        timings["server"]=float(server.removeprefix("cramer;dur="))
+                    except ValueError:
+                        pass
+                return unpack(json.loads(content)),timings
+            except (OSError,http.client.HTTPException) as error:
+                if isinstance(error,ssl.SSLError) or not retry or attempt or time.perf_counter()-started>=timeout:
+                    raise TransportError("Не удалось подключиться к серверу по HTTPS.") from None
+            finally:
+                with self._lock:
+                    if reusable and len(self._pool)<4:
+                        self._pool.append(peer)
+                    else:
+                        peer.close()
+
+    def request(self,endpoint,payload=None,*,timeout=8):
+        return self._request(endpoint,payload,timeout,retry=payload is None)[0]
 
     def health(self):
-        result = self.request("health")
-        if result["protocol"] != PROTOCOL:
+        result=self.request("health")
+        if result["protocol"]!=PROTOCOL:
             raise ValueError("Версии клиента и API несовместимы.")
         return result
 
-    def call(self, kind, method, *args, **kwargs):
-        return self.request("rpc", [PROTOCOL, kind, method, args, kwargs], timeout=4 if kind == "read" else 35)
+    def probe(self,*,fresh=False):
+        return self._request("probe",None,4,fresh=fresh,retry=not fresh)
+
+    def call(self,kind,method,*args,**kwargs):
+        return self._request("rpc",[PROTOCOL,kind,method,args,kwargs],4 if kind=="read" else 35,
+                             retry=kind=="read")[0]

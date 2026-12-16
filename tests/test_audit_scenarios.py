@@ -114,10 +114,11 @@ class AuditScenarios(unittest.TestCase):
                 self.assertNotIn("Копия", self.store.templates(100))
                 await command("личное_дело", user=self.member)
                 self.store.update_settings(100, finance={"roles": [102]}, recruitment={"recruiter_roles": [102]})
-                with self.assertRaisesRegex(ValueError,"закрытом канале"):
-                    await command("финансы")
+                with patch.object(type(self.guild), "fetch_member", new=AsyncMock(return_value=self.admin)):
+                    with self.assertRaisesRegex(ValueError,"закрытом канале"):
+                        await command("финансы")
                 bonus = await command("премия_исправить")
-                bonus.response.send_modal.assert_awaited_once()
+                bonus.response.send_message.assert_awaited_once()
                 recruiter = await command("рекрутер")
                 recruiter.response.send_message.assert_awaited_once()
                 with patch("majestic.service_discord.review_channel", new=AsyncMock()):
@@ -181,7 +182,7 @@ class AuditScenarios(unittest.TestCase):
                     await interaction.response_view().children[0].callback(confirmed)
                 event, = self.store.events(100)
                 self.assertFalse(event["message"])
-                self.assertIn("сохранён", confirmed.followup.send.call_args.args[0])
+                self.assertIn("СОХРАНЕНО",confirmed.followup.send.call_args.kwargs["embed"].title)
 
                 forbidden = discord.Forbidden(Obj(status=403, reason="Forbidden"), {"message": "test"})
                 error = Interaction(self.guild, self.admin)

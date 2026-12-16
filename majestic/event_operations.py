@@ -51,6 +51,8 @@ class EventOperations:
     def contract_payout(self, guild, event, actor, *, static_ids=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM rc4_settlements WHERE event=? AND state IN ('exported','paid')",(event,)).fetchone():
+                raise ValueError("Для мероприятия уже сформирована ведомость.")
             row = db.execute("SELECT title,event_type FROM events WHERE id=? AND guild=? AND state='completed' AND NOT EXISTS (SELECT 1 FROM hidden_events WHERE event=events.id)",
                              (event,guild)).fetchone()
             if not row:
@@ -60,6 +62,8 @@ class EventOperations:
             saved = db.execute("SELECT file_text FROM contract_payouts WHERE event=?", (event,)).fetchone()
             if saved:
                 return saved["file_text"], False
+            if db.execute("SELECT 1 FROM bonus_exports WHERE event=?",(event,)).fetchone():
+                raise ValueError("Для мероприятия уже сохранён TXT премии.")
             if row["event_type"] == "capt":
                 raise ValueError("Капты оплачиваются через дневные ведомости.")
             title = row["title"]

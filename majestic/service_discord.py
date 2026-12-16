@@ -12,7 +12,7 @@ from PIL import Image, UnidentifiedImageError
 
 from .bot import QUIET
 from .channels import configured_text_channel
-from .control import SafeModal, SafeView, ConfirmView, add_button, reply
+from .control import SafeModal, SafeView, ConfirmView, add_button, card, reply
 from .family_features import PHOTO_QUESTION, QUESTIONS, QUESTIONS_PER_STEP
 
 LIMIT = 8 * 1024 * 1024
@@ -72,7 +72,7 @@ async def confirm_contract(bot, interaction, event, authorize):
         text += f"\nИ ещё {len(rows) - 18}. Все значения войдут в TXT."
     from .control import ConfirmView
     await reply(interaction, "Дополнить недостающие Static ID из профилей Discord?\n" + text,
-                ConfirmView(owner, export))
+                ConfirmView(owner, export, private_update=True))
 
 
 class FinanceSearch(SafeModal,title="Поиск мероприятия"):
@@ -87,8 +87,8 @@ class FinanceSearch(SafeModal,title="Поиск мероприятия"):
 
 
 async def finance_events_menu(bot, interaction, action, *, kind=None, query="", page=0, context=None):
-    await permission(bot, interaction, "finance")
     guild, owner = interaction.guild_id, interaction.user.id
+    await check_finance(bot, interaction, guild, owner)
     if context is not None and context != (guild, owner):
         raise ValueError("Откройте собственное меню.")
     if action == "correct":
@@ -103,7 +103,7 @@ async def finance_events_menu(bot, interaction, action, *, kind=None, query="", 
         for key, label in (("all","Все типы"),("regular","Обычные сборы"),("capt","Капты"))])
 
     async def check(choose):
-        await permission(bot, choose, "finance")
+        await check_finance(bot, choose, guild, owner)
         if (choose.guild_id, choose.user.id) != (guild, owner):
             raise ValueError("Откройте собственное меню.")
 
@@ -116,8 +116,8 @@ async def finance_events_menu(bot, interaction, action, *, kind=None, query="", 
     if rows:
         picker = discord.ui.Select(placeholder="Завершённое мероприятие",options=[
             discord.SelectOption(label=row["title"][:100], value=str(row["id"]),
-                description=(f"№{row['id']} · {'Капт' if row['event_type']=='capt' else 'Сбор'} · "
-                    f"{datetime.fromtimestamp(row['completed_at'] or row['starts'],zone):%d.%m.%Y} · "
+                description=(f"{'Капт' if row['event_type']=='capt' else 'Сбор'} · "
+                    f"{datetime.fromtimestamp(row['completed_at'] or row['starts'],zone):%d.%m %H:%M} · "
                     f"{'состав неизвестен' if not row['frozen'] else str(row['players'])+' чел.'} · "
                     f"{'TXT готов' if row['paid'] else 'без премии'}")[:100])
             for row in rows])
@@ -151,11 +151,11 @@ async def finance_events_menu(bot, interaction, action, *, kind=None, query="", 
         add_button(view,"Далее",navigate(page+1))
     add_button(view,"Поиск",search)
     text = f"**Выбор мероприятия** · страница {page+1} из {pages}" if rows else "Завершённые мероприятия не найдены."
-    await reply(interaction,text,view)
+    await wizard_reply(interaction,text,view)
 
 
 async def finance_menu(bot,interaction,guild,event,owner,action,state):
-    await permission(bot,interaction,"finance")
+    await check_finance(bot, interaction, guild, owner)
     if interaction.user.id!=owner or interaction.guild_id!=guild:
         raise ValueError("Откройте собственное меню расчёта.")
     if action=="correct":
@@ -173,7 +173,7 @@ async def finance_menu(bot,interaction,guild,event,owner,action,state):
             preview = {key: result[key] for key in ("profit", "percent", "excluded")}
             revision = state.get("revision")
             async def export(confirmed):
-                await permission(bot,confirmed,"finance")
+                await check_finance(bot, confirmed, guild, owner)
                 if (confirmed.guild_id, confirmed.user.id) != (guild, owner):
                     raise ValueError("Это меню принадлежит другому пользователю или серверу.")
                 if action=="correct":
@@ -182,25 +182,25 @@ async def finance_menu(bot,interaction,guild,event,owner,action,state):
                                      preview["excluded"],correct=action=="correct",expected=revision)
                 await send_private_file(confirmed,data["text"],f"bonus-{event}.txt")
             async def confirm(choose):
-                await permission(bot,choose,"finance")
+                await check_finance(bot, choose, guild, owner)
                 if (choose.guild_id, choose.user.id) != (guild, owner):
                     raise ValueError("Это меню принадлежит другому пользователю.")
-                await reply(choose,"Подтвердить формирование файла премии?",ConfirmView(owner,export))
+                await wizard_reply(choose,"Подтвердить формирование файла премии?",ConfirmView(owner,export,private_update=True))
             add_button(view,"Подтвердить и сформировать TXT",confirm,discord.ButtonStyle.success)
     else:
         text=f"**{title}** · итоговый состав: {len(players)}\nВведите прибыль и процент."
     async def parameters(choose):
-        await permission(bot,choose,"finance")
+        await check_finance(bot, choose, guild, owner)
         if (choose.guild_id, choose.user.id) != (guild, owner):
             raise ValueError("Это меню принадлежит другому пользователю.")
         await choose.response.send_modal(BonusParameters(bot,guild,event,owner,action,state))
     async def exclusions(choose):
-        await permission(bot,choose,"finance")
+        await check_finance(bot, choose, guild, owner)
         if (choose.guild_id, choose.user.id) != (guild, owner):
             raise ValueError("Это меню принадлежит другому пользователю.")
         await recipients_page(bot,choose,guild,event,owner,action,state,players)
     async def download(choose):
-        await permission(bot,choose,"finance")
+        await check_finance(bot, choose, guild, owner)
         if (choose.guild_id, choose.user.id) != (guild, owner):
             raise ValueError("Откройте собственное меню расчёта.")
         data,_=await bot.call("bonus_export",guild,event,choose.user.id)
@@ -210,16 +210,16 @@ async def finance_menu(bot,interaction,guild,event,owner,action,state):
     add_button(view,"Скачать ранее сформированный TXT",download)
     listing="\n".join(f"{'☐' if p['member'] in state['excluded'] else '☑'} {p['nickname']} · {p['static_id'] or 'нет статика'}"
                       for p in players[:15])
-    await reply(interaction,(text+"\n"+listing)[:1800],view)
+    await wizard_reply(interaction,(text+"\n"+listing)[:1800],view)
 
 
 async def recipients_page(bot, interaction, guild, owner_event, owner, action, state, players, page=0):
-    await permission(bot, interaction, "finance")
+    await check_finance(bot, interaction, guild, owner)
     if interaction.user.id != owner or interaction.guild_id != guild:
         raise ValueError("Откройте собственное меню расчёта.")
     pages = (len(players)+24)//25
     if not pages:
-        return await reply(interaction, "Итоговый состав пуст.")
+        return await wizard_reply(interaction, "Итоговый состав пуст.")
     batch = players[page*25:(page+1)*25]
     view = SafeView(timeout=240)
     picker = discord.ui.Select(placeholder="Участники, получающие премию", min_values=0, max_values=len(batch),
@@ -228,7 +228,7 @@ async def recipients_page(bot, interaction, guild, owner_event, owner, action, s
                  default=row["member"] not in state["excluded"]) for row in batch])
 
     async def select(choose):
-        await permission(bot, choose, "finance")
+        await check_finance(bot, choose, guild, owner)
         if choose.user.id != owner or choose.guild_id != guild:
             raise ValueError("Откройте собственное меню расчёта.")
         selected = set(map(int,picker.values))
@@ -251,14 +251,14 @@ async def recipients_page(bot, interaction, guild, owner_event, owner, action, s
         await finance_menu(bot, choose, guild, owner_event, owner, action, state)
 
     async def manually(choose):
-        await permission(bot, choose, "finance")
+        await check_finance(bot, choose, guild, owner)
         if choose.user.id != owner or choose.guild_id != guild:
             raise ValueError("Откройте собственное меню расчёта.")
         await choose.response.send_modal(BonusExclusions(bot,guild,owner_event,owner,action,state,players))
 
     add_button(view, "Исключить по ID", manually)
     add_button(view, "Продолжить", finish, discord.ButtonStyle.success)
-    await reply(interaction, f"Получатели премии · {page+1}/{pages} · выбрано {len(players)-len(state['excluded'])}",view)
+    await wizard_reply(interaction, f"Получатели премии · {page+1}/{pages} · выбрано {len(players)-len(state['excluded'])}",view)
 
 
 class BonusParameters(SafeModal,title="Расчёт премии"):
@@ -298,70 +298,90 @@ class BonusExclusions(SafeModal,title="Получатели премии"):
 class ServicePanel(SafeView):
     def __init__(self,bot,kind):
         super().__init__(timeout=None)
-        if kind=="finance":
-            for key,label in (("find","Выбрать мероприятие"),("bonus","Рассчитать премию"),("contract","Выплата за контракт")):
-                async def open_search(interaction,key=key):
-                    await validate_panel(bot,interaction,"finance")
-                    await permission(bot,interaction,"finance")
-                    await finance_events_menu(bot, interaction, key)
-                add_button(self,label,open_search,custom_id=f"cramer:finance:{key}")
-            async def day(interaction):
-                await validate_panel(bot,interaction,"finance")
-                await permission(bot,interaction,"finance")
-                from .capt_discord import CaptFinanceForm
-                await interaction.response.send_modal(CaptFinanceForm(bot))
-            add_button(self,"Дневные выплаты каптов",day,custom_id="cramer:finance:capt-day")
-            async def calculator(interaction):
-                await validate_panel(bot,interaction,"finance")
-                from .payout_discord import Calculator
-                await Calculator(bot,interaction).show(interaction)
-            async def rate(interaction):
-                await validate_panel(bot,interaction,"finance")
-                from .payout_discord import rate_form
-                await rate_form(bot,interaction)
-            add_button(self,"Калькулятор выплат",calculator,custom_id="cramer:finance:calculator")
-            add_button(self,"Настройки ставки",rate,custom_id="cramer:finance:rate")
-        else:
-            async def apply(interaction):
-                await validate_panel(bot,interaction,"recruitment")
-                settings=await bot.call("settings",interaction.guild_id)
-                draft=await bot.call("recruitment_draft",interaction.guild_id,interaction.user.id,
-                                     settings.get("recruitment",{}).get("questions",QUESTIONS), versioned=True)
-                questions, answers, version = draft
-                if all(q["id"] in answers for q in questions):
-                    return await interaction.response.send_modal(ApplicationPhoto(bot, interaction.guild_id, interaction.user.id, version))
-                await interaction.response.send_modal(ApplicationStep(bot,*draft))
-            add_button(self,"Подать заявку",apply,discord.ButtonStyle.success,custom_id="cramer:recruitment:apply")
+        if kind != "recruitment":
+            raise ValueError("Финансовые операции доступны через /финансы.")
+        async def apply(interaction):
+            await validate_panel(bot,interaction,"recruitment")
+            status=await bot.call("recruitment_status",interaction.guild_id,interaction.user.id)
+            if status and status["status"] in ("pending","interview","processing"):
+                return await application_status(bot,interaction)
+            settings=await bot.call("settings",interaction.guild_id)
+            draft=await bot.call("recruitment_draft",interaction.guild_id,interaction.user.id,
+                                 settings.get("recruitment",{}).get("questions",QUESTIONS), versioned=True)
+            questions, answers, version = draft
+            if all(q["id"] in answers for q in questions):
+                return await application_preview(bot,interaction,version)
+            await interaction.response.send_modal(ApplicationStep(bot,*draft))
+
+        async def status(interaction):
+            await validate_panel(bot,interaction,"recruitment")
+            await application_status(bot,interaction)
+
+        add_button(self,"Подать заявку",apply,discord.ButtonStyle.danger,custom_id="cramer:recruitment:apply")
+        add_button(self,"Моя заявка",status,custom_id="cramer:recruitment:status")
 
 
 async def validate_panel(bot,interaction,kind):
     await bot.require_guild(interaction.guild_id)
     panel=await bot.call("service_panel",interaction.guild_id,kind)
-    if not panel or not interaction.message or panel["message"]!=interaction.message.id:
+    message=getattr(interaction,"message",None)
+    if not panel or message is None or panel["message"]!=message.id or panel["channel"]!=getattr(interaction,"channel_id",getattr(getattr(interaction,"channel",None),"id",None)):
         raise ValueError("Откройте действующую карточку сервера.")
 
 
 def service_embed(kind, config):
-    title,description=("CRAMER | FINANCE","**Финансовая панель**\nОбычные сборы · Капты · Самостоятельные выплаты. Нажмите действие ниже.")
-    if kind=="recruitment":
-        title,description=("CRAMER | RECRUITMENT",config.get("description") or
-                           "Хочешь стать частью семьи? Заполни анкету. Фотография игрового персонажа обязательна.")
-    return discord.Embed(title=title, description=description, colour=int(config.get("color", "#ff5365")[1:], 16))
+    if kind != "recruitment":
+        raise ValueError("Финансовые операции доступны через /финансы.")
+    title = "CRAMER | НАБОР В СЕМЬЮ"
+    description = config.get("description") or (
+        "Хочешь стать частью семьи? Заполни анкету. Фотография игрового персонажа обязательна.")
+    embed=discord.Embed(title=title,description=description,colour=0xd93446)
+    embed.add_field(name="Порядок вступления",value="Заполните анкету и приложите фото → рассмотрение рекрутером → решение.",inline=False)
+    return embed
+
+
+async def refresh_recruitment_panel(bot,guild):
+    """Upgrade only the existing bot-authored panel, without sending a message."""
+    saved=await bot.call("service_panel",guild.id,"recruitment")
+    if not saved or not bot.user:
+        return
+    channel=await configured_text_channel(bot,guild,saved["channel"],"recruitment")
+    async with bot.event_lock(("service",guild.id,"recruitment")):
+        current=await bot.call("service_panel",guild.id,"recruitment")
+        if current!=saved:
+            return
+        message=await channel.fetch_message(saved["message"])
+        if message.id!=saved["message"] or message.author.id!=bot.user.id or not any(
+                embed.title in ("CRAMER | RECRUITMENT","CRAMER | НАБОР В СЕМЬЮ") for embed in message.embeds):
+            return
+        buttons={getattr(component,"custom_id",None) for row in message.components for component in row.children}
+        if "cramer:recruitment:apply" not in buttons or any(embed.title=="CRAMER | НАБОР В СЕМЬЮ" for embed in message.embeds):
+            return
+        config=(await bot.call("settings",guild.id)).get("recruitment",{})
+        await message.edit(embed=service_embed("recruitment",config),
+                           view=ServicePanel(bot,"recruitment"),allowed_mentions=QUIET)
 
 
 async def install_panel(bot,guild,kind,*,options=None):
+    if kind not in ("recruitment","finance","statistics"):
+        raise ValueError("Неизвестная панель.")
     await bot.require_guild(guild.id)
     config = options if options is not None else (await bot.call("settings",guild.id)).get(kind,{})
-    identifier=config.get("channel" if kind=="finance" else "public")
+    identifier=config.get("public" if kind=="recruitment" else "channel")
     channel=await configured_text_channel(bot,guild,identifier,kind)
-    if kind=="finance":
-        private_channel(channel, guild, set(config.get("roles", [])), "выплат")
-    if kind == "recruitment":
+    if kind=="recruitment":
         await review_channel(bot,guild,config)
-    embed = service_embed(kind, config)
+        embed,view=service_embed(kind,config),ServicePanel(bot,kind)
+    elif kind=="finance":
+        from .finance_rc4 import finance_view
+        private_channel(channel,guild,set(config.get("roles",[])),"выплат")
+        embed,view=card("ФИНАНСЫ",""),finance_view(bot,persistent=True)
+    else:
+        from .statistics_rc4 import statistics_embed, statistics_view
+        embed,view=await statistics_embed(bot,guild.id),statistics_view(bot)
     marker=f"cramer:{kind}:panel"
     async with bot.event_lock(("service",guild.id,kind)):
-        await upsert_message(bot,channel,embed,ServicePanel(bot,kind),marker,
+        await upsert_message(bot,channel,embed,view,marker,
                              await bot.call("service_panel",guild.id,kind),
                              lambda msg: bot.call("service_panel",guild.id,kind,channel.id,msg))
 
@@ -377,8 +397,8 @@ async def upsert_message(bot, channel, embed, view, marker, existing, save, *, f
                 pass
         async for candidate in channel.history(limit=100):
             components = (child for row in getattr(candidate, "components", ()) for child in row.children)
-            panel_button = {"cramer:finance:panel": "cramer:finance:find",
-                            "cramer:recruitment:panel": "cramer:recruitment:apply"}.get(marker)
+            panel_button = {"cramer:recruitment:panel":"cramer:recruitment:apply","cramer:finance:panel":"cramer:finance:events",
+                            "cramer:statistics:panel":"cramer:statistics:own"}.get(marker)
             same_panel = panel_button and any(getattr(child, "custom_id", "") == panel_button for child in components)
             same_review = marker.startswith("cramer:application:") and any(
                 e.title == embed.title for e in candidate.embeds)
@@ -438,23 +458,109 @@ async def submit_application_photo(bot, interaction, photo, *, expected=None):
         expected = draft[2]
     data=await photo.read()
     filename=await asyncio.to_thread(photo_format,data,photo.filename)
-    number=await bot.call("recruitment_submit",guild.id,interaction.user.id,data,filename,expected=expected)
+    draft=await bot.call("recruitment_draft",guild.id,interaction.user.id,versioned=True)
+    if not draft:
+        raise ValueError("Сначала заполните анкету.")
+    questions,answers,version=draft
+    if version!=expected or any(q["id"] not in answers for q in questions):
+        raise ValueError("Сначала заполните анкету и откройте актуальный предпросмотр.")
+    version=await bot.call("recruitment_photo",guild.id,interaction.user.id,expected=expected,photo=data,filename=filename)
+    await application_preview(bot,interaction,version)
+
+
+async def application_status(bot,interaction):
+    await bot.require_guild(interaction.guild_id)
+    latest=await bot.call("recruitment_status",interaction.guild_id,interaction.user.id)
+    description="Отправленных заявок пока нет."
+    if latest:
+        description=f"Заявка №{latest['id']} · {STATES.get(latest['status'],latest['status'])}"
+        if latest["reason"] and latest["status"]=="rejected":
+            description+=f"\nПричина: {latest['reason'][:500]}"
+    await wizard_reply(interaction,None,embed=card("МОЯ ЗАЯВКА",description))
+
+
+async def application_preview(bot,interaction,version,page=0):
+    guild,owner=interaction.guild_id,interaction.user.id
+
+    async def checked(current):
+        if (current.guild_id,current.user.id)!=(guild,owner):
+            raise ValueError("Откройте собственную анкету.")
+        await bot.require_guild(guild)
+        fresh=await bot.call("recruitment_draft",guild,owner,versioned=True)
+        if not fresh or fresh[2]!=version:
+            raise ValueError("Черновик изменился. Откройте его через «Подать заявку».")
+        return fresh
+
+    questions,answers,_=await checked(interaction)
+    photo=await bot.call("recruitment_photo",guild,owner,expected=version)
+    embed=card("ТВОЯ ЗАЯВКА","Фото прикреплено." if photo else "Прикрепите обязательную фотографию персонажа.")
+    total=max(1,(len(questions)+3)//4)
+    page=min(page,total-1)
+    embed.set_footer(text=f"Страница {page+1}/{total}")
+    for q in questions[page*4:(page+1)*4]:
+        embed.add_field(name=q["label"][:256],value=(answers.get(q["id"]) or "—")[:1000],inline=False)
+    complete=all(q["id"] in answers and (answers[q["id"]] or not q["required"]) for q in questions)
+    if photo:
+        embed.set_image(url=f"attachment://{photo[1]}")
+    view=SafeView(timeout=1800)
+
+    async def edit(current):
+        await checked(current)
+        await current.response.send_modal(ApplicationStep(bot,questions,answers,version,start=page*4))
+
+    async def upload(current):
+        await checked(current)
+        await current.response.send_modal(ApplicationPhoto(bot,guild,owner,version))
+
+    async def send(current):
+        await checked(current)
+        if not current.response.is_done():
+            await current.response.defer(ephemeral=True,thinking=not getattr(getattr(getattr(current,"message",None),"flags",None),"ephemeral",False))
+        config=(await bot.call("settings",guild)).get("recruitment",{})
+        await review_channel(bot,current.guild,config)
+        number=await bot.call("recruitment_submit",guild,owner,expected=version)
+        await deliver_application(bot,current,number)
+
+    def turn(target):
+        async def change(current):
+            await checked(current)
+            await application_preview(bot,current,version,target)
+        return change
+
+    async def close(current):
+        await checked(current)
+        await wizard_reply(current,None,embed=card("АНКЕТА","Черновик сохранён. Продолжите через «Подать заявку»."))
+
+    if complete and photo:
+        add_button(view,"Отправить заявку",send,discord.ButtonStyle.success)
+    add_button(view,"Изменить",edit)
+    add_button(view,"Заменить фото" if photo else "Прикрепить фото",upload,discord.ButtonStyle.primary)
+    add_button(view,"Отмена",close,discord.ButtonStyle.danger)
+    if page:
+        add_button(view,"‹ Назад",turn(page-1),row=1)
+    if page+1<total:
+        add_button(view,"Далее ›",turn(page+1),row=1)
+    await wizard_reply(interaction,None,view,embed=embed,file=discord.File(io.BytesIO(photo[0]),filename=photo[1]) if photo else None)
+
+
+async def deliver_application(bot,interaction,number):
+    guild=interaction.guild
     try:
         async with bot.event_lock(("application",guild.id,number)):
             await publish_review(bot,guild,number)
     except (discord.HTTPException,OSError,ValueError):
         LOG.warning("Заявка %s сохранена, доставка рекрутерам ожидает повтора",number)
-        return await reply(interaction,f"Заявка №{number} сохранена. Доставка в канал рассмотрения ожидает повтора.")
-    await reply(interaction,f"Заявка №{number} передана рекрутерам.")
+        return await wizard_reply(interaction,None,embed=card("ТВОЯ ЗАЯВКА",f"Заявка №{number} сохранена. Доставка рекрутерам ожидает повтора."))
+    await wizard_reply(interaction,None,embed=card("ТВОЯ ЗАЯВКА",f"Заявка №{number} передана рекрутерам."))
 
 
 class ApplicationStep(SafeModal,title="Анкета кандидата"):
-    def __init__(self,bot,questions,answers,version):
+    def __init__(self,bot,questions,answers,version,*,start=None):
         super().__init__()
         self.bot,self.questions,self.answers=bot,questions,answers
         self.version = version
         missing=[i for i,q in enumerate(questions) if q["id"] not in answers]
-        self.step=(missing or list(range(len(questions))))[:QUESTIONS_PER_STEP]
+        self.step=(missing or list(range(len(questions))))[:QUESTIONS_PER_STEP] if start is None else list(range(start,min(start+4,len(questions))))
         for i in self.step:
             q=questions[i]
             self.add_item(discord.ui.TextInput(label=q["label"],placeholder=q.get("hint") or None,required=q["required"],
@@ -478,22 +584,9 @@ class ApplicationStep(SafeModal,title="Анкета кандидата"):
         _, saved, version = await self.bot.call("recruitment_draft", interaction.guild_id, interaction.user.id,
                                                answers=data, expected=self.version, versioned=True)
         if all(q["id"] in saved for q in self.questions):
-            guild, owner = interaction.guild_id, interaction.user.id
-            upload = SafeView(timeout=300)
-
-            async def choose_photo(choose):
-                if (choose.guild_id, choose.user.id) != (guild, owner):
-                    raise ValueError("Откройте собственную анкету.")
-                current = await self.bot.call("recruitment_draft", guild, owner, versioned=True)
-                if not current or current[2] != version:
-                    raise ValueError("Черновик уже изменился. Откройте анкету заново.")
-                await choose.response.send_modal(ApplicationPhoto(self.bot, guild, owner, version))
-
-            add_button(upload, "Прикрепить фотографию", choose_photo, discord.ButtonStyle.primary)
-            return await wizard_reply(interaction, f"**{PHOTO_QUESTION['label']}** · обязательный последний шаг. "
-                               "Также доступна команда /анкета_фото.", upload)
+            return await application_preview(self.bot,interaction,version,self.step[0]//4)
         owner=interaction.user.id
-        view=SafeView(timeout=300)
+        view=SafeView(timeout=1800)
         async def next_step(choose):
             if choose.user.id!=owner or choose.guild_id!=interaction.guild_id:
                 raise ValueError("Откройте собственную анкету.")
@@ -611,6 +704,8 @@ async def process_application(bot, guild, number, actor, action, reason="", *, a
                 raise ValueError("Заявка уже рассмотрена.")
             member=await guild.fetch_member(row["member"])
             me=guild.me
+            if me is None:
+                raise ValueError("Discord ещё загружает сведения о правах бота.")
             wanted=config.get("grant_roles",[])
             roles=[guild.get_role(identifier) for identifier in wanted]
             if not roles or any(not role or role.is_default() or role.managed or role>=me.top_role for role in roles):
@@ -711,41 +806,102 @@ class ReviewPanel(SafeView):
             add_button(self,"Вызвать на собеседование",interview,custom_id="cramer:apply:interview")
 
 
+async def check_finance(bot, interaction, guild, actor):
+    from .capt_discord import finance_authorize
+    return await finance_authorize(bot, interaction, guild, actor)
+
+
+async def old_finance_panel(bot, guild):
+    saved = await bot.call("service_panel", guild.id, "finance")
+    if not saved or not saved.get("channel") or not saved.get("message"):
+        raise ValueError("Сохранённого ID старой панели нет. Проверьте сообщение вручную в Discord.")
+    try:
+        channel = await configured_text_channel(bot, guild, saved["channel"], "finance")
+        remote = await channel.fetch_message(saved["message"])
+    except discord.HTTPException:
+        raise ValueError("Не удалось проверить старую панель. Проверьте её вручную в Discord.") from None
+    if not (bot.user and remote.author.id == bot.user.id and remote.id == saved["message"]
+            and remote.channel.id == saved["channel"] and remote.guild and remote.guild.id == guild.id
+            and len(remote.embeds) == 1 and remote.embeds[0].title == "CRAMER | FINANCE"
+            and (remote.embeds[0].footer.text == "cramer:finance:panel" or
+                 any(getattr(child,"custom_id",None) == "cramer:finance:find"
+                     for row in remote.components for child in row.children))):
+        raise ValueError("Сообщение не совпало с сохранённой панелью. Проверьте его вручную в Discord.")
+    return remote
+
+
+async def finance_history(bot, interaction, guild, actor, page=0):
+    from .capt_discord import FINANCE_STATES, capt_finance_panel
+    from .payout_discord import Calculator
+    await check_finance(bot, interaction, guild, actor)
+    rows = await bot.call("finance_history", guild, page)
+    view = SafeView(timeout=180)
+    labels = {"event":"МП","bonus":"Премия за сбор", "contract":"Контракт", "capt":"Капты", "calculator":"Калькулятор"}
+    if rows:
+        zone=ZoneInfo((await bot.call("settings",guild))["zone"])
+        def description(row):
+            amount=f"{row['amount']:,} $" if row["amount"] is not None else "TXT без суммы"
+            return f"{amount} · {FINANCE_STATES.get(row['state'],row['state'])}"
+        select = discord.ui.Select(placeholder="Источник выплаты", options=[
+            discord.SelectOption(label=f"{labels[row['source']]} · {row['title']} · {datetime.fromtimestamp(row['stamp'],zone):%d.%m %H:%M}"[:100],
+                                 value=str(index), description=description(row))
+            for index,row in enumerate(rows[:12])])
+        async def open_row(current):
+            await check_finance(bot,current,guild,actor)
+            row = rows[int(select.values[0])]
+            from .finance_rc4 import statement
+            sources={"event":"settlement","capt":"capt_sheet","calculator":"payout_record"}
+            source=row["source"]
+            if source in sources and row["state"] in ("exported","paid","cancelled"):
+                item=await bot.call(sources[source],guild,row["number"])
+                return await statement(bot,current,guild,actor,source,item)
+            if source=="capt":
+                return await capt_finance_panel(bot,current,row["number"])
+            if source=="calculator":
+                return await Calculator(bot,current).history_item(current,row["number"])
+            actions=SafeView(timeout=180)
+            async def download(next_interaction):
+                await check_finance(bot,next_interaction,guild,actor)
+                data=await bot.call("legacy_finance_file",guild,source,row["number"],row["revision"])
+                await send_private_file(next_interaction,data,"payment.txt")
+            async def back_to_history(next_interaction):
+                await finance_history(bot,next_interaction,guild,actor,page)
+            add_button(actions,"Скачать TXT",download)
+            add_button(actions,"Назад",back_to_history)
+            await wizard_reply(current, f"**{row['title']}** · {labels[source]} · "
+                               f"{description(row)} · <t:{row['stamp']}:f>", actions)
+        select.callback = open_row
+        view.add_item(select)
+    def turn(target):
+        async def go(current):
+            await finance_history(bot,current,guild,actor,target)
+        return go
+    if page:
+        add_button(view, "‹ Назад", turn(page-1))
+    if len(rows) > 12:
+        add_button(view, "Далее ›", turn(page+1))
+    async def back(current):
+        await finance_home(bot,current,guild,actor)
+    add_button(view, "Финансы", back)
+    await wizard_reply(interaction, "**История выплат** · " + (f"Страница {page+1}" if rows else "Записей нет."), view)
+
+
+async def finance_home(bot, interaction, guild, actor):
+    from .finance_rc4 import finance_back
+    config=await check_finance(bot,interaction,guild,actor)
+    if not config.get("channel") or interaction.channel_id!=config["channel"]:
+        raise ValueError("Откройте /финансы в настроенном закрытом канале.")
+    private_channel(interaction.channel,interaction.guild,set(config.get("roles",[])),"выплат")
+    await finance_back(bot,interaction,guild,actor)
+
+
 def register_services(bot):
     @bot.tree.command(name="финансы",description="Закрытое меню выплат Cramer")
     @app_commands.guild_only()
     async def finance(interaction:discord.Interaction):
-        from .payout_discord import Calculator
-        from .capt_discord import CaptFinanceForm, finance_authorize
-        config=await permission(bot,interaction,"finance")
-        if not config.get("channel") or interaction.channel_id!=config["channel"]:
-            raise ValueError("Откройте эту команду в настроенном закрытом канале выплат.")
-        private_channel(interaction.channel,interaction.guild,set(config.get("roles",[])),"выплат")
-        guild,actor=interaction.guild_id,interaction.user.id
-        view=SafeView(timeout=180)
-        def general(action):
-            async def open_events(current):
-                await finance_authorize(bot,current,guild,actor)
-                await finance_events_menu(bot,current,action)
-            return open_events
-        async def day(current):
-            await finance_authorize(bot,current,guild,actor)
-            await current.response.send_modal(CaptFinanceForm(bot))
-        async def calculator(current):
-            await finance_authorize(bot,current,guild,actor)
-            await Calculator(bot,current).show(current)
-        async def history(current):
-            await finance_authorize(bot,current,guild,actor)
-            await Calculator(bot,current).history(current)
-        add_button(view,"Премия за сбор",general("bonus"))
-        add_button(view,"Контракты",general("contract"))
-        add_button(view,"Дневные капты",day)
-        add_button(view,"Калькулятор",calculator)
-        add_button(view,"История калькулятора",history)
-        rate=(await bot.call("settings",guild))["capt_rate"]
-        await wizard_reply(interaction,f"**Финансы Cramer** · Глобальная ставка капта: {rate:,} $",view)
+        await finance_home(bot,interaction,interaction.guild_id,interaction.user.id)
 
-    @bot.tree.command(name="анкета_фото",description="Отправить заполненную заявку с фотографией персонажа")
+    @bot.tree.command(name="анкета_фото",description="Прикрепить фото и открыть приватный предпросмотр анкеты")
     @app_commands.guild_only()
     async def application_photo(interaction:discord.Interaction, фото:discord.Attachment):
         await submit_application_photo(bot, interaction, фото)
@@ -769,5 +925,4 @@ def register_services(bot):
     @app_commands.guild_only()
     async def correct_bonus(interaction:discord.Interaction):
         await bot.require_owner(interaction.user.id)
-        await permission(bot,interaction,"finance")
-        await interaction.response.send_modal(FinanceSearch(bot,"correct"))
+        await wizard_reply(interaction,"Откройте /финансы → Исправить премию в закрытом канале выплат.")

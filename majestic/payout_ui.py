@@ -3,17 +3,19 @@ from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtCore import QSignalBlocker, QTimer, Qt
-from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit, QHBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QLineEdit, QHBoxLayout, QWidget
 
 from .capt_ui import SHEET_STATES
 from .compact_stats import RoundAvatar
 
 
 class PayoutPages:
-    def payout_calculator(self):
+    def payout_calculator(self, people=None):
         from .ui import horizontal,label
         guild=self.current_guild()
-        people=list(self.store.payout_candidates(guild))
+        if people is None:
+            return self.read_for_dialog("payout_candidates",(guild,),{},self.payout_calculator)
+        people=list(people)
         dialog,form=self.form_dialog("Калькулятор выплат",size=(860,640))
         values={}
         for key,caption,initial in (("amount","Общая сумма","1000000"),("percent","Процент","35"),
@@ -47,14 +49,14 @@ class PayoutPages:
             if not selected:
                 summary.setText("Выберите получателей.")
                 return
-            try:
-                result=self.store.payout_preview(guild,**payload())
-            except ValueError as error:
-                summary.setText(str(error))
-                return
-            summary.setText(f"Фонд {result['fund']} $ · Каждому {result['each']} $ · Получателей {len(selected)}\n"
-                            f"Остаток фонда {result['fund_remainder']} $ · Остаток суммы {result['remainder']} $\n"
-                            +"\n".join(result["problems"][:5]))
+            params=payload()
+            def show(result):
+                if payload()!=params:
+                    return
+                summary.setText(f"Фонд {result['fund']} $ · Каждому {result['each']} $ · Получателей {len(selected)}\n"
+                                f"Остаток фонда {result['fund_remainder']} $ · Остаток суммы {result['remainder']} $\n"
+                                +"\n".join(result["problems"][:5]))
+            self.read_for_dialog("payout_preview",(guild,),params,show)
         timer=QTimer(dialog,interval=300,singleShot=True)
         timer.timeout.connect(calculate)
         def changed(item):
@@ -90,19 +92,16 @@ class PayoutPages:
         form.addRow(tools)
         def preview():
             params=payload()
-            try:
-                result=self.store.payout_preview(guild,**params)
-            except ValueError as error:
-                return self.warn(error)
-            if result["problems"]:
-                return self.warn("\n".join(result["problems"][:8]))
-            if self.payout_snapshot(result,approve=True):
-                self.network(lambda worker:worker.desktop_payout(guild,"draft",operation=request,
+            def show(result):
+                if result["problems"]:
+                    return self.warn("\n".join(result["problems"][:8]))
+                self.network(lambda worker:worker.desktop_payout(guild,"quick_export",operation=request,
                              digest=result["digest"],parameters=params),
-                             lambda row:(dialog.accept(),self.payout_item(guild,row["id"])),operation="Черновик выплаты")
+                             lambda row:(dialog.accept(),self.payout_item(guild,row["id"])),operation="Сформировать TXT")
+            self.read_for_dialog("payout_preview",(guild,),params,show)
         footer=horizontal(dialog.layout())
         footer.addWidget(self.button("История выплат",lambda:self.payout_history_dialog(guild)))
-        footer.addWidget(self.button("Предпросмотр TXT",preview,True))
+        footer.addWidget(self.button("Сформировать TXT",preview,True))
         dialog.exec()
 
     def payout_snapshot(self,result,*,approve=False):
@@ -119,13 +118,16 @@ class PayoutPages:
         dlg.exec()
         return False
 
-    def payout_history_dialog(self,guild,offset=0):
+    def payout_history_dialog(self,guild,offset=0,rows=None):
         from .ui import horizontal,label
+        if rows is None:
+            return self.read_for_dialog("payout_history",(guild,offset),{},
+                                        lambda result:self.payout_history_dialog(guild,offset,result))
         dialog,form=self.form_dialog("История самостоятельных выплат",size=(815,550))
-        rows=list(self.store.payout_history(guild,offset))
+        rows=list(rows)
         if rows:
-            form.addRow(self.detail_table(("№","Дата","Причина","Автор","Сумма","Статус"),
-                [(r["id"],self.local_date(r["stamp"]).strftime("%d.%m.%Y %H:%M"),r["comment"],r["actor"],
+            form.addRow(self.detail_table(("Дата","Причина","Автор","Сумма","Статус"),
+                [(self.local_date(r["stamp"]).strftime("%d.%m.%Y %H:%M"),r["comment"],r["actor"],
                   r["total"],SHEET_STATES[r["state"]]) for r in rows[:25]],accessible_name="История выплат",
                 open_row=lambda i:self.payout_item(guild,rows[i]["id"])))
         else:
@@ -136,11 +138,13 @@ class PayoutPages:
                 footer.addWidget(self.button(title,lambda step=delta:(dialog.accept(),self.payout_history_dialog(guild,offset+step))))
         dialog.exec()
 
-    def payout_item(self,guild,number):
+    def payout_item(self,guild,number,item=None):
         from .ui import label
-        item=self.store.payout_record(guild,number)
+        if item is None:
+            return self.read_for_dialog("payout_record",(guild,number),{},
+                                        lambda result: self.payout_item(guild,number,result))
         state=item["state"]
-        dialog,form=self.form_dialog(f"Выплата №{number}",size=(570,445))
+        dialog,form=self.form_dialog("Самостоятельная выплата",size=(570,445))
         form.addRow(label(f"{SHEET_STATES[state]} · {item['snapshot']['total']} $","title"))
         form.addRow(label("Экспорт сохраняет файл. Подтверждайте оплату после перевода.","muted"))
         form.addRow(self.button("Детализация",lambda:self.payout_snapshot(item["snapshot"])))
@@ -149,14 +153,12 @@ class PayoutPages:
             path=""
             reason=""
             if action=="export":
-                if state!="approved" and not self.confirm_dialog("Повторный TXT","Не оплачивайте сохранённый TXT повторно. Скачать копию?"):
-                    return
                 path,_=QFileDialog.getSaveFileName(dialog,"Сохранить TXT",f"payout-{number}.txt","Текст (*.txt)")
                 if not path:
                     return
             elif action in ("pay","cancel"):
-                reason,ok=QInputDialog.getText(dialog,"Подтверждение","Причина или подтверждение оплаты")
-                if not ok or not reason.strip():
+                prompt = "Фактический перевод выполнен?" if action=="pay" else "Подтвердите, что деньги не переводились."
+                if not self.confirm_dialog("Ведомость выплат",prompt):
                     return
             elif not self.confirm_dialog("Утверждение","Зафиксировать этот состав и сумму?"):
                 return

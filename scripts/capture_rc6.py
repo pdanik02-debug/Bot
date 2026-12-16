@@ -39,11 +39,9 @@ def capture(destination,width,height):
                 store.signup(item,player,str(player),[91])
                 store.checkin(item,player,now=start)
             if outcome:
-                store.finish_capt(guild,item,1,outcome)
-                for player,count in ((1,3),(2,2)):
-                    config = store.capt_detail(guild,item)
-                    store.capt_change(guild,item,player,"submit",expected=config["revision"],member=player,value=count)
-                store.capt_change(guild,item,1,"approve",expected=store.capt_detail(guild,item)["revision"])
+                results={1:(3,900),2:(0,1500)}
+                draft=store.capt_finish_preview(guild,item,outcome,results)
+                store.complete_capt_results(guild,item,1,outcome,results,digest=draft["digest"])
             return item
         win = event("Вечерний капт","win")
         loss = event("Дневной капт","loss")
@@ -80,6 +78,7 @@ def capture(destination,width,height):
         window.go("Финансы")
         modal("01-daily-payments",window.capt_day_dialog)
         modal("02-finish",lambda:window.capt_finish_dialog(guild,active))
+        modal("09-enter-results",lambda:window.capt_finish_results(guild,active,store.capt_finish_preview(guild,active,"win"),lambda:None))
         modal("03-review",lambda:window.capt_review_dialog(guild,win))
         window.go("Статистика")
         window.stats_event_type.setCurrentIndex(1)
@@ -93,6 +92,15 @@ def capture(destination,width,height):
         def select_people(dialog):
             next(b for b in dialog.findChildren(QPushButton) if b.text()=="Выбрать всех").click()
         modal("08-calculator",window.payout_calculator,select_people)
+        regular=store.create(guild=guild,channel=20,organizer=1,role=0,title="Ограбление банка",
+                             description="",starts=start,place="",kind="Сбор",mandatory=False,emergency=False,
+                             members=[],registration={"capacity":20,"extras":{"rc4_finish_minutes":5}})
+        store.signup(regular,1,"Алекс",[91])
+        store.signup(regular,2,"Север",[91])
+        store.transition(regular,"completed")
+        modal("10-event-payout",lambda:window.mp_settlement(guild,regular))
+        store.settlement_export(guild,1,regular,"a"*32,[1,2],mode="premium",profit=1000000,percent=35)
+        modal("11-finance-history",window.finance_history_dialog)
         window.close()
         print(f"PASS: {app.platformName()} DPR={window.devicePixelRatioF():.2f}")
 

@@ -56,10 +56,29 @@ class Server(DiscordDesktopActions):
                 raise web.HTTPUnauthorized()
             return await handler(request)
 
-        app = web.Application(middlewares=[authenticate], client_max_size=12 * 1024 * 1024)
+        @web.middleware
+        async def measure(request,handler):
+            started=time.perf_counter()
+            reply=await handler(request)
+            reply.headers["Server-Timing"]=f"cramer;dur={(time.perf_counter()-started)*1000:.3f}"
+            return reply
+
+        app = web.Application(middlewares=[measure,authenticate], client_max_size=12 * 1024 * 1024)
         app.router.add_get("/v1/health", self.health)
+        app.router.add_get("/v1/probe",self.probe)
         app.router.add_post("/v1/rpc", self.rpc)
         return app
+
+    def gateway_latency(self):
+        import math
+        bot=self.bot
+        if self.state!="Подключён" or not bot or not bot.is_ready():
+            return None
+        latency=bot.latency
+        return round(latency*1000,2) if math.isfinite(latency) and latency>=0 else None
+
+    async def probe(self,_):
+        return web.json_response(pack({"version":VERSION,"protocol":PROTOCOL,"discord":self.state,"gateway_ms":self.gateway_latency()}))
 
     async def health(self, _):
         def health_details():
@@ -79,7 +98,7 @@ class Server(DiscordDesktopActions):
             return backup,guilds
         backup,guilds = await asyncio.to_thread(health_details)
         return web.json_response(pack(dict(protocol=PROTOCOL,version=VERSION,discord=self.state,
-            uptime=round(time.monotonic()-self.started),last_backup=backup.get("stamp",0),backup=backup,guilds=guilds)))
+            uptime=round(time.monotonic()-self.started),last_backup=backup.get("stamp",0),backup=backup,guilds=guilds,gateway_ms=self.gateway_latency())))
 
     async def rpc(self, request):
         try:
@@ -89,9 +108,9 @@ class Server(DiscordDesktopActions):
             allowed = {"read": READS, "write": WRITES, "discord": ACTIONS}.get(kind, ())
             if method not in allowed:
                 raise ValueError("Операция API недоступна.")
-            if method == "update_settings" and {"capt_review_roles","capt_rate"}.intersection(kwargs):
+            if method == "update_settings" and {"capt_review_roles","capt_rate","capt_damage_rate"}.intersection(kwargs):
                 raise ValueError("Роли и ставки каптов сохраняются через настройки с проверкой Discord.")
-            if self.test_profile and (kind == "write" or method.startswith(("capt_","payout_","desktop_capt","desktop_payout")) or method=="attendance_summary"):
+            if self.test_profile and (kind == "write" or method.startswith(("capt_","payout_","desktop_capt","desktop_payout","desktop_settlement","settlement")) or method in ("attendance_summary","statistics_period","publish_statistics","reset_statistics_period","finance_history","legacy_finance_file","archive_test_rows")):
                 guild = args[0] if args else kwargs.get("guild")
                 if guild != self.test_profile.guild_id:
                     raise ValueError("Запись вне TEST-сервера недоступна.")
