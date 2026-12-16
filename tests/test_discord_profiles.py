@@ -31,10 +31,11 @@ class DiscordProfileTests(unittest.TestCase):
     def test_nickname_formats_and_invalid_values(self):
         for value in ("Garpi|00123", "Garpi |00123", " Garpi  |  00123 "):
             self.assertEqual(parse_nickname(value), ("Garpi", "00123", ""))
+        self.assertEqual(parse_nickname("Garpi|123|Александр"),("Garpi","123","Александр"))
         static = "0" * 100 + "1"
         self.assertEqual(parse_nickname(f"Garpi|{static}")[1], static)
         for value in ("Garpi", "Garpi Alexander", "Garpi|Александр", "Garpi||Александр",
-                      "Garpi|123| ", "Garpi|ABCDEF|Александр", "Garpi|123|Александр"):
+                      "Garpi|123| ", "Garpi|ABCDEF|Александр", ):
             self.assertEqual(parse_nickname(value), (value, "", ""))
 
     def test_gateway_changes_preserve_identity_notes_and_stats(self):

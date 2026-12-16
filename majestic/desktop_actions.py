@@ -16,6 +16,24 @@ from .render import preview_embed, status_text
 from .store import registration_defaults
 
 
+
+async def eligible_event_member(bot,guild,number,identifier):
+    member=guild.get_member(identifier)
+    if member is None:
+        try:
+            member=await guild.fetch_member(identifier)
+        except discord.HTTPException:
+            raise ValueError("Участник больше недоступен на сервере.") from None
+    settings=await bot.call("settings",guild.id)
+    roles={role.id for role in member.roles}-{guild.id}
+    config=await bot.call("registration",number)
+    if (member.bot or member.pending or not roles.intersection(settings.get("family_roles",()))
+            or config["roles"] and not roles.intersection(config["roles"])):
+        raise ValueError("Игрок должен состоять в семье и иметь доступ к мероприятию.")
+    if identifier in {row["member"] for row in await bot.call("lineup",number)}:
+        raise ValueError("Игрок уже записан.")
+    return member
+
 class DesktopActions:
     def resolve_guild(self, guild_id):
         profile = getattr(self, "test_profile", None)
@@ -368,14 +386,33 @@ class DesktopActions:
         guild = self.resolve_guild(guild_id)
         if kind not in ("finance", "recruitment"):
             raise ValueError("Неизвестный раздел Discord.")
+        await self.operator(guild,administrator=True)
         async with self.bot.event_lock(("service-settings", guild_id, kind)):
             current = (await self.bot.call("settings", guild_id)).get(kind, {})
             if expected != current:
                 raise ValueError("Сохраните настройки перед публикацией или откройте форму заново.")
-            if kind == "finance":
-                raise ValueError("Финансовые операции доступны через /финансы.")
             await self.check_service(guild_id, kind, current)
             await install_panel(self.bot, guild, kind, options=current)
+
+    async def publish_statistics(self,guild_id):
+        from .service_discord import install_panel
+        guild=self.resolve_guild(guild_id)
+        await self.operator(guild,administrator=True)
+        settings=await self.bot.call("settings",guild_id)
+        await install_panel(self.bot,guild,"statistics",options={"channel":settings["channels"].get("stats")})
+
+    async def reset_statistics_period(self,guild_id):
+        guild=self.resolve_guild(guild_id)
+        operator,_=await self.operator(guild,administrator=True)
+        return await self.bot.call("backup_and_start_period",guild_id,operator.id)
+
+    async def archive_test_rows(self,guild_id,events,finances):
+        profile=getattr(self,"test_profile",None)
+        if not profile or profile.guild_id!=guild_id:
+            raise ValueError("Архив доступен только в изолированном режиме TEST.")
+        guild=self.resolve_guild(guild_id)
+        operator,_=await self.operator(guild,administrator=True)
+        return await self.bot.call("archive_test_rows",guild_id,operator.id,events,finances)
 
     async def diagnose_discord(self, guild_id):
         from .diagnostics import CHECKS
@@ -495,7 +532,9 @@ class DesktopActions:
         event = await self.bot.call("event", number, guild.id)
         if not event or tier < 2 and event["organizer"] != actor.id and not await self.bot.call("manager",number,actor.id):
             raise ValueError("Нет полномочий для этого сбора.")
-        player = guild.get_member(identifier)
+        config=await self.bot.call("registration",number)
+        player=(await eligible_event_member(self.bot,guild,number,identifier) if config.get("rc4_finish_minutes")
+                else guild.get_member(identifier))
         if not player or player.bot or player.pending:
             raise ValueError("Выберите действующего участника этого Discord-сервера.")
         async with self.bot.event_lock(number):
@@ -568,6 +607,12 @@ class DesktopActions:
             if "close_before" in fields:
                 minutes = fields["close_before"]
                 config["closes"] = fields["starts"] - max(0, minutes)*60
+            config["closes"]=fields["starts"] if event_type=="capt" else None
+            config.update(check_before=5,check_after=0)
+            config["extras"].update(rc4_finish_minutes=fields.get("finish_minutes",5),auto_check_close=False,
+                                     at_start=event_type=="capt")
+            if event_type=="regular":
+                config["extras"]["reserve_limit"]=0
             number = await bot.call("create", guild=guild_id, channel=channel.id, organizer=member.id,
                                     role=fields["role"], emergency=False, mandatory=False, members=members,
                                     member_roles=member_roles, registration=config, event_type=event_type, **data)
@@ -628,6 +673,13 @@ class DesktopActions:
         plan=await self.bot.call("capt_rate_apply",guild_id,actor.id,rate,roles=list(dict.fromkeys(roles)),**approval)
         self.bot.dirty.update(item["event"] for item in plan["events"])
 
+    async def desktop_settlement(self,guild_id,action,**values):
+        guild=self.resolve_guild(guild_id)
+        actor,_=await self.operator(guild,administrator=True)
+        if action=="export":
+            return await self.bot.call("settlement_export",guild_id,actor.id,**values)
+        return await self.bot.call("settlement_action",guild_id,actor.id,action=action,**values)
+
     async def desktop_payout(self,guild_id,action,**fields):
         guild=self.resolve_guild(guild_id)
         actor,_=await self.operator(guild,administrator=True)
@@ -642,7 +694,10 @@ class DesktopActions:
             if action in ("finish","finish_results"):
                 if tier < 2 and row["organizer"] != member.id:
                     raise ValueError("Завершать можно только свои капты.")
-                if action=="finish_results":
+                config=await bot.call("registration",event)
+                if config.get("rc4_finish_minutes"):
+                    await bot.call("finish_capt",guild_id,event,member.id,fields["outcome"])
+                elif action=="finish_results":
                     await bot.call("complete_capt_results",guild_id,event,member.id,fields["outcome"],fields["entries"],digest=fields["digest"])
                 else:
                     await bot.call("finish_capt",guild_id,event,member.id,fields["outcome"])

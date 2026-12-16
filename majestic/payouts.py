@@ -47,23 +47,42 @@ class Payouts:
         with self.db() as db:
             rows = db.execute("""SELECT * FROM (
                 SELECT 'bonus' source, e.id number, e.title title, b.stamp stamp, b.actor actor,
-                       'Ревизия ' || b.revision || ' · TXT' state, b.revision revision
+                       'TXT' state, b.revision revision, json_extract(b.data,'$.total') amount
                   FROM bonus_exports b JOIN events e ON e.id=b.event WHERE e.guild=:guild
                 UNION ALL
-                SELECT 'contract',e.id,e.title,c.stamp,c.actor,'TXT',0
+                SELECT 'contract',e.id,e.title,c.stamp,c.actor,'TXT',0,NULL
                   FROM contract_payouts c JOIN events e ON e.id=c.event WHERE e.guild=:guild
                 UNION ALL
-                SELECT 'capt',id,day,stamp,actor,state,0 FROM capt_sheets WHERE guild=:guild
+                SELECT 'event',id,json_extract(snapshot,'$.title'),stamp,actor,state,0,json_extract(snapshot,'$.total') FROM rc4_settlements WHERE guild=:guild
+                UNION ALL
+                SELECT 'capt',id,day,stamp,actor,state,0,json_extract(snapshot,'$.total') FROM capt_sheets WHERE guild=:guild
                 UNION ALL
                 SELECT 'calculator',id,COALESCE(json_extract(parameters,'$.comment'),'Расчёт'),
-                       stamp,actor,state,0 FROM manual_payouts WHERE guild=:guild
-                ) ORDER BY stamp DESC, source, number DESC, revision DESC LIMIT 13 OFFSET :offset""",
+                       stamp,actor,state,0,json_extract(snapshot,'$.total') FROM manual_payouts WHERE guild=:guild
+                ) h WHERE NOT EXISTS(SELECT 1 FROM rc4_test_finance_archive x
+                    WHERE x.guild=:guild AND x.source=h.source AND x.number=h.number)
+                ORDER BY stamp DESC, source, number DESC, revision DESC LIMIT 13 OFFSET :offset""",
                 {"guild":guild,"offset":page*12}).fetchall()
         return [dict(row) for row in rows]
 
+    def legacy_finance_file(self,guild,source,number,revision):
+        with self.db() as db:
+            if source=="bonus":
+                row=db.execute("""SELECT json_extract(b.data,'$.text') FROM bonus_exports b JOIN events e ON e.id=b.event
+                                  WHERE e.guild=? AND b.event=? AND b.revision=?""",(guild,number,revision)).fetchone()
+            elif source=="contract":
+                row=db.execute("""SELECT c.file_text FROM contract_payouts c JOIN events e ON e.id=c.event
+                                  WHERE e.guild=? AND c.event=?""",(guild,number)).fetchone()
+            else:
+                raise ValueError("Неизвестный источник выплаты.")
+        if not row or row[0] is None:
+            raise ValueError("Сохранённый TXT недоступен.")
+        return row[0]
+
     @staticmethod
     def _pay_players(db,guild):
-        return db.execute("""SELECT p.member,p.nickname,p.static_id,p.avatar FROM discord_profiles p
+        return db.execute("""SELECT p.member,p.nickname,COALESCE(o.static_id,p.static_id) static_id,p.avatar,p.server_nickname FROM discord_profiles p
+            LEFT JOIN profile_overrides o USING(guild,member)
             JOIN directory_members d USING(guild,member) JOIN settings s ON s.guild=p.guild
             WHERE p.guild=? AND d.family=1
               AND NOT EXISTS(SELECT 1 FROM recruitment_departed x WHERE x.guild=p.guild AND x.member=p.member)
@@ -85,12 +104,16 @@ class Payouts:
         with localcontext() as context:
             context.prec=48
             fund=amount*percent/100
-            each=int(fund/len(rows))
-        total=each*len(rows)
+            total=int(fund)
+            each,extra=divmod(total,len(rows))
         identities=set()
         problems=[]
+        from .discord_profiles import parse_nickname
         for row in rows:
             identity=row["static_id"]
+            live=parse_nickname(row["server_nickname"])[1]
+            if live and identity and live.lstrip("0")!=identity.lstrip("0"):
+                problems.append(f"{row['nickname']}: конфликт Static ID с Discord-ником.")
             if not identity.isascii() or not identity.isdecimal() or not identity.lstrip("0"):
                 problems.append(f"{row['nickname']}: отсутствует Static ID.")
             elif identity.lstrip("0") in identities:
@@ -103,7 +126,7 @@ class Payouts:
                   recipients=rows,problems=problems)
         data["digest"]=fingerprint([guild,str(amount),str(percent),comment,
                                     [(p["member"],p["static_id"]) for p in sorted(rows,key=lambda p:p["member"])]])
-        data["text"]="" if problems else TXT_HEADER+"".join(f"{p['static_id']};{each};{comment}\r\n" for p in rows)
+        data["text"]="" if problems else TXT_HEADER+"".join(f"{p['static_id']};{each+(index<extra)};{comment}\r\n" for index,p in enumerate(rows))
         return data
 
     def payout_preview(self,guild,amount,percent,comment,members):
@@ -130,7 +153,7 @@ class Payouts:
     def payout_action(self,guild,actor,action,*,number=None,operation=None,digest=None,reason="",parameters=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if action=="draft":
+            if action in ("draft","quick_export"):
                 if not isinstance(operation,str) or not re.fullmatch("[0-9a-f]{32}",operation):
                     raise ValueError("Обновите форму выплаты.")
                 previous=db.execute("SELECT id,digest FROM manual_payouts WHERE guild=? AND actor=? AND operation=?",
@@ -145,7 +168,10 @@ class Payouts:
                 number=db.execute("""INSERT INTO manual_payouts(guild,actor,stamp,state,operation,parameters,digest,snapshot)
                     VALUES(?,?,?,'draft',?,?,?,?)""",(guild,actor,int(time.time()),operation,json.dumps(parameters),
                     digest,json.dumps(preview,ensure_ascii=False))).lastrowid
-                self._log(db,guild,None,actor,f"Самостоятельная выплата №{number}: черновик")
+                if action=="quick_export":
+                    db.execute("UPDATE manual_payouts SET state='exported' WHERE id=?",(number,))
+                self._log(db,guild,None,actor,"Сформирован TXT самостоятельной выплаты" if action=="quick_export"
+                          else f"Самостоятельная выплата №{number}: черновик")
                 return self._manual_saved(db,guild,number)
             saved=self._manual_saved(db,guild,number)
             state=saved["state"]
@@ -159,10 +185,10 @@ class Payouts:
                     return saved|{"repeated":True}
                 target="exported"
             elif action=="pay" and state=="exported":
-                reason=reason_text(reason)
+                reason=reason_text(reason or "Подтверждён фактический перевод")
                 target="paid"
             elif action=="cancel" and state in ("draft","approved","exported"):
-                reason=reason_text(reason)
+                reason=reason_text(reason or "Отмена подтверждена")
                 target="cancelled"
             else:
                 raise ValueError("Действие недоступно в текущем состоянии выплаты.")

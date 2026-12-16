@@ -3,7 +3,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtCore import QSignalBlocker, QTimer, Qt
-from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit, QHBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QLineEdit, QHBoxLayout, QWidget
 
 from .capt_ui import SHEET_STATES
 from .compact_stats import RoundAvatar
@@ -95,14 +95,13 @@ class PayoutPages:
             def show(result):
                 if result["problems"]:
                     return self.warn("\n".join(result["problems"][:8]))
-                if self.payout_snapshot(result,approve=True):
-                    self.network(lambda worker:worker.desktop_payout(guild,"draft",operation=request,
-                                 digest=result["digest"],parameters=params),
-                                 lambda row:(dialog.accept(),self.payout_item(guild,row["id"])),operation="Черновик выплаты")
+                self.network(lambda worker:worker.desktop_payout(guild,"quick_export",operation=request,
+                             digest=result["digest"],parameters=params),
+                             lambda row:(dialog.accept(),self.payout_item(guild,row["id"])),operation="Сформировать TXT")
             self.read_for_dialog("payout_preview",(guild,),params,show)
         footer=horizontal(dialog.layout())
         footer.addWidget(self.button("История выплат",lambda:self.payout_history_dialog(guild)))
-        footer.addWidget(self.button("Предпросмотр TXT",preview,True))
+        footer.addWidget(self.button("Сформировать TXT",preview,True))
         dialog.exec()
 
     def payout_snapshot(self,result,*,approve=False):
@@ -127,8 +126,8 @@ class PayoutPages:
         dialog,form=self.form_dialog("История самостоятельных выплат",size=(815,550))
         rows=list(rows)
         if rows:
-            form.addRow(self.detail_table(("№","Дата","Причина","Автор","Сумма","Статус"),
-                [(r["id"],self.local_date(r["stamp"]).strftime("%d.%m.%Y %H:%M"),r["comment"],r["actor"],
+            form.addRow(self.detail_table(("Дата","Причина","Автор","Сумма","Статус"),
+                [(self.local_date(r["stamp"]).strftime("%d.%m.%Y %H:%M"),r["comment"],r["actor"],
                   r["total"],SHEET_STATES[r["state"]]) for r in rows[:25]],accessible_name="История выплат",
                 open_row=lambda i:self.payout_item(guild,rows[i]["id"])))
         else:
@@ -145,7 +144,7 @@ class PayoutPages:
             return self.read_for_dialog("payout_record",(guild,number),{},
                                         lambda result: self.payout_item(guild,number,result))
         state=item["state"]
-        dialog,form=self.form_dialog(f"Выплата №{number}",size=(570,445))
+        dialog,form=self.form_dialog("Самостоятельная выплата",size=(570,445))
         form.addRow(label(f"{SHEET_STATES[state]} · {item['snapshot']['total']} $","title"))
         form.addRow(label("Экспорт сохраняет файл. Подтверждайте оплату после перевода.","muted"))
         form.addRow(self.button("Детализация",lambda:self.payout_snapshot(item["snapshot"])))
@@ -154,14 +153,12 @@ class PayoutPages:
             path=""
             reason=""
             if action=="export":
-                if state!="approved" and not self.confirm_dialog("Повторный TXT","Не оплачивайте сохранённый TXT повторно. Скачать копию?"):
-                    return
                 path,_=QFileDialog.getSaveFileName(dialog,"Сохранить TXT",f"payout-{number}.txt","Текст (*.txt)")
                 if not path:
                     return
             elif action in ("pay","cancel"):
-                reason,ok=QInputDialog.getText(dialog,"Подтверждение","Причина или подтверждение оплаты")
-                if not ok or not reason.strip():
+                prompt = "Фактический перевод выполнен?" if action=="pay" else "Подтвердите, что деньги не переводились."
+                if not self.confirm_dialog("Ведомость выплат",prompt):
                     return
             elif not self.confirm_dialog("Утверждение","Зафиксировать этот состав и сумму?"):
                 return

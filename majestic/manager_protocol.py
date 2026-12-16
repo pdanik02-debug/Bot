@@ -34,8 +34,12 @@ class ManagerConnection:
                                     stderr=subprocess.DEVNULL, timeout=480 if operation in
                                     ("activate","rollback","stage","backup","download","verify") else 35, check=False,
                                     **silent_process_options())
-        except (OSError, subprocess.TimeoutExpired):
-            raise ValueError("SSH недоступен или превышено время ожидания. Проверьте хост, ключ и состояние операции.") from None
+        except FileNotFoundError:
+            raise ValueError("OpenSSH не найден. Проверьте команду Get-Command ssh.exe в PowerShell.") from None
+        except subprocess.TimeoutExpired:
+            raise ValueError("Сервер не ответил вовремя. Проверьте состояние операции перед повтором.") from None
+        except OSError:
+            raise ValueError("Не удалось запустить OpenSSH. Проверьте установку клиента.") from None
         if result.returncode != 0:
             raise ValueError("SSH или сервер отклонил операцию. Проверьте known_hosts, доступ и инструкцию установки.")
         if output is not None:

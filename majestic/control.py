@@ -26,7 +26,7 @@ async def wizard_reply(interaction, text, view=None, *, embed=None, file=None):
     if embed is not None:
         payload["embed"]=embed
     flags = getattr(getattr(interaction, "message", None), "flags", None)
-    if getattr(flags, "ephemeral", False):
+    if bool(getattr(flags, "ephemeral", False)) and not getattr(interaction,"is_expired",lambda:False)():
         try:
             if not interaction.response.is_done():
                 await interaction.response.edit_message(**payload, **({"attachments":[file] if file else []} if embed is not None else {}))
@@ -34,8 +34,10 @@ async def wizard_reply(interaction, text, view=None, *, embed=None, file=None):
             if interaction.response.type == discord.InteractionResponseType.deferred_message_update:
                 await interaction.edit_original_response(**payload, **({"attachments":[file] if file else []} if embed is not None else {}))
                 return
-        except discord.NotFound:
-            pass
+        except (discord.NotFound, discord.InteractionResponded):
+            return
+    if getattr(interaction,"is_expired",lambda:False)():
+        return
     if embed is None and file is None:
         return await reply(interaction, text, view)
     sender=interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
@@ -60,15 +62,21 @@ async def guard(bot, interaction, tier=1):
         raise ValueError("Недостаточно полномочий Cramer.")
 
 
+def log_interaction_error(message,error):
+    import traceback
+    stack=" → ".join(f"{frame.name}:{frame.lineno}" for frame in traceback.extract_tb(error.__traceback__))
+    LOG.warning("%s (%s) · %s",message,type(error).__name__,stack)
+
+
 class SafeView(discord.ui.View):
     async def on_error(self, interaction, error, item):
-        LOG.warning("Ошибка панели Cramer (%s)", type(error).__name__)
+        log_interaction_error("Ошибка панели Cramer",error)
         await feedback(interaction, str(error) if isinstance(error, ValueError) else "Операция не выполнена.")
 
 
 class SafeModal(discord.ui.Modal):
     async def on_error(self, interaction, error):
-        LOG.warning("Ошибка формы Cramer (%s)", type(error).__name__)
+        log_interaction_error("Ошибка формы Cramer",error)
         await feedback(interaction, str(error) if isinstance(error, ValueError) else "Не удалось сохранить форму.")
 
 
@@ -121,7 +129,7 @@ class ControlView(SafeView):
 
 
 def event_label(row):
-    return f"№{row['id']} · {row['title']} · <t:{row['starts']}:f>"
+    return f"{row['title']} · <t:{row['starts']}:f>"
 
 
 async def choose_event(bot, interaction):
@@ -133,13 +141,15 @@ async def choose_event(bot, interaction):
         except ValueError:
             continue
         visible.append(row)
-    hint = "Выберите сбор. Остальные доступны по номеру через /управление."
+    hint = "Выберите сбор."
     if not visible:
         await reply(interaction, "У вас нет доступных активных сборов.")
         return
     view = SafeView(timeout=180)
+    zone=ZoneInfo((await bot.call("settings",interaction.guild_id))["zone"])
     selector = discord.ui.Select(placeholder="Активные сборы", options=[
-        discord.SelectOption(label=f"№{row['id']} · {row['title']}"[:100], value=str(row["id"]))
+        discord.SelectOption(label=row["title"][:100], value=str(row["id"]),
+                             description=datetime.fromtimestamp(row["starts"],zone).strftime("%d.%m · %H:%M"))
         for row in visible[:25]])
     async def selected(interaction):
         await show_event(bot, interaction, int(selector.values[0]))
@@ -300,7 +310,7 @@ async def create_event(bot, interaction, data, config, *, channel_id=None, reque
     try:
         await publish(bot, number, public, role, settings)
     except (discord.HTTPException, OSError):
-        await wizard_reply(interaction, None, embed=card("МЕРОПРИЯТИЕ СОХРАНЕНО", f"№{number}. Проверьте канал и используйте /опубликовать_сбор."))
+        await wizard_reply(interaction, None, embed=card("МЕРОПРИЯТИЕ СОХРАНЕНО", f"«{data['title']}». Проверьте канал и используйте /опубликовать_сбор."))
         return
     await wizard_reply(interaction,None,embed=card("ОПУБЛИКОВАНО",f"«{data['title']}» опубликован в {public.mention}."))
 
@@ -317,7 +327,7 @@ async def audit(bot, interaction, number, label, *, history=False):
         try:
             channel = await bot.channel(channel_id)
             if not channel.permissions_for(interaction.guild.default_role).view_channel:
-                await channel.send(f"Сбор №{number} · {label} · <@{interaction.user.id}>", allowed_mentions=QUIET)
+                await channel.send(f"{event['title'] if event else 'Мероприятие'} · {label} · <@{interaction.user.id}>", allowed_mentions=QUIET)
         except (discord.HTTPException, OSError):
             LOG.warning("Не удалось отправить запись в канал %s", key)
 
@@ -326,10 +336,11 @@ async def show_event(bot, interaction, number):
     row = await bot.checked_event(interaction, number, manage=True)
     view = EventControl(bot, number, owner=interaction.user.id)
     config = await bot.call("registration", number)
+    view.simple = row["event_type"]=="regular" and bool(config.get("rc4_finish_minutes"))
     view.closed = config["closed"]
     view.started = row["starts"] <= int(time.time())
     view.build()
-    await reply(interaction, event_label(row), view)
+    await wizard_reply(interaction,None,view,embed=card("УПРАВЛЕНИЕ СБОРОМ",event_label(row)))
 
 
 class EventControl(SafeView):
@@ -337,6 +348,7 @@ class EventControl(SafeView):
         super().__init__(timeout=240)
         self.bot, self.number, self.owner = bot, number, owner
         self.category = "Участники"
+        self.simple = False
         self.closed = False
         self.started = False
         self.build()
@@ -344,9 +356,12 @@ class EventControl(SafeView):
     def build(self):
         self.clear_items()
         choices = {"Участники": (("late", "Добавить"), ("kick", "Исключить"), ("voice", "Кто в войсе"),
-                                 ("remind", "Напомнить в ЛС"), ("to_reserve", "Основной состав"), ("to_main", "Резерв")),
+                                 ("remind", "Напомнить в ЛС"), ("to_main", "В основной"), ("to_reserve", "В резерв")),
                    "Настройки": (("edit", "Изменить сбор"), ("slots", "Основные места"), ("reserve_limit", "Места резерва")),
                    "Модераторы": (("add", "Добавить модератора"), ("remove", "Удалить модератора"))}
+        if self.simple:
+            choices["Участники"]=choices["Участники"][:4]
+            choices["Настройки"]=choices["Настройки"][:2]
         picker = discord.ui.Select(placeholder="Категория управления", options=[
             discord.SelectOption(label=name, default=name == self.category) for name in choices])
         async def select(interaction):
@@ -360,7 +375,7 @@ class EventControl(SafeView):
             await interaction.response.edit_message(view=self)
         picker.callback = select
         self.add_item(picker)
-        actions = (("open", "Открыть регистрацию"),) if self.closed and not self.started else (
+        actions = (("open", "Открыть регистрацию"),) if self.closed and not self.started and not self.simple else (
             (("tag", "Закрыть с тегом"), ("quiet", "Закрыть бесшумно")) if not self.closed else ())
         for key, caption in (*choices[self.category], *actions, ("completed", "Завершить сбор"), ("cancelled", "Отменить сбор")):
             async def action(interaction, key=key):
@@ -396,7 +411,7 @@ class EventControl(SafeView):
                 raise ValueError("Модераторов назначают и снимают создатель и руководство.")
             await interaction.response.send_modal(MemberSearch(bot, number, key))
         elif key in ("kick", "late"):
-            await reply(interaction, "Выберите участника.", MemberActionView(bot, number, key))
+            await member_action_panel(bot,interaction,number,key)
         else:
             async def commit(confirmed):
                 async with bot.event_lock(number):
@@ -506,11 +521,75 @@ class MemberSearch(SafeModal, title="Участники сбора"):
                         await bot.call("audit", latest["guild"], number, confirmed.user.id, f"Личное напоминание · {chosen[0]}")
                     bot.dirty.add(number)
                 await reply(confirmed, "Действие выполнено.")
-            await reply(choose, "Подтвердить действие для выбранных участников?", ConfirmView(owner,commit))
+            targets=", ".join(row["name"] for row in matches if row["member"] in chosen)
+            prompt=f"Отправить личное напоминание: {targets}?" if action=="remind" else "Подтвердить действие?"
+            await wizard_reply(choose,prompt,ConfirmView(owner,commit,private_update=True))
 
         picker.callback = selected
         view.add_item(picker)
         await reply(interaction, "Выберите участников." + (" Уточните поиск для остальных результатов." if len(matches)>25 else ""), view)
+
+
+async def member_action_panel(bot,interaction,number,action,page=0,query=""):
+    event=await bot.checked_event(interaction,number,manage=True)
+    scope=interaction.guild_id,interaction.user.id
+    lineup=await bot.call("lineup",number)
+    signed={row["member"] for row in lineup}
+    if action=="late":
+        settings=await bot.call("settings",event["guild"])
+        family=set(settings.get("family_roles",()))-{event["guild"]}
+        allowed=set((await bot.call("registration",number))["roles"])
+        members=[(m.id,m.display_name) for m in interaction.guild.members if not m.bot and not m.pending and m.id not in signed
+                 and family.intersection(role.id for role in m.roles)
+                 and (not allowed or allowed.intersection(role.id for role in m.roles))]
+    else:
+        members=[(row["member"],f"{row['name']} · {row['static_id'] or 'без Static ID'}") for row in lineup]
+    people=sorted((p for p in members if query.casefold() in p[1].casefold()),key=lambda p:(p[1].casefold(),p[0]))
+    view=SafeView(timeout=900)
+    async def check(current):
+        if (current.guild_id,current.user.id)!=scope:
+            raise ValueError("Откройте собственное меню управления.")
+        await bot.checked_event(current,number,manage=True)
+    visible=people[page*20:(page+1)*20]
+    if visible:
+        select=discord.ui.Select(placeholder="Участник",
+            options=[discord.SelectOption(label=name[:100],value=str(identifier)) for identifier,name in visible])
+        async def apply(current):
+            await check(current)
+            identifier=int(select.values[0])
+            if action=="late":
+                from .desktop_actions import eligible_event_member
+                member=await eligible_event_member(bot,current.guild,number,identifier)
+                await bot.call("signup",number,member.id,member.display_name,[role.id for role in member.roles],added_by=scope[1])
+            elif not await bot.call("leave",number,identifier,scope[1]):
+                raise ValueError("Игрок уже покинул состав.")
+            bot.dirty.add(number)
+            await show_event(bot,current,number)
+        select.callback=apply
+        view.add_item(select)
+    def turn(target):
+        async def navigate(current):
+            await check(current)
+            await member_action_panel(bot,current,number,action,target,query)
+        return navigate
+    if page:
+        add_button(view,"‹",turn(page-1))
+    if len(people)>(page+1)*20:
+        add_button(view,"›",turn(page+1))
+    async def search(current):
+        await check(current)
+        from .payout_discord import InputForm
+        async def entered(submitted,term):
+            await check(submitted)
+            await member_action_panel(bot,submitted,number,action,query="" if term=="*" else term)
+        await current.response.send_modal(InputForm("Найти участника",(("term","Ник или Static ID (* — все)",query or "*",80),),entered))
+    async def back(current):
+        await check(current)
+        await show_event(bot,current,number)
+    add_button(view,"Поиск",search)
+    add_button(view,"Назад",back)
+    await wizard_reply(interaction,None,view,embed=card("ВЫБОР УЧАСТНИКА",
+        "Добавить в состав" if action=="late" else "Исключить из состава"))
 
 
 class MemberActionView(SafeView):
@@ -759,5 +838,5 @@ def register_control(bot):
         await reply(interaction, f"{member.mention} · {member.top_role.name}\n"
                     f"Игровой ник · {discord.utils.escape_markdown(stored['nickname']) if stored else '—'}\n"
                     f"Статический ID · {stored['static_id'] if stored else '—'}\n"+"\n".join(lines)
-                    +"\n"+"\n".join(f"№{r['id']} · {r['title']} · <t:{r['starts']}:d>"
+                    +"\n"+"\n".join(f"{r['title']} · <t:{r['starts']}:f>"
                                    for r in history if r["state"]=="completed" and r["present"])[:850])

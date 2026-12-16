@@ -308,13 +308,18 @@ class Manager:
         path=self.backup_path(backup)
         with tempfile.TemporaryDirectory(dir=self.workspace) as work:
             restored=restore_bundle(path,Path(work)/"restored")
-            schema=validate(restored/"database.sqlite3")
+            database=restored/"database.sqlite3"
+            schema=validate(database)
+            from contextlib import closing
+            import sqlite3
+            with closing(sqlite3.connect(database.resolve().as_uri()+"?mode=ro",uri=True)) as copy:
+                generation=4 if copy.execute("SELECT 1 FROM sqlite_master WHERE name='rc4_settlements'").fetchone() else 3
         stat=path.stat()
         with tempfile.NamedTemporaryFile(dir=self.backup_dir,mode="w",delete=False) as stream:
             json.dump({"mtime":stat.st_mtime_ns,"bytes":stat.st_size},stream)
             temporary=Path(stream.name)
         os.replace(temporary,path.with_suffix(".verified.json"))
-        return {"file":backup,"schema":schema,"sha256":digest(path),"bytes":stat.st_size,"restore":"PASS"}
+        return {"file":backup,"schema":schema,"sha256":digest(path),"bytes":stat.st_size,"restore":"PASS","generation":generation}
 
     def download(self, backup, recipient):
         self.verify(backup)
@@ -371,6 +376,15 @@ class Manager:
         current_schema=validate(self.database)
         if certified["schema"] != (target["schema"] if mode=="rollback" else current_schema):
             raise KnownError("Выбранная копия несовместима с целевой операцией.")
+        accepts_rc4=not (tag.startswith("v4.0.") or tag in ("v4.1.0-rc.1","v4.1.0-rc.2","v4.1.0-rc.3"))
+        if mode=="rollback" and certified["generation"]>=4 and not accepts_rc4:
+            raise KnownError("Выберите копию до RC.4. Старая версия не учитывает новые ведомости.")
+        if mode=="activate" and not accepts_rc4:
+            import sqlite3
+            from contextlib import closing
+            with closing(sqlite3.connect(self.database.resolve().as_uri()+"?mode=ro",uri=True)) as live:
+                if live.execute("SELECT 1 FROM sqlite_master WHERE name='rc4_settlements'").fetchone():
+                    raise KnownError("Для старой версии требуется откат с архивом до RC.4.")
         if mode=="activate" and target["schema"]!=current_schema:
             raise KnownError("Смена схемы требует отдельно проверенной процедуры миграции.")
         if (self.workspace/"recovery.json").exists():

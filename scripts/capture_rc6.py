@@ -92,6 +92,15 @@ def capture(destination,width,height):
         def select_people(dialog):
             next(b for b in dialog.findChildren(QPushButton) if b.text()=="Выбрать всех").click()
         modal("08-calculator",window.payout_calculator,select_people)
+        regular=store.create(guild=guild,channel=20,organizer=1,role=0,title="Ограбление банка",
+                             description="",starts=start,place="",kind="Сбор",mandatory=False,emergency=False,
+                             members=[],registration={"capacity":20,"extras":{"rc4_finish_minutes":5}})
+        store.signup(regular,1,"Алекс",[91])
+        store.signup(regular,2,"Север",[91])
+        store.transition(regular,"completed")
+        modal("10-event-payout",lambda:window.mp_settlement(guild,regular))
+        store.settlement_export(guild,1,regular,"a"*32,[1,2],mode="premium",profit=1000000,percent=35)
+        modal("11-finance-history",window.finance_history_dialog)
         window.close()
         print(f"PASS: {app.platformName()} DPR={window.devicePixelRatioF():.2f}")
 

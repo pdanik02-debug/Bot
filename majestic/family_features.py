@@ -202,10 +202,14 @@ class FamilyFeatures:
     def bonus_export(self,guild,event,actor,profit=None,percent=None,excluded=(),*,correct=False,expected=None,static_ids=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM rc4_settlements WHERE event=? AND state IN ('exported','paid')",(event,)).fetchone():
+                raise ValueError("Для мероприятия уже сформирована ведомость.")
             title,players=self._finance_rows(db,guild,event)
             previous=db.execute("SELECT data,revision FROM bonus_exports WHERE event=? ORDER BY revision DESC LIMIT 1",(event,)).fetchone()
             if previous and not correct:
                 return json.loads(previous[0]),False
+            if not previous and db.execute("SELECT 1 FROM contract_payouts WHERE event=?",(event,)).fetchone():
+                raise ValueError("Для мероприятия уже сохранён контрактный TXT.")
             self._require_regular_premium(db.execute("SELECT event_type FROM events WHERE id=? AND guild=?", (event,guild)).fetchone())
             if profit is None or percent is None:
                 raise ValueError("Сначала сформируйте TXT для этого мероприятия.")

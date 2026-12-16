@@ -234,6 +234,7 @@ class WorkspaceData:
 
     def attendance_summary(self,guild,since,until,*,member=None):
         from .attendance_scope import scope_totals
+        since=max(since,self.statistics_period(guild))
         output = {kind: dict(events=0,unknown=0,eligible=0,attended=0,visits=0,visitors=set())
                   for kind in ("regular","capt")}
         with self.db() as db:
@@ -371,6 +372,11 @@ class WorkspaceData:
                 db.execute("INSERT OR IGNORE INTO recruitment_departed SELECT guild,member FROM discord_profiles WHERE guild=?", (guild,))
             db.executemany("INSERT OR IGNORE INTO recruitment_departed VALUES(?,?)", ((guild, member) for member in departed))
             db.executemany("DELETE FROM recruitment_departed WHERE guild=? AND member=?", ((guild, member[0]) for member in profiles))
+            # Preserve explicit administrator or recruiting confirmations, while retaining the raw nickname.
+            pins=dict(db.execute("""SELECT member,static FROM rc4_static_pins WHERE guild=?
+                UNION SELECT member,static_id FROM profile_overrides WHERE guild=? AND COALESCE(static_id,'')<>''""",(guild,guild)))
+            profiles=[(member,nick,pins.get(member,static),name,roles,raw,avatar)
+                      for member,nick,static,name,roles,raw,avatar in profiles]
             db.executemany("""INSERT INTO discord_profiles VALUES(?,?,?,?,?,?,?,?)
                            ON CONFLICT(guild,member) DO UPDATE SET nickname=excluded.nickname,
                            static_id=excluded.static_id,real_name=excluded.real_name,roles=excluded.roles,
@@ -466,6 +472,11 @@ class WorkspaceData:
             db.execute("""INSERT INTO profile_overrides(guild,member,nickname,static_id) VALUES(?,?,?,?)
                           ON CONFLICT(guild,member) DO UPDATE SET nickname=excluded.nickname,static_id=excluded.static_id""",
                        (guild, member, nickname or None, static_id or None))
+            if static_id:
+                db.execute("INSERT OR REPLACE INTO rc4_static_pins VALUES(?,?,?)",(guild,member,static_id))
+                db.execute("UPDATE discord_profiles SET static_id=? WHERE guild=? AND member=?",(static_id,guild,member))
+            else:
+                db.execute("DELETE FROM rc4_static_pins WHERE guild=? AND member=?",(guild,member))
             self._log(db, guild, None, actor, f"Участник {member} · Изменены никнейм и Static ID в личном деле")
 
     def remove_visit(self, guild, event, member, actor, reason=""):

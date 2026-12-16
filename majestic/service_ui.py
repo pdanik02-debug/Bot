@@ -119,10 +119,8 @@ class ServicePages(RecruitmentPages):
         form.addRow(self.button("Проверить права бота", lambda: apply("check")))
         footer = QHBoxLayout()
         footer.addWidget(action, 1)
-        if kind == "recruitment":
-            footer.addWidget(publish, 1)
-        else:
-            publish.hide()
+        footer.addWidget(publish, 1)
+        if kind == "finance":
             form.addRow(label("Команда /финансы открывает личное меню в выбранном канале.", "muted"))
         dialog.layout().addWidget(status)
         dialog.layout().addLayout(footer)
@@ -159,7 +157,8 @@ class ServicePages(RecruitmentPages):
                 if snapshot() != initial or not options:
                     return self.warn("Сохраните настройки перед публикацией.")
                 from .service_discord import service_embed
-                preview = service_embed(kind, options)
+                from .control import card
+                preview = service_embed(kind, options) if kind=="recruitment" else card("ФИНАНСЫ","Закрытая панель выплат.")
                 target = pickers["channel" if kind == "finance" else "public"].currentText()
                 if self.confirm_dialog("Предпросмотр публикации", f"{preview.title}\n\n{preview.description}\n\nКанал: {target}"):
                     def failed(error):

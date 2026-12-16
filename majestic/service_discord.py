@@ -116,8 +116,8 @@ async def finance_events_menu(bot, interaction, action, *, kind=None, query="", 
     if rows:
         picker = discord.ui.Select(placeholder="Завершённое мероприятие",options=[
             discord.SelectOption(label=row["title"][:100], value=str(row["id"]),
-                description=(f"№{row['id']} · {'Капт' if row['event_type']=='capt' else 'Сбор'} · "
-                    f"{datetime.fromtimestamp(row['completed_at'] or row['starts'],zone):%d.%m.%Y} · "
+                description=(f"{'Капт' if row['event_type']=='capt' else 'Сбор'} · "
+                    f"{datetime.fromtimestamp(row['completed_at'] or row['starts'],zone):%d.%m %H:%M} · "
                     f"{'состав неизвестен' if not row['frozen'] else str(row['players'])+' чел.'} · "
                     f"{'TXT готов' if row['paid'] else 'без премии'}")[:100])
             for row in rows])
@@ -324,14 +324,15 @@ class ServicePanel(SafeView):
 async def validate_panel(bot,interaction,kind):
     await bot.require_guild(interaction.guild_id)
     panel=await bot.call("service_panel",interaction.guild_id,kind)
-    if not panel or not interaction.message or panel["message"]!=interaction.message.id:
+    message=getattr(interaction,"message",None)
+    if not panel or message is None or panel["message"]!=message.id or panel["channel"]!=getattr(interaction,"channel_id",getattr(getattr(interaction,"channel",None),"id",None)):
         raise ValueError("Откройте действующую карточку сервера.")
 
 
 def service_embed(kind, config):
     if kind != "recruitment":
         raise ValueError("Финансовые операции доступны через /финансы.")
-    title = "CRAMER | RECRUITMENT"
+    title = "CRAMER | НАБОР В СЕМЬЮ"
     description = config.get("description") or (
         "Хочешь стать частью семьи? Заполни анкету. Фотография игрового персонажа обязательна.")
     embed=discord.Embed(title=title,description=description,colour=0xd93446)
@@ -351,10 +352,10 @@ async def refresh_recruitment_panel(bot,guild):
             return
         message=await channel.fetch_message(saved["message"])
         if message.id!=saved["message"] or message.author.id!=bot.user.id or not any(
-                embed.title=="CRAMER | RECRUITMENT" for embed in message.embeds):
+                embed.title in ("CRAMER | RECRUITMENT","CRAMER | НАБОР В СЕМЬЮ") for embed in message.embeds):
             return
         buttons={getattr(component,"custom_id",None) for row in message.components for component in row.children}
-        if "cramer:recruitment:apply" not in buttons or "cramer:recruitment:status" in buttons:
+        if "cramer:recruitment:apply" not in buttons or any(embed.title=="CRAMER | НАБОР В СЕМЬЮ" for embed in message.embeds):
             return
         config=(await bot.call("settings",guild.id)).get("recruitment",{})
         await message.edit(embed=service_embed("recruitment",config),
@@ -362,17 +363,25 @@ async def refresh_recruitment_panel(bot,guild):
 
 
 async def install_panel(bot,guild,kind,*,options=None):
-    if kind != "recruitment":
-        raise ValueError("Финансовые операции доступны через /финансы.")
+    if kind not in ("recruitment","finance","statistics"):
+        raise ValueError("Неизвестная панель.")
     await bot.require_guild(guild.id)
     config = options if options is not None else (await bot.call("settings",guild.id)).get(kind,{})
-    identifier=config.get("public")
+    identifier=config.get("public" if kind=="recruitment" else "channel")
     channel=await configured_text_channel(bot,guild,identifier,kind)
-    await review_channel(bot,guild,config)
-    embed = service_embed(kind, config)
+    if kind=="recruitment":
+        await review_channel(bot,guild,config)
+        embed,view=service_embed(kind,config),ServicePanel(bot,kind)
+    elif kind=="finance":
+        from .finance_rc4 import finance_view
+        private_channel(channel,guild,set(config.get("roles",[])),"выплат")
+        embed,view=card("ФИНАНСЫ",""),finance_view(bot,persistent=True)
+    else:
+        from .statistics_rc4 import statistics_embed, statistics_view
+        embed,view=await statistics_embed(bot,guild.id),statistics_view(bot)
     marker=f"cramer:{kind}:panel"
     async with bot.event_lock(("service",guild.id,kind)):
-        await upsert_message(bot,channel,embed,ServicePanel(bot,kind),marker,
+        await upsert_message(bot,channel,embed,view,marker,
                              await bot.call("service_panel",guild.id,kind),
                              lambda msg: bot.call("service_panel",guild.id,kind,channel.id,msg))
 
@@ -388,7 +397,8 @@ async def upsert_message(bot, channel, embed, view, marker, existing, save, *, f
                 pass
         async for candidate in channel.history(limit=100):
             components = (child for row in getattr(candidate, "components", ()) for child in row.children)
-            panel_button = {"cramer:recruitment:panel": "cramer:recruitment:apply"}.get(marker)
+            panel_button = {"cramer:recruitment:panel":"cramer:recruitment:apply","cramer:finance:panel":"cramer:finance:events",
+                            "cramer:statistics:panel":"cramer:statistics:own"}.get(marker)
             same_panel = panel_button and any(getattr(child, "custom_id", "") == panel_button for child in components)
             same_review = marker.startswith("cramer:application:") and any(
                 e.title == embed.title for e in candidate.embeds)
@@ -492,7 +502,7 @@ async def application_preview(bot,interaction,version,page=0):
     complete=all(q["id"] in answers and (answers[q["id"]] or not q["required"]) for q in questions)
     if photo:
         embed.set_image(url=f"attachment://{photo[1]}")
-    view=SafeView(timeout=420)
+    view=SafeView(timeout=1800)
 
     async def edit(current):
         await checked(current)
@@ -504,7 +514,8 @@ async def application_preview(bot,interaction,version,page=0):
 
     async def send(current):
         await checked(current)
-        await current.response.defer(ephemeral=True,thinking=not getattr(getattr(getattr(current,"message",None),"flags",None),"ephemeral",False))
+        if not current.response.is_done():
+            await current.response.defer(ephemeral=True,thinking=not getattr(getattr(getattr(current,"message",None),"flags",None),"ephemeral",False))
         config=(await bot.call("settings",guild)).get("recruitment",{})
         await review_channel(bot,current.guild,config)
         number=await bot.call("recruitment_submit",guild,owner,expected=version)
@@ -575,7 +586,7 @@ class ApplicationStep(SafeModal,title="Анкета кандидата"):
         if all(q["id"] in saved for q in self.questions):
             return await application_preview(self.bot,interaction,version,self.step[0]//4)
         owner=interaction.user.id
-        view=SafeView(timeout=300)
+        view=SafeView(timeout=1800)
         async def next_step(choose):
             if choose.user.id!=owner or choose.guild_id!=interaction.guild_id:
                 raise ValueError("Откройте собственную анкету.")
@@ -693,6 +704,8 @@ async def process_application(bot, guild, number, actor, action, reason="", *, a
                 raise ValueError("Заявка уже рассмотрена.")
             member=await guild.fetch_member(row["member"])
             me=guild.me
+            if me is None:
+                raise ValueError("Discord ещё загружает сведения о правах бота.")
             wanted=config.get("grant_roles",[])
             roles=[guild.get_role(identifier) for identifier in wanted]
             if not roles or any(not role or role.is_default() or role.managed or role>=me.top_role for role in roles):
@@ -823,21 +836,40 @@ async def finance_history(bot, interaction, guild, actor, page=0):
     await check_finance(bot, interaction, guild, actor)
     rows = await bot.call("finance_history", guild, page)
     view = SafeView(timeout=180)
-    labels = {"bonus":"Премия за сбор", "contract":"Контракт", "capt":"Капты", "calculator":"Калькулятор"}
+    labels = {"event":"МП","bonus":"Премия за сбор", "contract":"Контракт", "capt":"Капты", "calculator":"Калькулятор"}
     if rows:
+        zone=ZoneInfo((await bot.call("settings",guild))["zone"])
+        def description(row):
+            amount=f"{row['amount']:,} $" if row["amount"] is not None else "TXT без суммы"
+            return f"{amount} · {FINANCE_STATES.get(row['state'],row['state'])}"
         select = discord.ui.Select(placeholder="Источник выплаты", options=[
-            discord.SelectOption(label=f"{labels[row['source']]} · №{row['number']} · {row['title']}"[:100],
-                                 value=str(index), description=FINANCE_STATES.get(row["state"],row["state"]))
+            discord.SelectOption(label=f"{labels[row['source']]} · {row['title']} · {datetime.fromtimestamp(row['stamp'],zone):%d.%m %H:%M}"[:100],
+                                 value=str(index), description=description(row))
             for index,row in enumerate(rows[:12])])
         async def open_row(current):
             await check_finance(bot,current,guild,actor)
             row = rows[int(select.values[0])]
-            if row["source"] == "capt":
+            from .finance_rc4 import statement
+            sources={"event":"settlement","capt":"capt_sheet","calculator":"payout_record"}
+            source=row["source"]
+            if source in sources and row["state"] in ("exported","paid","cancelled"):
+                item=await bot.call(sources[source],guild,row["number"])
+                return await statement(bot,current,guild,actor,source,item)
+            if source=="capt":
                 return await capt_finance_panel(bot,current,row["number"])
-            if row["source"] == "calculator":
+            if source=="calculator":
                 return await Calculator(bot,current).history_item(current,row["number"])
-            await wizard_reply(current, f"**{labels[row['source']]}** · мероприятие №{row['number']} · "
-                               f"{row['state']} · <t:{row['stamp']}:f> · автор <@{row['actor']}>", view)
+            actions=SafeView(timeout=180)
+            async def download(next_interaction):
+                await check_finance(bot,next_interaction,guild,actor)
+                data=await bot.call("legacy_finance_file",guild,source,row["number"],row["revision"])
+                await send_private_file(next_interaction,data,"payment.txt")
+            async def back_to_history(next_interaction):
+                await finance_history(bot,next_interaction,guild,actor,page)
+            add_button(actions,"Скачать TXT",download)
+            add_button(actions,"Назад",back_to_history)
+            await wizard_reply(current, f"**{row['title']}** · {labels[source]} · "
+                               f"{description(row)} · <t:{row['stamp']}:f>", actions)
         select.callback = open_row
         view.add_item(select)
     def turn(target):
@@ -855,61 +887,12 @@ async def finance_history(bot, interaction, guild, actor, page=0):
 
 
 async def finance_home(bot, interaction, guild, actor):
-    from .payout_discord import Calculator, rate_form
-    from .capt_discord import CaptFinanceForm
-    config = await check_finance(bot,interaction,guild,actor)
-    if not config.get("channel") or interaction.channel_id != config["channel"]:
-        raise ValueError("Откройте /финансы в настроенном закрытом канале выплат.")
+    from .finance_rc4 import finance_back
+    config=await check_finance(bot,interaction,guild,actor)
+    if not config.get("channel") or interaction.channel_id!=config["channel"]:
+        raise ValueError("Откройте /финансы в настроенном закрытом канале.")
     private_channel(interaction.channel,interaction.guild,set(config.get("roles",[])),"выплат")
-    view = SafeView(timeout=180)
-    def general(action):
-        async def open_events(current):
-            await finance_events_menu(bot,current,action,context=(guild,actor))
-        return open_events
-    async def day(current):
-        await check_finance(bot,current,guild,actor)
-        await current.response.send_modal(CaptFinanceForm(bot))
-    async def calculator(current):
-        await check_finance(bot,current,guild,actor)
-        await Calculator(bot,current).show(current)
-    async def history(current):
-        await finance_history(bot,current,guild,actor)
-    async def settings(current):
-        await check_finance(bot,current,guild,actor)
-        await rate_form(bot,current)
-    async def retire(current):
-        await check_finance(bot,current,guild,actor)
-        await bot.require_owner(actor)
-        verified = await old_finance_panel(bot,current.guild)
-        async def confirm(confirmed):
-            await check_finance(bot,confirmed,guild,actor)
-            await bot.require_owner(actor)
-            message = await old_finance_panel(bot,confirmed.guild)
-            if message.id != verified.id or message.channel.id != verified.channel.id:
-                raise ValueError("Сохранённая панель изменилась. Повторите проверку.")
-            try:
-                await message.delete()
-            except discord.HTTPException:
-                raise ValueError("Discord не подтвердил удаление. Проверьте панель вручную.") from None
-            await bot.call("audit",guild,None,actor,f"Снята прежняя финансовая панель №{message.id}")
-            await wizard_reply(confirmed,"Старая финансовая панель снята.")
-        await wizard_reply(current, f"Снять старую панель из канала <#{verified.channel.id}>? "
-                           f"Сообщение №{verified.id}.", ConfirmView(actor,confirm,private_update=True))
-    add_button(view,"Премия за сбор",general("bonus"))
-    add_button(view,"Контрактные выплаты",general("contract"))
-    add_button(view,"Дневные выплаты каптов",day)
-    add_button(view,"Калькулятор выплат",calculator)
-    add_button(view,"История выплат",history)
-    if actor == await bot.system_owner_id():
-        add_button(view,"Настройки ставок",settings)
-        add_button(view,"Исправить премию",general("correct"))
-        if await bot.call("service_panel",guild,"finance"):
-            add_button(view,"Снять старую панель",retire)
-    rate = (await bot.call("settings",guild)).get("capt_rate")
-    text = "**Финансы Cramer**"
-    if rate is not None:
-        text += f" · Глобальная ставка капта: {rate:,} $"
-    await wizard_reply(interaction,text,view)
+    await finance_back(bot,interaction,guild,actor)
 
 
 def register_services(bot):

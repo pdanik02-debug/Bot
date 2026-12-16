@@ -1,5 +1,6 @@
 import asyncio
 from collections import OrderedDict
+from datetime import datetime
 import sqlite3
 import logging
 import time
@@ -20,13 +21,15 @@ QUIET = discord.AllowedMentions.none()
 
 
 class EventView(discord.ui.View):
-    def __init__(self, bot, event, kind="public", style=None, *, check_available=True, legacy=False):
+    def __init__(self, bot, event, kind="public", style=None, *, check_available=True, legacy=False, modern=None):
         super().__init__(timeout=None)
         from .render import button_specs, defaults
         self.bot = bot
         self.event = event
         buttons = list(button_specs(kind, style or defaults(kind)))
-        if legacy:
+        if modern=="regular":
+            buttons=[item for item in buttons if item[0]!="ready"]
+        if legacy or modern=="capt":
             buttons.append(("check", "Отметиться", 3, None))
         for action, label, color, emoji in buttons:
             button = discord.ui.Button(label=label, style=discord.ButtonStyle(color), emoji=emoji,
@@ -40,13 +43,17 @@ class EventView(discord.ui.View):
                     except ValueError as error:
                         await feedback(interaction, str(error))
                     return
+                received=time.perf_counter()
                 await interaction.response.defer()
+                LOG.info("Кнопка события · этап ACK %.0f мс",(time.perf_counter()-received)*1000)
                 try:
                     message = await bot.player_action(interaction.guild, event, interaction.user, action)
                 except ValueError as exc:
                     await bot.personal_status(interaction,event,str(exc),error=True)
                 else:
                     await bot.personal_status(interaction,event,message)
+                finally:
+                    LOG.info("Кнопка события · полный ответ %.0f мс",(time.perf_counter()-received)*1000)
 
             button.callback = callback
             self.add_item(button)
@@ -57,8 +64,13 @@ class EventView(discord.ui.View):
 
 
 async def feedback(interaction, message):
+    if getattr(interaction,"is_expired",lambda:False)():
+        return
     send = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
-    await send(message, ephemeral=True, allowed_mentions=QUIET)
+    try:
+        await send(message, ephemeral=True, allowed_mentions=QUIET)
+    except (discord.NotFound,discord.InteractionResponded):
+        return
 
 
 class FamilyBot(commands.Bot):
@@ -73,6 +85,10 @@ class FamilyBot(commands.Bot):
         self.personal_messages = OrderedDict()
         self.card_updates = {}
         self.missing_cards = set()
+        self.card_jobs = {}
+        self.card_gate = asyncio.Semaphore(4)
+        self.stats_refresh_at = 0
+        self.stats_labels = {}
         self.telegram = None
         self.tree.interaction_check = self.check_app_guild
         register(self)
@@ -119,6 +135,10 @@ class FamilyBot(commands.Bot):
                         self.dirty.add(event["id"])
         from .service_discord import ServicePanel, ReviewPanel
         self.add_view(ServicePanel(self,"recruitment"))
+        from .finance_rc4 import finance_view
+        from .statistics_rc4 import statistics_view
+        self.add_view(finance_view(self,persistent=True))
+        self.add_view(statistics_view(self))
         self.add_view(ReviewPanel(self))
         self.reminders.start()
 
@@ -321,12 +341,34 @@ class FamilyBot(commands.Bot):
             if len(self.personal_messages)>1500:
                 self.personal_messages.popitem(last=False)
 
+    def queue_card(self,number):
+        self.dirty.add(number)
+        if number in self.card_jobs or not self.is_ready():
+            return
+        async def worker():
+            queued=time.perf_counter()
+            try:
+                await asyncio.sleep(.18)
+                async with self.card_gate:
+                    LOG.info("Карточка события · очередь %.0f мс",(time.perf_counter()-queued)*1000)
+                    await self.refresh(number)
+            except (discord.NotFound,discord.Forbidden):
+                self.dirty.discard(number)
+                LOG.warning("Не удалось обновить карточку события %s",number)
+            except (discord.HTTPException,OSError,sqlite3.OperationalError):
+                self.dirty.add(number)
+            finally:
+                self.card_jobs.pop(number,None)
+        self.card_jobs[number]=asyncio.create_task(worker())
+
     async def player_action(self, guild, number, member, action):
         if not guild or not await self.call("guild_enabled", guild.id) or not await self.call("event", number, guild.id):
             raise ValueError("Сбор не найден на этом сервере.")
         if member.bot or member.pending:
             raise ValueError("Регистрация доступна участникам сервера.")
+        started=time.perf_counter()
         async with self.event_lock(number):
+            locked=time.perf_counter()
             settings = await self.call("settings", guild.id)
             family = set(settings.get("family_roles", [])) - {guild.id}
             if action == "join" and not {role.id for role in member.roles}.intersection(family):
@@ -338,6 +380,9 @@ class FamilyBot(commands.Bot):
             elif action == "leave":
                 left = await self.call("leave", number, member.id)
                 message = "Вы покинули сбор." if left else "Вы не записаны на этот сбор."
+            elif action=="ready" and (await self.call("registration",number)).get("rc4_finish_minutes"):
+                await self.call("ready",number,member.id)
+                message="Готовность в резерве сохранена."
             elif action == "ready":
                 if await self.call("has_replacement_offer", number, member.id):
                     await self.call("accept_replacement", number, member.id)
@@ -356,7 +401,8 @@ class FamilyBot(commands.Bot):
                 message = "Фактическая отметка сохранена." if checked else "Вы уже отметились."
             else:
                 raise ValueError("Неизвестное действие.")
-            self.dirty.add(number)
+            self.queue_card(number)
+        LOG.info("Кнопка события · ожидание %.0f мс · БД %.0f мс",(locked-started)*1000,(time.perf_counter()-locked)*1000)
         return message
 
     async def presentation(self,event):
@@ -374,7 +420,12 @@ class FamilyBot(commands.Bot):
         view=None
         description=None
         if event["state"]=="active":
-            view=EventView(self,event["id"],kind,style)
+            if event["event_type"]=="capt" and config.get("rc4_finish_minutes"):
+                rates=await self.call("capt_detail",event["guild"],event["id"])
+                config["display_rates"]=(rates["rate"],rates["damage_rate"])
+            modern=event["event_type"] if config.get("rc4_finish_minutes") else None
+            window=modern!="capt" or event["starts"]-300<=time.time()<config.get("auto_finish_due",float("inf"))
+            view=EventView(self,event["id"],kind,style,modern=modern,check_available=window)
         if event["event_type"]=="capt" and event["state"]=="completed":
             from .capt_discord import CaptView
             from .capt_results import OUTCOMES
@@ -383,13 +434,17 @@ class FamilyBot(commands.Bot):
             for player in players:
                 if p:=results.get(player["member"]):
                     player.update(kills=p["kills"],static_id=p["historic_static"] or player["static_id"])
-            opened=bool(capt["outcome"] and not capt["approved"] and not capt["sheet_state"] and not capt["legacy_paid"])
-            description=OUTCOMES.get(capt["outcome"],"Ожидает исхода")+(" · Приём результатов открыт" if opened else " · Регистрация закрыта")
+            opened=bool(capt["outcome"] and not capt["approved"] and not capt["intake_closed"] and not capt["sheet_state"] and not capt["legacy_paid"])
+            description=OUTCOMES.get(capt["outcome"],"Ожидает исхода")+(" · Приём результатов открыт" if opened else " · Приём закрыт")
+            if opened:
+                description+=f"\nСдали {sum(p['kills'] is not None for p in results.values())}/{len(results)}"
+            if capt["rc4_review"] and capt["intake_closed"] and not capt["approved"]:
+                description+=" · Ожидает утверждения"
             if capt["damage_rate"] is not None and capt["outcome"]:
                 description += (f"\nУчастники: {sum(not p['reserved'] for p in players)} · Отметились: {len(results)}"
                                 f"\nКиллы: {sum(p['kills'] or 0 for p in results.values())} · "
                                 f"Урон: {sum(p['damage'] or 0 for p in results.values()):,} · Начислено: "
-                                f"{sum(p['amount'] for p in results.values()):,} $")
+                                f"{sum(p['amount'] for p in results.values()):,} $" if capt["approved"] else "\nНачисления появятся после утверждения.")
             view=CaptView(self,event["id"],disabled=not opened)
         if view:
             add_roster_button(view,self,event["id"])
@@ -473,7 +528,8 @@ class FamilyBot(commands.Bot):
         return self.get_channel(channel_id) or await self.fetch_channel(channel_id)
 
     async def refresh(self, number):
-        self.dirty.add(number)
+        started=time.perf_counter()
+        self.dirty.discard(number)
         event = await self.call("event", number)
         if not event or not await self.call("guild_enabled", event["guild"]):
             self.dirty.discard(number)
@@ -492,7 +548,9 @@ class FamilyBot(commands.Bot):
                 if digest != self.card_updates.get(number):
                     if isinstance(message,discord.PartialMessage):
                         payload["attachments"] = []
+                    editing=time.perf_counter()
                     await message.edit(**payload, allowed_mentions=QUIET)
+                    LOG.info("Карточка события · REST редактирование %.0f мс",(time.perf_counter()-editing)*1000)
                     self.card_updates[number] = digest
                 await self.remove_extra_cards(event, channel)
             except discord.NotFound:
@@ -500,7 +558,7 @@ class FamilyBot(commands.Bot):
                 LOG.info("Исходное сообщение события №%s удалено. История сохранена.",number)
         if capt_revision is not None:
             await self.call("capt_synced",number,capt_revision)
-        self.dirty.discard(number)
+        LOG.info("Карточка события · полный путь %.0f мс",(time.perf_counter()-started)*1000)
         if self.telegram:
             await self.telegram.refresh(event)
 
@@ -515,6 +573,17 @@ class FamilyBot(commands.Bot):
         now = int(time.time())
         self.dirty.update(await self.call("auto_close", now))
         self.dirty.update(await self.call("auto_finish", now))
+        # Time alone can open the marking buttons even if nobody clicks a card.
+        self.dirty.update(await self.call("capt_windows_open",now))
+        if now>=self.stats_refresh_at:
+            self.stats_refresh_at=now+90
+            from .statistics_rc4 import refresh_statistics
+            for guild in self.guilds:
+                if await self.call("guild_enabled",guild.id):
+                    try:
+                        await refresh_statistics(self,guild)
+                    except (ValueError,discord.HTTPException,OSError):
+                        LOG.warning("Панель статистики не обновилась")
         changes, _ = await self.call("process_replacements", now)
         self.dirty.update(changes)
         from .service_discord import publish_review
@@ -532,14 +601,14 @@ class FamilyBot(commands.Bot):
             async with self.event_lock(event["id"]):
                 if await self.call("claim", event["id"], event["revision"], f"private:{slot}", now):
                     await self.call("notify_private_reminder", event["id"], slot)
-        for number in sorted(self.dirty)[:12]:
+        for number in sorted(self.dirty-self.card_jobs.keys())[:12]:
             try:
-                async with self.event_lock(number):
-                    await self.refresh(number)
+                await self.refresh(number)
             except (discord.NotFound, discord.Forbidden):
                 self.dirty.discard(number)
                 LOG.warning("Сообщение сбора №%s недоступно", number)
             except (discord.HTTPException, OSError):
+                self.dirty.add(number)
                 LOG.warning("Повтор обновления сбора №%s отложен", number)
 
     @reminders.before_loop
@@ -604,7 +673,9 @@ def register(bot):
         tier = await bot.tier(interaction)
         rows = await bot.call("events", interaction.guild_id, False)
         query = str(current).casefold()
-        choices = [app_commands.Choice(name=f"{row['title']} · №{row['id']}"[:100], value=row["id"])
+        zone=ZoneInfo((await bot.call("settings",interaction.guild_id))["zone"])
+        choices = [app_commands.Choice(name=f"{row['title'][:75]} · {datetime.fromtimestamp(row['starts'],zone):%d.%m %H:%M}",
+                                       value=row["id"])
                    for row in reversed(rows) if row["state"] == "completed"
                    and (tier >= 2 or row["organizer"] == interaction.user.id)
                    and query in f"{row['title']} {row['id']}".casefold()]
@@ -632,7 +703,7 @@ def register(bot):
             else:
                 settings = await bot.call("settings", interaction.guild_id)
                 await publish(bot, номер, channel, channel.guild.get_role(event["role"]), settings, quiet=True)
-        await feedback(interaction, f"Публикация сбора №{номер} восстановлена.")
+        await feedback(interaction, "Публикация сбора восстановлена.")
 
     @tree.command(name="состав",description="Показать полный состав события в личном меню")
     @app_commands.guild_only()
@@ -644,7 +715,7 @@ def register(bot):
     @app_commands.guild_only()
     async def upcoming(interaction: discord.Interaction):
         rows = await bot.call("events", interaction.guild_id, True)
-        lines = [f"№{row['id']} · {discord.utils.escape_markdown(row['title'])} · <t:{row['starts']}:f>"
+        lines = [f"{discord.utils.escape_markdown(row['title'])} · <t:{row['starts']}:f>"
                  for row in rows if row["starts"] >= time.time()]
         if not lines:
             await feedback(interaction, "Предстоящих сборов нет.")
@@ -795,9 +866,9 @@ async def refresh_after_write(bot, interaction, number):
     try:
         await bot.refresh(number)
     except (discord.HTTPException, OSError):
-        await feedback(interaction, f"Сбор №{number} сохранён. Обновление сообщения ожидает повтора.")
+        await feedback(interaction, "Сбор сохранён. Обновление сообщения ожидает повтора.")
     else:
-        await feedback(interaction, f"Сбор №{number} обновлён.")
+        await feedback(interaction, "Сбор обновлён.")
 
 
 def missing_permissions(channel):

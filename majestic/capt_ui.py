@@ -42,12 +42,12 @@ class CaptPages:
         details.addRow(label(f"За 500 урона: {plan['old_damage']} → {plan['damage_rate']} $"))
         details.addRow(label(f"Подтверждённые начисления: {plan['before']:,} → {plan['after']:,} $"))
         for item in plan["events"][:20]:
-            details.addRow(label(f"№{item['event']} · {item['title']} · {item['kills']} киллов · {item['rate']} $"))
-        exceptions=", ".join(f"№{r['event']}" for r in plan["exceptions"][:30])
+            details.addRow(label(f"{item['title']} · {item['kills']} киллов · {item['rate']} $"))
+        exceptions=", ".join(r["title"] for r in plan["exceptions"][:30])
         details.addRow(label(f"Индивидуальные исключения: {exceptions or 'нет'}","muted"))
         cancel=QCheckBox("Отменить указанные ведомости и признать прежний TXT устаревшим")
         if plan["sheets"]:
-            details.addRow(label("Связанные ведомости: "+", ".join(f"№{n}" for n in plan["sheets"])))
+            details.addRow(label(f"Связанные ведомости · {len(plan['sheets'])}"))
             details.addRow(cancel)
         if self.accept(summary,details,ok="Применить"):
             if not reason.text().strip():
@@ -73,6 +73,11 @@ class CaptPages:
             if not result.currentData():
                 return self.warn("Выберите победу или поражение.")
             outcome=result.currentData()
+            config=self.store.registration(event)
+            if config.get("rc4_finish_minutes") and not historical:
+                self.network(lambda worker:worker.desktop_capt(guild,event,"finish",outcome=outcome),
+                    lambda _:(done(),self.refresh()),operation="Открыть приём результатов")
+                return
             if not historical:
                 return self.read_for_dialog("capt_finish_preview",(guild,event,outcome),{},
                                             lambda draft:self.capt_finish_results(guild,event,draft,done))
@@ -170,7 +175,7 @@ class CaptPages:
         if row["legacy_paid"]:
             form.addRow(label("Сохранена прежняя выплата. Новые начисления заблокированы.","muted"))
         elif row["sheet_state"] in ("approved","exported"):
-            form.addRow(self.button(f"Открыть ведомость №{row['sheet_id']}",lambda:self.capt_sheet_dialog(guild,row["sheet_id"])))
+            form.addRow(self.button("Открыть ведомость",lambda:self.capt_sheet_dialog(guild,row["sheet_id"])))
         elif not row["sheet_state"]:
             form.addRow(self.button("Изменить ставку капта",lambda: revision("rate")))
             if row["individual"]:
@@ -178,7 +183,9 @@ class CaptPages:
             if row["approved"]:
                 form.addRow(self.button("Возобновить приём",lambda: revision("reopen")))
             else:
-                form.addRow(self.button("Утвердить результаты",lambda: self.confirm_dialog("Утверждение","Закрыть приём киллов?") and run("approve"),True))
+                action="close_intake" if row.get("rc4_review") and not row.get("intake_closed") else "approve"
+                title="Закрыть приём" if action=="close_intake" else "Утвердить результат"
+                form.addRow(self.button(title,lambda:self.confirm_dialog(title,"Подтвердить действие?") and run(action),True))
                 locked = [p for p in row["players"] if p["locked"]]
                 if locked:
                     def unlock():
@@ -215,7 +222,7 @@ class CaptPages:
                 count = sum(p["kills"] or 0 for p in row["players"])
                 status = SHEET_STATES.get(row["sheet_state"]) or ("Прежняя выплата" if row["legacy_paid"] else
                          "Утверждены" if row["approved"] else "Ожидает проверки")
-                values.append(("", f"№{row['id']} · {self.local_date(row['starts']):%H:%M} · {row['title']}",OUTCOMES.get(row["outcome"],"Нет исхода"),
+                values.append(("", f"{self.local_date(row['starts']):%H:%M} · {row['title']}",OUTCOMES.get(row["outcome"],"Нет исхода"),
                                row["rate"] if row["rate"] is not None else "—",count,
                                f"{sum(p['amount'] for p in row['players']):,} $" if row["approved"] else "—",status))
             if rows:
@@ -225,26 +232,34 @@ class CaptPages:
                 panel.addWidget(label("Двойной щелчок или Enter открывают проверку капта.","muted"))
                 for index,row in enumerate(rows):
                     item = table.item(index,0)
-                    if row["approved"] and not row["legacy_paid"] and not row["sheet_state"]:
+                    eligible = (row["approved"] and row["outcome"] == "win"
+                                and not row["legacy_paid"] and not row["sheet_state"]
+                                and any(player["amount"] for player in row["players"]))
+                    if eligible:
                         item.setCheckState(Qt.CheckState.Checked)
                 panel.addWidget(table)
-                def preview():
+
+                def export():
                     ids = [row["id"] for index,row in enumerate(rows)
                            if table.item(index,0).checkState()==Qt.CheckState.Checked]
+                    if not ids:
+                        return self.warn("Выберите капты с начислениями.")
                     from uuid import uuid4
                     operation = uuid4().hex
-                    def show(result):
-                        self.capt_preview_dialog(result,lambda: self.network(
-                            lambda worker: worker.desktop_capt_sheet(guild,"draft",day=day,events=ids,digest=result["digest"],
-                                                               operation=operation),
-                            lambda _: draw(),operation="Черновик ведомости"))
-                    self.read_for_dialog("capt_preview",(guild,day,ids),{},show)
-                panel.addWidget(self.button("Предпросмотр ведомости",preview,True))
+                    def save(result):
+                        if result["problems"]:
+                            return self.warn("\n".join(result["problems"]))
+                        self.network(lambda worker: worker.desktop_capt_sheet(
+                            guild,"quick_export",day=day,events=ids,digest=result["digest"],operation=operation),
+                            lambda sheet: (draw(),self.capt_sheet_dialog(guild,sheet["id"],sheet)),
+                            operation="Сформировать TXT")
+                    self.read_for_dialog("capt_preview",(guild,day,ids),{},save)
+                panel.addWidget(self.button("Сформировать TXT",export,True))
             else:
                 panel.addWidget(label("Завершённых каптов на эту дату нет.","muted"))
             panel.addWidget(label("Ведомости","title"))
             for sheet in sheets:
-                panel.addWidget(self.button(f"№{sheet['id']} · {SHEET_STATES[sheet['state']]}",
+                panel.addWidget(self.button(f"{self.local_date(sheet['stamp']):%d.%m %H:%M:%S} · {SHEET_STATES[sheet['state']]}",
                                             lambda number=sheet["id"]: (self.capt_sheet_dialog(guild,number),draw())))
             if not sheets:
                 panel.addWidget(label("Ведомостей пока нет.","muted"))
@@ -263,7 +278,7 @@ class CaptPages:
             for row in item["details"]:
                 formula=(f"{row['damage']//500} × {row['damage_rate']} за урон" if row.get("basis")=="damage"
                          else f"{row['kills']} × {row['rate']} за киллы" if row["outcome"]=="win" else "без выплат")
-                area.addRow(label(f"№{row['event']} · {row['title']} · {OUTCOMES[row['outcome']]} · {formula} · {row['amount']:,} $"))
+                area.addRow(label(f"{row['title']} · {OUTCOMES[row['outcome']]} · {formula} · {row['amount']:,} $"))
             info.exec()
         form.addRow(self.detail_table(("Игрок","Static ID","Посещения","Все киллы","К оплате","Сумма"),
                     [(p["name"],p["static"] or "—",p["visits"],p["kills"],p["paid_kills"],p["amount"]) for p in entries],
@@ -285,7 +300,7 @@ class CaptPages:
             return self.read_for_dialog("capt_sheet",(guild,number),{},
                                         lambda result: self.capt_sheet_dialog(guild,number,result))
         state = sheet["state"]
-        dialog, form = self.form_dialog(f"Ведомость №{number}",size=(575,450))
+        dialog, form = self.form_dialog("Ведомость каптов",size=(575,450))
         form.addRow(label(f"{SHEET_STATES[state]} · {sheet['snapshot']['total']:,} $","title"))
         form.addRow(label("Отметьте оплату только после фактического перевода. Повторный TXT не является новой выплатой.","muted"))
         form.addRow(self.button("Посмотреть расчёт",lambda: self.capt_preview_dialog(sheet["snapshot"],None)))
@@ -296,12 +311,9 @@ class CaptPages:
                 path,_ = QFileDialog.getSaveFileName(dialog,"Сохранить TXT",f"capt-{number}.txt","Текст (*.txt)")
                 if not path:
                     return
-                if state in ("exported","paid") and not self.confirm_dialog("Повторный экспорт","Будет выдан сохранённый TXT. Не импортируйте его повторно для оплаты."):
-                    return
             elif action in ("pay","cancel"):
-                prompt = "Подтверждение фактической оплаты" if action=="pay" else "Причина отмены ведомости"
-                reason,ok = QInputDialog.getText(dialog,prompt,"Введите подтверждение или причину")
-                if not ok or not reason.strip() or not self.confirm_dialog(prompt,"Подтверждаете действие?"):
+                prompt = "Фактический перевод выполнен?" if action=="pay" else "Подтвердите, что деньги не переводились."
+                if not self.confirm_dialog("Ведомость каптов",prompt):
                     return
             elif not self.confirm_dialog("Утверждение","Закрепить начисления за этой ведомостью?"):
                 return
@@ -323,4 +335,5 @@ class CaptPages:
             form.addRow(self.button("Подтвердить оплату",lambda: apply("pay")))
         if state in ("draft","approved","exported"):
             form.addRow(self.button("Отменить ведомость",lambda: apply("cancel")))
+        form.addRow(self.button("Назад",dialog.accept))
         dialog.exec()

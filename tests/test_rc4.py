@@ -46,13 +46,18 @@ class RC4Regressions(unittest.TestCase):
         data, created = self.store.bonus_export(100, event, 1, 100000, 35, static_ids={1: "423305"})
         self.assertTrue(created)
         self.assertEqual(data["text"], "staticId;amount;comment\r\n423305;35000;БАНК\r\n")
-        self.assertEqual(self.store.contract_payout(100, event, 1, static_ids={1: "423305"}),
-                         ("423305;;БАНК\r\n", True))
+        with self.assertRaisesRegex(ValueError, "TXT премии"):
+            self.store.contract_payout(100, event, 1, static_ids={1: "423305"})
+        contract = self.event("Контракт")
+        self.store.signup(contract, 1, "Игрок", [91])
+        self.store.transition(contract, "completed")
+        self.assertEqual(self.store.contract_payout(100, contract, 1),
+                         ("423305;;Контракт\r\n", True))
         self.profile(100, "9999")
         self.assertFalse(self.store.finance_lineup(100, event)[1][0]["static_id"])
         self.assertEqual(self.store.bonus_export(100, event, 1), (data, False))
-        self.assertEqual(self.store.contract_payout(100, event, 1, static_ids={}),
-                         ("423305;;БАНК\r\n", False))
+        self.assertEqual(self.store.contract_payout(100, contract, 1, static_ids={}),
+                         ("423305;;Контракт\r\n", False))
 
     def test_existing_snapshot_reports_conflict_and_preserves_id(self):
         self.profile(100, "423305")

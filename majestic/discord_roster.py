@@ -40,7 +40,7 @@ async def roster(bot,interaction,event,page=0,owner=None):
         hints=(" 👑" if row["organizer"]==member else "")+(" 🟢" if p["ready"] else " ⚪")+(" ✅" if p["present"] else "")
         kill=(" · Киллы: "+str(kills[member]) if kills[member] is not None else " · Киллы не указаны") if member in kills else ""
         details.append(roster_identity(p)+hints+(" · Резерв" if p["reserved"] else "")+kill)
-    await wizard_reply(interaction,f"**Состав мероприятия №{event}** · {page+1}/{pages}\n"+
+    await wizard_reply(interaction,f"**Состав мероприятия** · {page+1}/{pages}\n"+
                        ("\n".join(details) or "Список пуст."),view)
 
 

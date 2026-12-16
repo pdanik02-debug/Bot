@@ -1,11 +1,14 @@
 """Separate Windows UI for maintenance over the Server Manager SSH protocol."""
 from datetime import datetime
+import logging
+from logging.handlers import RotatingFileHandler
+from time import perf_counter
 import os
 from pathlib import Path
 import sys
 from tempfile import NamedTemporaryFile
 
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFormLayout, QHBoxLayout, QInputDialog,
     QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPushButton, QStackedWidget,
     QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QHeaderView)
@@ -275,7 +278,19 @@ class ManagerWindow(QMainWindow):
             event.accept()
 
     def request(self, operation, message, done, **kwargs):
-        self.task(message,lambda peer,*_:peer.request(operation,**kwargs),done)
+        def run(peer,*_):
+            started=perf_counter()
+            outcome="PASS"
+            try:
+                return peer.request(operation,**kwargs)
+            except Exception as error:
+                outcome=type(error).__name__
+                raise
+            finally:
+                logging.getLogger("cramer.manager").info("%s · %s · %.0f мс",
+                    operation,outcome,(perf_counter()-started)*1000)
+        self.task(message,run,done)
+
 
     @classmethod
     def overview_rows(cls, result):
@@ -483,6 +498,18 @@ def main():
     app=QApplication(sys.argv)
     configure_fonts(app)
     app.setStyleSheet(STYLE)
+    app.setApplicationName("CramerServerManager")
+    if "--smoke-test" not in sys.argv:
+        directory=Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
+        try:
+            directory.mkdir(parents=True,exist_ok=True)
+            handler=RotatingFileHandler(directory/"manager.log",maxBytes=512*1024,backupCount=2,encoding="utf-8")
+            handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
+            root=logging.getLogger()
+            root.addHandler(handler)
+            root.setLevel(logging.INFO)
+        except OSError:
+            pass
     window=ManagerWindow()
     window.show()
     if "--smoke-test" in sys.argv:

@@ -45,6 +45,8 @@ jobs:
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --collect-data tzdata run_manager.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:QT_QPA_PLATFORM = 'windows'
+          python -c "import subprocess; subprocess.run(['ssh.exe', '-V'], check=True, creationflags=subprocess.CREATE_NO_WINDOW)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $process = Start-Process -FilePath dist/CramerServerManager.exe -ArgumentList '--smoke-test' -PassThru
           if (-not $process.WaitForExit(90000)) {
             taskkill /PID $process.Id /T /F
@@ -59,7 +61,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           Compress-Archive -Path dist/ServerManager/* -DestinationPath dist/CramerServerManager-Screenshots.zip
-          Copy-Item docs/CRAMER_4_1_SERVER_MANAGER_RU.md,docs/CRAMER_4_1_REPORT_RU.md,docs/CRAMER_4_1_RC3_RU.md dist/
+          Copy-Item docs/CRAMER_4_1_SERVER_MANAGER_RU.md,docs/CRAMER_4_1_REPORT_RU.md,docs/CRAMER_4_1_RC3_RU.md,docs/CRAMER_4_1_RC4_RU.md,docs/CRAMER_4_1_RC4_UPGRADE_RU.md dist/
       - name: Проверить запуск и создать ZIP
         shell: pwsh
         run: |
@@ -132,6 +134,13 @@ jobs:
             Copy-Item dist/CramerHelper-RC6-Screenshots.zip dist/CramerHelper-RC3-Screenshots.zip
             Add-Content -Encoding utf8 dist/CRAMER_4_1_RC3_RU.md "`n## Фактическая проверка Windows Runner`n`nНабор тестов прошёл, оба EXE запустились. Снимки сняты при 100%, 125% и 150%. Запуск: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
           }
+          if (Test-Path dist/CRAMER_4_1_RC4_RU.md) {
+            Copy-Item dist/CramerHelper-RC6-Screenshots.zip dist/CramerHelper-RC4-Screenshots.zip
+            Get-FileHash -Algorithm SHA256 -Path dist/CramerHelper-RC4-Screenshots.zip |
+              ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
+              Add-Content -Encoding ascii dist/SHA256SUMS.txt
+            Add-Content -Encoding utf8 dist/CRAMER_4_1_RC4_RU.md "`n## Фактическая проверка Windows Runner`n`nАвтотесты и запуск обоих EXE прошли. Запущена проверка версии Windows OpenSSH через фоновый процесс. Снимки сняты при 100%, 125% и 150%. $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          }
           Copy-Item docs/RC6_REPORT.md,docs/RC6_VPS_UPGRADE_RU.md dist/
           Add-Content -Encoding utf8 dist/RC6_REPORT.md "`n## Результат Windows Runner`n`nАвтотесты, дымовая проверка EXE и скриншоты Qt прошли. Коммит: $env:GITHUB_SHA. Запуск: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
       - name: Подготовить отчёт кандидата
@@ -150,6 +159,9 @@ jobs:
             dist/CRAMER_4_1_SERVER_MANAGER_RU.md
             dist/CRAMER_4_1_REPORT_RU.md
             dist/CRAMER_4_1_RC3_RU.md
+            dist/CRAMER_4_1_RC4_RU.md
+            dist/CRAMER_4_1_RC4_UPGRADE_RU.md
+            dist/CramerHelper-RC4-Screenshots.zip
             dist/CramerHelper-RC3-Screenshots.zip
             dist/CramerHelper-Windows.zip
             dist/SHA256SUMS.txt
@@ -190,7 +202,7 @@ jobs:
       - name: Подготовить пакет Ubuntu для 4.1
         if: startsWith(github.ref, 'refs/tags/v4.1.') || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance'
         run: |
-          git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC3_RU.md docs/CRAMER_4_1_SERVER_MANAGER_RU.md docs/CRAMER_4_1_REPORT_RU.md docs/RC6_VPS_UPGRADE_RU.md scripts/server_backup.py scripts/check_headless_rc5.py scripts/manager_helper.py | gzip -n > CramerHelper-Ubuntu.tar.gz
+          git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC3_RU.md docs/CRAMER_4_1_RC4_RU.md docs/CRAMER_4_1_RC4_UPGRADE_RU.md docs/CRAMER_4_1_SERVER_MANAGER_RU.md docs/CRAMER_4_1_REPORT_RU.md docs/RC6_VPS_UPGRADE_RU.md scripts/server_backup.py scripts/check_headless_rc5.py scripts/manager_helper.py | gzip -n > CramerHelper-Ubuntu.tar.gz
           sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
           PYTHONPATH=. /tmp/cramer-headless/bin/python scripts/benchmark_https.py > latency-results.txt
       - name: Проверить обновление реальной базы RC.2
@@ -200,6 +212,14 @@ jobs:
           mkdir -p /tmp/cramer-rc2-source
           git archive v4.1.0-rc.2 majestic | tar -xf - -C /tmp/cramer-rc2-source
           /tmp/cramer-headless/bin/python scripts/check_rc3_upgrade.py /tmp/cramer-rc2-source > rc3-upgrade-results.json
+      - name: Сравнить RC3 и RC4 на одном runner и проверить восстановление
+        if: startsWith(github.ref, 'refs/tags/v4.1.') || github.head_ref == 'feature/4.1-server-manager-finance-performance'
+        run: |
+          git fetch --depth=1 origin tag v4.1.0-rc.3
+          mkdir -p /tmp/cramer-rc3-source
+          git archive v4.1.0-rc.3 majestic scripts/load_test.py | tar -xf - -C /tmp/cramer-rc3-source
+          /tmp/cramer-headless/bin/python scripts/check_rc4_upgrade.py /tmp/cramer-rc3-source > rc4-upgrade-results.json
+          python /tmp/cramer-rc3-source/scripts/load_test.py > rc3-load-baseline.json
       - name: Проверить systemd staging и зашифрованное восстановление на Ubuntu
         if: startsWith(github.ref, 'refs/tags/v4.1.') || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance'
         env:
@@ -228,6 +248,8 @@ jobs:
             latency-results.txt
             manager-ubuntu-results.json
             rc3-upgrade-results.json
+            rc4-upgrade-results.json
+            rc3-load-baseline.json
 
   release:
     if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.')

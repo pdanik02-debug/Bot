@@ -15,6 +15,7 @@ from .family_features import FamilyFeatures
 from .workspace import WorkspaceData
 from .multiguild import MultiGuild
 from .rc3_data import RC3Data
+from .rc4_data import RC4Data
 from .capt_results import CaptResults, DEFAULT_RATE, DEFAULT_DAMAGE_RATE, OUTCOMES, whole
 from .payouts import Payouts
 
@@ -106,7 +107,7 @@ def registration_defaults(settings, starts):
             if settings["auto_registration_close"] else starts, "extras": {"at_start": True}}
 
 
-class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data):
+class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data):
     def __init__(self, path):
         self.path = path
         self.migrate()
@@ -117,6 +118,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
         self.migrate_capt()
         self.migrate_payouts()
         self.migrate_rc3()
+        self.migrate_rc4()
 
     @contextmanager
     def db(self):
@@ -160,7 +162,8 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
             for kind in ("regular", "capt"):
                 if updates.get("auto_finish_" + kind) is False:
                     db.execute("""UPDATE registration_extras SET options=json_remove(options,'$.auto_finish_due')
-                                  WHERE event IN (SELECT id FROM events WHERE guild=? AND event_type=? AND state='active')""",
+                                  WHERE json_type(options,'$.rc4_finish_minutes') IS NULL
+                                  AND event IN (SELECT id FROM events WHERE guild=? AND event_type=? AND state='active')""",
                                (guild, kind))
 
     def create(self, *, guild, channel, organizer, role, title, description, starts,

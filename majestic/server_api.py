@@ -9,16 +9,16 @@ import ssl
 import threading
 import time
 
-VERSION = "4.1.0-rc.3"
+VERSION = "4.1.0-rc.4"
 PROTOCOL = 1
 
 READS = frozenset("""analytics directory event event_cards event_detail event_scope family_history finance_defaults
-finance_events guild_enabled guild_ids guild_info lineup owner_id payout_candidates recruitment_report
-recruitment_row recruitment_rows registration report settings templates activity_by_actor audit_details attendance_summary capt_detail capt_day capt_finish_preview capt_preview capt_sheet capt_blocking_sheets capt_statistics capt_rate_preview payout_preview payout_record payout_history""".split())
-ACTIONS = frozenset("""add_late_member attendance_admin change_caller change_family_roles check_routes check_service
+finance_events finance_history legacy_finance_file settlement_events settlement_players settlement guild_enabled guild_ids guild_info lineup owner_id payout_candidates recruitment_report
+recruitment_row recruitment_rows registration report settings templates activity_by_actor audit_details attendance_summary statistics_period capt_detail capt_day capt_finish_preview capt_preview capt_sheet capt_blocking_sheets capt_statistics capt_rate_preview payout_preview payout_record payout_history""".split())
+ACTIONS = frozenset("""add_late_member archive_test_rows attendance_admin change_caller change_family_roles check_routes check_service
 configure_service delete_guild_history desktop_action desktop_bonus desktop_event diagnose_discord edit_family_identity
 export_contract inventory invitation manage_trash publish_control publish_service refresh_members review_recruitment
-desktop_payout desktop_capt desktop_capt_sheet save_capt_settings save_rank_priorities save_routes service_roles set_system_owner test_embed toggle_guild update_bot_identity""".split()) - {
+publish_statistics reset_statistics_period desktop_settlement desktop_payout desktop_capt desktop_capt_sheet save_capt_settings save_rank_priorities save_routes service_roles set_system_owner test_embed toggle_guild update_bot_identity""".split()) - {
     "delete_guild_history",
 }
 WRITES = frozenset({"edit_template", "update_settings"})

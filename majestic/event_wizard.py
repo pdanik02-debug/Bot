@@ -93,22 +93,19 @@ class Rates(SafeModal,title="Индивидуальные ставки капт�
 
 
 class Timing(SafeModal,title="Интервалы мероприятия"):
-    closing=discord.ui.TextInput(label="Закрыть запись за (мин), 0 — в момент начала",max_length=3)
-    before=discord.ui.TextInput(label="Открыть отметки за (мин)",max_length=3)
-    after=discord.ui.TextInput(label="Закрыть отметки через (мин)",max_length=4)
+    duration=discord.ui.TextInput(label="Завершение после закрытия (5 или 10 мин)",max_length=2)
 
     def __init__(self,draft):
         super().__init__()
         self.draft,self.revision=draft,draft.revision
-        self.closing.default=str(draft.close_before)
-        self.before.default=str(draft.check_before)
-        self.after.default=str(draft.check_after)
+        self.duration.default=str(draft.finish_minutes)
 
     async def on_submit(self,interaction):
         await self.draft.check(interaction,self.revision)
-        self.draft.close_before=combat_number(self.closing.value,999)
-        self.draft.check_before=combat_number(self.before.value,999)
-        self.draft.check_after=combat_number(self.after.value,9999)
+        minutes=combat_number(self.duration.value,10)
+        if minutes not in (5,10):
+            raise ValueError("Выберите 5 или 10 минут.")
+        self.draft.finish_minutes=minutes
         await self.draft.advanced(interaction)
 
 
@@ -129,11 +126,12 @@ class EventDraft:
         self.voice = channels.get("capt_voice" if kind == "capt" else "voice", 0)
 
         self.reserve=None
+        self.finish_minutes=5
         self.priority=settings.get(("capt_priorities" if kind=="capt" else "rank_priorities")+"_enabled",False)
         self.close_before=settings["registration_close_before"] if settings["auto_registration_close"] else 0
         self.check_before,self.check_after=settings["check_before"],settings["check_after"]
         fields=("title","description","place","capacity","reserve","priority","roles","notify","channel",
-                "voice","close_before","check_before","check_after")
+                "voice","finish_minutes")
         self.preference_fields=fields
         for key in fields:
             if preferences and key in preferences:
@@ -150,7 +148,7 @@ class EventDraft:
             raise ValueError("Черновик уже обновлён.")
 
     def view(self):
-        return SafeView(timeout=480)
+        return SafeView(timeout=1800)
 
     def bind(self, action):
         revision = self.revision
@@ -178,12 +176,18 @@ class EventDraft:
     async def custom(self, interaction):
         await interaction.response.send_modal(DraftTime(self))
 
+    async def persist(self):
+        snapshot={key:getattr(self,key) for key in (*self.preference_fields,"individual","starts")}
+        await self.bot.call("event_draft",*self.context,self.kind,self.request,self.revision,snapshot)
+
     async def cancel(self, interaction):
         self.done = True
+        await self.bot.call("event_draft",*self.context,self.kind,self.request,self.revision,delete=True)
         await wizard_reply(interaction,None,embed=card("СОЗДАНИЕ ОТМЕНЕНО","Публикация отменена."))
 
     async def show(self, interaction):
         self.revision += 1
+        await self.persist()
         view = self.view()
 
         def shortcut(minutes):
@@ -196,13 +200,16 @@ class EventDraft:
             self.button(view, f"+{minutes} мин", shortcut(minutes), row=0)
         self.button(view, "Своё время", self.custom, row=0)
         self.button(view, "Название" if self.kind=="capt" else "Мероприятие", self.details, row=1)
-        self.button(view, "Состав", self.composition, row=1)
+        if self.kind=="capt":
+            self.button(view, "Состав", self.composition, row=1)
         self.button(view, "Настройки", self.advanced, row=1)
         if self.kind=="capt":
             self.button(view,"Выплаты",self.payout,row=1)
         self.button(view, "Отмена", self.cancel, discord.ButtonStyle.danger,row=2)
         self.button(view, "Предпросмотр", self.preview, discord.ButtonStyle.primary, row=2)
-        counts=f"Основной состав: {self.capacity} · Резерв: {self.reserve if self.reserve is not None else 'без лимита'}"
+        counts=f"Лимит: {self.capacity} · Завершение через {self.finish_minutes} мин после закрытия."
+        if self.kind=="capt":
+            counts+=f"\nРезерв: {self.reserve if self.reserve is not None else 'без лимита'} · Отметки: <t:{self.starts-300}:t>"
         rates=f"\nКилл: {self.rates()[0]:,} $ · 500 урона: {self.rates()[1]:,} $" if self.kind=="capt" else ""
         embed=card("СОЗДАНИЕ КАПТА" if self.kind=="capt" else "СОЗДАНИЕ СБОРА",
                    f"**{discord.utils.escape_markdown(self.title) or 'Введите название'}**\nНачало: <t:{self.starts}:F>\n"
@@ -221,6 +228,7 @@ class EventDraft:
 
     async def payout(self,interaction):
         self.revision+=1
+        await self.persist()
         view=self.view()
         async def edit(current):
             await self.check_rates(current)
@@ -240,6 +248,7 @@ class EventDraft:
 
     async def advanced(self, interaction):
         self.revision += 1
+        await self.persist()
         view = self.view()
         guild = interaction.guild
 
@@ -300,9 +309,11 @@ class EventDraft:
                   kind=self.title[:80],event_type=self.kind,emergency=False,mandatory=False)
         config=registration_defaults(settings,self.starts)
         config.update(capacity=self.capacity,voice=self.voice,roles=self.roles,role=(self.notify or [0])[0],
-                      closes=self.starts-self.close_before*60,check_before=self.check_before,check_after=self.check_after)
-        config["extras"].update(auto_check_close=settings["auto_check_close"],notification_roles=self.notify,
-                                reserve_limit=self.reserve,priority_enabled=self.priority)
+                      closes=self.starts if self.kind=="capt" else None,check_before=5,check_after=0)
+        config["extras"].update(auto_check_close=False,notification_roles=self.notify,
+                                reserve_limit=self.reserve if self.kind=="capt" else 0,
+                                priority_enabled=self.priority if self.kind=="capt" else False,
+                                rc4_finish_minutes=self.finish_minutes,at_start=self.kind=="capt")
         return data,config
 
     async def preview(self, interaction):
@@ -311,9 +322,12 @@ class EventDraft:
         from .render import event_embed, guild_style
         self.settings=await self.bot.call("settings",interaction.guild_id)
         data,config=self.payload(self.settings)
+        if self.kind=="capt":
+            config["display_rates"]=self.rates()
         embed=event_embed(data | {"id":0,"organizer":self.context[1],"state":"active"},
                           config | config["extras"] | {"closed":False},[],guild_style(self.settings,"public"))
         self.revision += 1
+        await self.persist()
         view = self.view()
         self.button(view,"Назад",self.show)
         self.button(view,"Отмена",self.cancel,discord.ButtonStyle.danger)
@@ -334,6 +348,7 @@ class EventDraft:
             await create_event(self.bot,interaction,data,config,channel_id=self.channel,request=self.request,
                                preferences={key:getattr(self,key) for key in (*self.preference_fields,"individual")},
                                capt_rates=self.individual)
+            await self.bot.call("event_draft",*self.context,self.kind,self.request,self.revision,delete=True)
         except ValueError:
             self.done = False
             raise
@@ -345,4 +360,20 @@ async def open_event_wizard(bot, interaction, kind):
     preferences=await bot.call("event_preferences",interaction.guild_id,interaction.user.id,kind)
     if preferences.get("individual") and await bot.tier(interaction)<2:
         preferences.pop("individual")
-    await EventDraft(bot,interaction,settings,kind,preferences).show(interaction)
+    draft=EventDraft(bot,interaction,settings,kind,preferences)
+    saved=await bot.call("event_draft",*draft.context,kind)
+    if saved:
+        draft.request,previous,data=saved
+        draft.revision=previous+1
+        for key in draft.preference_fields:
+            if key in data:
+                setattr(draft,key,data[key])
+        draft.starts=data["starts"]
+        if kind=="capt" and data.get("individual") and await bot.tier(interaction)>=2:
+            draft.individual=tuple(data["individual"])
+        view=draft.view()
+        draft.button(view,"Продолжить",draft.show,discord.ButtonStyle.success)
+        draft.button(view,"Отменить черновик",draft.cancel,discord.ButtonStyle.danger)
+        return await wizard_reply(interaction,None,view,embed=card("ЧЕРНОВИК СОХРАНЁН",
+            f"{draft.title or 'Мероприятие'} · <t:{draft.starts}:f>. При необходимости измените время."))
+    await draft.show(interaction)

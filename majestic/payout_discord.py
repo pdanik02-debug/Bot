@@ -54,6 +54,12 @@ class Calculator(FinanceSession):
         await self.check(interaction)
         rows=await self.bot.call("payout_candidates",self.guild)
         available={r["member"] for r in rows}
+        cfg=(await self.bot.call("settings",self.guild)).get("finance",{})
+        excluded=set(cfg.get("exclude_users",()))
+        import json
+        excluded_roles=set(cfg.get("exclude_roles",()))
+        defaults={r["member"] for r in rows if r["member"] not in excluded
+                  and not excluded_roles.intersection(map(int,json.loads(r["roles"])))}
         self.members.intersection_update(available)
         filtered=player_search(rows,self.query)
         pages=max(1,(len(filtered)+19)//20)
@@ -111,7 +117,7 @@ class Calculator(FinanceSession):
         def all_members(select_all):
             async def change(current):
                 await check(current)
-                self.members=available.copy() if select_all else set()
+                self.members=defaults.copy() if select_all else set()
                 await self.show(current)
             return change
 
@@ -131,25 +137,24 @@ class Calculator(FinanceSession):
                 if result["problems"]:
                     details+="\n"+"\n".join(result["problems"][:5])
                 else:
-                    async def preview(current):
+                    async def export(current):
+                        from .finance_rc4 import statement
                         await check(current)
-                        confirm=SafeView(timeout=120)
-                        async def save(confirmed):
-                            await check(confirmed)
-                            item=await self.bot.call("payout_action",self.guild,self.actor,"draft",
-                                operation=self.operation,digest=result["digest"],parameters=params)
-                            await self.history_item(confirmed,item["id"])
-                        add_button(confirm,"Сохранить черновик",save,discord.ButtonStyle.success)
-                        add_button(confirm,"Назад",self.show)
-                        await wizard_reply(current,details+"\n"+txt_preview(result["text"]),confirm)
-                    add_button(view,"Предпросмотр TXT",preview,discord.ButtonStyle.success)
+                        item=await self.bot.call("payout_action",self.guild,self.actor,"quick_export",
+                            operation=self.operation,digest=result["digest"],parameters=params)
+                        await statement(self.bot,current,self.guild,self.actor,"calculator",item,include_file=True)
+                    add_button(view,"Сформировать TXT",export,discord.ButtonStyle.success)
         else:
             details="Укажите параметры и выберите получателей."
 
         async def history(current):
             await check(current)
             await self.history(current)
-        add_button(view,"История выплат",history)
+        async def back(current):
+            from .finance_rc4 import finance_back
+            await check(current)
+            await finance_back(self.bot,current,self.guild,self.actor)
+        add_button(view,"Назад",back)
         await wizard_reply(interaction,f"**Калькулятор выплат** · Страница {self.page+1}/{pages} · Выбрано {len(self.members)}\n"+details,view)
 
     async def history(self,interaction,offset=0):
@@ -158,7 +163,7 @@ class Calculator(FinanceSession):
         view=SafeView(timeout=180)
         if rows:
             select=discord.ui.Select(placeholder="Открыть операцию",options=[
-                discord.SelectOption(label=f"№{r['id']} · {r['comment']}"[:100],value=str(r["id"]),
+                discord.SelectOption(label=f"{r['comment']}"[:100],value=str(r["id"]),
                     description=f"{FINANCE_STATES[r['state']]} · {r['total']} $") for r in rows[:25]])
             async def opened(current):
                 await self.history_item(current,int(select.values[0]))
@@ -212,7 +217,7 @@ class Calculator(FinanceSession):
             if state in states:
                 add_button(view,label,perform(key))
         add_button(view,"К истории",self.history)
-        await wizard_reply(interaction,f"**Выплата №{number} · {FINANCE_STATES[state]}** · <t:{item['stamp']}:d> · "
+        await wizard_reply(interaction,f"**Выплата · {FINANCE_STATES[state]}** · <t:{item['stamp']}:d> · "
                            f"<@{item['actor']}>\n"+summary(item["snapshot"]),view)
 
 
@@ -235,26 +240,45 @@ async def rate_form(bot,interaction):
         await bot.require_owner(session.actor)
     await owner(interaction)
     enabled=await bot.call("settings",session.guild)
-    async def preview(current,rate,damage,reason,overrides):
+    from .control import card
+    from .finance_rc4 import finance_back
+    view=SafeView(timeout=900)
+    picker=discord.ui.Select(placeholder="Индивидуальные ставки",options=[
+        discord.SelectOption(label="Сохранить индивидуальные ставки",value="keep",default=True),
+        discord.SelectOption(label="Заменить индивидуальные ставки",value="override")])
+    choice={"include":False}
+    async def select(current):
         await owner(current)
-        if not rate.isascii() or not rate.isdecimal() or not damage.isascii() or not damage.isdecimal() or overrides.casefold().strip() not in ("да","нет"):
-            raise ValueError("Введите ставку целым числом, для исключений выберите да или нет.")
-        include=overrides.casefold().strip()=="да"
-        plan=await bot.call("capt_rate_preview",session.guild,int(rate),include,int(damage))
-        async def apply(confirmed):
-            await owner(confirmed)
-            changed=await bot.call("capt_rate_apply",session.guild,session.actor,int(rate),digest=plan["digest"],
-                                   overrides=include,reason=reason,cancel_sheets=bool(plan["sheets"]),damage_rate=int(damage))
-            bot.dirty.update(row["event"] for row in changed["events"])
-            await wizard_reply(confirmed,f"Ставки сохранены: {rate} $ за килл, {damage} $ за 500 урона.")
-        listed="\n".join(f"№{r['event']} · {r['kills']} × {r['rate']}" for r in plan["events"][:12])
-        blocked=", ".join(f"№{number}" for number in plan["sheets"])
-        exceptions=", ".join(f"№{item['event']}" for item in plan["exceptions"][:16])
-        notice=(f"\nПодтверждение отменит {blocked}. Ранее скачанный TXT устареет." if blocked else "")
-        await wizard_reply(current,f"**Килл {plan['old']} → {rate} · Урон {plan['old_damage']} → {damage}**\nКапты: {len(plan['events'])} · "
-                           f"Начисление: {plan['before']} → {plan['after']} $\n"
-                           f"Исключения: {exceptions or 'нет'}\n{listed}{notice}",ConfirmView(session.actor,apply,private_update=True))
-    await interaction.response.send_modal(InputForm("Глобальная ставка каптов",(
-        ("rate","Ставка за килл",str(enabled["capt_rate"]),10),
-        ("damage","Ставка за 500 урона",str(enabled["capt_damage_rate"]),10),("reason","Причина","",500),
-        ("overrides","Включить исключения (да/нет)","нет",3)),preview))
+        choice["include"]=picker.values[0]=="override"
+        picker.options[0].default=not choice["include"]
+        picker.options[1].default=choice["include"]
+        await wizard_reply(current,None,view,embed=card("ГЛОБАЛЬНЫЕ СТАВКИ",
+            "Индивидуальные ставки будут заменены." if choice["include"] else "Индивидуальные ставки будут сохранены."))
+    picker.callback=select
+    view.add_item(picker)
+
+    async def fields(current):
+        await owner(current)
+        include=choice["include"]
+        async def preview(submitted,rate,damage):
+            await owner(submitted)
+            from .capt_results import combat_number
+            kill,hit=combat_number(rate),combat_number(damage)
+            plan=await bot.call("capt_rate_preview",session.guild,kill,include,hit)
+            async def apply(confirmed):
+                await owner(confirmed)
+                changed=await bot.call("capt_rate_apply",session.guild,session.actor,kill,digest=plan["digest"],
+                    overrides=include,reason="Изменены глобальные ставки",cancel_sheets=bool(plan["sheets"]),damage_rate=hit)
+                bot.dirty.update(row["event"] for row in changed["events"])
+                await finance_back(bot,confirmed,session.guild,session.actor)
+            notice=f"\nОтменятся неоплаченные ведомости: {len(plan['sheets'])}. Ранее скачанный TXT устареет." if plan["sheets"] else ""
+            await wizard_reply(submitted,None,ConfirmView(session.actor,apply,private_update=True),
+                embed=card("СОХРАНИТЬ СТАВКИ",f"За килл {kill:,} $ · За 500 урона {hit:,} $"+notice))
+        await current.response.send_modal(InputForm("Глобальные ставки",(
+            ("rate","За килл",str(enabled["capt_rate"]),10),("damage","За 500 урона",str(enabled["capt_damage_rate"]),10)),preview))
+    async def back(current):
+        await finance_back(bot,current,session.guild,session.actor)
+    add_button(view,"Изменить ставки",fields,discord.ButtonStyle.primary)
+    add_button(view,"Назад",back)
+    await wizard_reply(interaction,None,view,embed=card("ГЛОБАЛЬНЫЕ СТАВКИ",
+                       f"За килл {enabled['capt_rate']:,} $ · За 500 урона {enabled['capt_damage_rate']:,} $"))

@@ -439,11 +439,12 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         body = self.bodies["Финансы"]
         controls = horizontal(body)
         self.finance_search = QLineEdit()
-        self.finance_search.setPlaceholderText("Поиск по названию или номеру мероприятия")
+        self.finance_search.setPlaceholderText("Поиск по названию мероприятия")
         controls.addWidget(self.finance_search, 1)
         controls.addWidget(self.button("Дневные выплаты", self.capt_day_dialog, True))
         actions=horizontal(body)
         actions.addWidget(self.button("Калькулятор выплат",self.payout_calculator,True))
+        actions.addWidget(self.button("История выплат",self.finance_history_dialog))
         actions.addStretch()
         controls.addWidget(self.button("Настройки выплат Discord", lambda: self.service_settings("finance")))
         self.finance_search.textChanged.connect(lambda _: self.turn_finance_page(0, reset=True))
@@ -467,19 +468,130 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         clear(self.finance_list)
         guild = self.current_guild()
         query = self.finance_search.text().strip()
-        events, pages = self.store.finance_events(guild, query, page=self.finance_page)
-        if self.finance_page >= pages:
-            self.finance_page = pages - 1
-            events, _ = self.store.finance_events(guild, query, page=self.finance_page)
-        self.finance_counter.setText(f"Страница {self.finance_page + 1} из {pages}")
-        self.finance_previous.setEnabled(self.finance_page > 0)
-        self.finance_next.setEnabled(self.finance_page + 1 < pages)
-        for event in events:
-            self.row_card(self.finance_list, event["title"],
-                          f"№{event['id']} · {self.local_date(event['completed_at'] or event['starts']):%d.%m %H:%M} · {event['players']} участников",
-                          "Выплата сохранена" if event["paid"] else "", lambda event=event: self.bonus_dialog(event))
+        events=self.store.settlement_events(guild,self.finance_page*20,query)
+        if not events and self.finance_page:
+            self.finance_page=0
+            events=self.store.settlement_events(guild,0,query)
+        self.finance_counter.setText(f"Страница {self.finance_page+1}")
+        self.finance_previous.setEnabled(self.finance_page>0)
+        self.finance_next.setEnabled(len(events)>20)
+        for event in events[:20]:
+            self.row_card(self.finance_list,event["title"],f"{self.local_date(event['starts']):%d.%m %H:%M}",None,
+                          lambda item=event:self.mp_settlement(guild,item["id"]))
         if not events:
-            self.finance_list.addWidget(label("Завершённых мероприятий пока нет.", "muted"))
+            self.finance_list.addWidget(label("Завершённых мероприятий без ведомости пока нет.","muted"))
+
+    def finance_history_dialog(self,page=0):
+        guild=self.current_guild()
+        if guild:
+            self.read_for_dialog("finance_history",(guild,page),{},lambda rows:self.draw_finance_history(guild,page,rows))
+
+    def draw_finance_history(self,guild,page,rows):
+        from .finance_rc4 import LABELS
+        types={"event":"МП","capt":"Капты","calculator":"Калькулятор","bonus":"Премия","contract":"Контракт"}
+        dialog,form=self.form_dialog("История выплат",size=(780,565))
+        def open_row(index):
+            row=rows[index]
+            source,number=row["source"],row["number"]
+            if source=="event":
+                self.read_for_dialog("settlement",(guild,number),{},lambda item:self.mp_settlement_item(guild,item))
+            elif source=="capt":
+                self.capt_sheet_dialog(guild,number)
+            elif source=="calculator":
+                self.payout_item(guild,number)
+            else:
+                def download(data):
+                    path,_=QFileDialog.getSaveFileName(dialog,"Сохранить TXT","payment.txt","Текст (*.txt)")
+                    if path:
+                        try:
+                            with open(path,"xb") as target:
+                                target.write(data.encode("utf-8"))
+                        except OSError:
+                            self.warn("Файл недоступен. Выберите другое имя.")
+                self.read_for_dialog("legacy_finance_file",(guild,source,number,row["revision"]),{},download)
+        if rows:
+            form.addRow(self.detail_table(("Выплата","Тип","Дата","Сумма","Статус"),[
+                (row["title"],types[row["source"]],self.local_date(row["stamp"]).strftime("%d.%m.%Y %H:%M"),
+                 f"{row['amount']:,} $" if row["amount"] is not None else "TXT без суммы",
+                 LABELS.get(row["state"],row["state"])) for row in rows[:12]],
+                accessible_name="История выплат",open_row=open_row))
+        else:
+            form.addRow(label("Записей пока нет.","muted"))
+        for title,delta,enabled in (("Предыдущая",-1,page>0),("Следующая",1,len(rows)>12)):
+            if enabled:
+                form.addRow(self.button(title,lambda step=delta:(dialog.accept(),self.finance_history_dialog(page+step))))
+        form.addRow(self.button("Закрыть",dialog.accept))
+        dialog.exec()
+
+    def mp_settlement(self,guild,event,data=None):
+        if data is None:
+            return self.read_for_dialog("settlement_players",(guild,event),{},lambda rows:self.mp_settlement(guild,event,rows))
+        from uuid import uuid4
+        title,people=data
+        dialog,form=self.form_dialog(title,size=(670,540))
+        table=self.detail_table(("Выбор","Игрок","Static ID"),
+            [("",p["nickname"],p["static_id"] or p["suggested_static"] or "—") for p in people],
+            accessible_name="Получатели выплаты")
+        for index,person in enumerate(people):
+            table.item(index,0).setCheckState(Qt.CheckState.Checked if person["selected"] else Qt.CheckState.Unchecked)
+        form.addRow(table)
+        profit,percent=QLineEdit(),QLineEdit()
+        form.addRow("Прибыль",profit)
+        form.addRow("Процент",percent)
+        operation=uuid4().hex
+        def export_file(mode):
+            selection=[person["member"] for index,person in enumerate(people)
+                       if table.item(index,0).checkState()==Qt.CheckState.Checked]
+            if not selection:
+                return self.warn("Выберите получателей выплаты.")
+            path,_=QFileDialog.getSaveFileName(dialog,"Сохранить TXT","event.txt","Текст (*.txt)")
+            if not path:
+                return
+            values={"event":event,"operation":operation,"members":selection,"mode":mode,
+                    "profit":profit.text(),"percent":percent.text()}
+            def saved(row):
+                try:
+                    with open(path,"xb") as target:
+                        target.write(row["snapshot"]["text"].encode("utf-8"))
+                except OSError:
+                    self.warn("TXT сохранён в ведомости. Откройте её и скачайте файл повторно.")
+                dialog.accept()
+                self.mp_settlement_item(guild,row)
+            self.network(lambda worker:worker.desktop_settlement(guild,"export",**values),
+                         saved,operation="Выплата за МП")
+        form.addRow(self.button("Сформировать TXT",lambda: export_file("premium"),True))
+        form.addRow(self.button("TXT без суммы",lambda: export_file("contract")))
+        dialog.exec()
+
+    def mp_settlement_item(self,guild,row):
+        from .finance_rc4 import LABELS
+        snapshot=row["snapshot"]
+        dialog,form=self.form_dialog(snapshot["title"],size=(550,340))
+        amount=f"{snapshot['total']:,} $" if snapshot["total"] is not None else "TXT без суммы"
+        form.addRow(label(f"{LABELS[row['state']]} · {amount}","title"))
+        def download():
+            path,_=QFileDialog.getSaveFileName(dialog,"Сохранить TXT","event.txt","Текст (*.txt)")
+            if path:
+                try:
+                    with open(path,"xb") as target:
+                        target.write(snapshot["text"].encode("utf-8"))
+                except OSError:
+                    self.warn("Файл недоступен. Выберите новое имя.")
+        def action(key,message):
+            if self.confirm_dialog("Ведомость выплат",message):
+                def updated(item):
+                    dialog.accept()
+                    self.refresh()
+                    self.mp_settlement_item(guild,item)
+                self.network(lambda worker:worker.desktop_settlement(guild,key,number=row["id"]),
+                             updated,operation="Статус выплаты")
+        if row["state"] in ("exported","paid"):
+            form.addRow(self.button("Скачать TXT",download))
+        if row["state"]=="exported":
+            form.addRow(self.button("Оплачено",lambda:action("pay","Подтвердить фактический перевод?"),True))
+            form.addRow(self.button("Отменить",lambda:action("cancel","Подтвердите, что деньги не переводились.")))
+        form.addRow(self.button("Назад",dialog.accept))
+        dialog.exec()
 
     def bonus_dialog(self, event, defaults=None):
         from .service_discord import finance_text
@@ -1195,9 +1307,8 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         bound=self.store.capt_blocking_sheets(guild,selected) if action=="delete" else []
         reason=""
         if bound:
-            names=", ".join(f"№{number}" for number in bound)
             reason,ok=QInputDialog.getText(self,"Удаление и отмена ведомостей",
-                f"Будут отменены ведомости {names}. Прежний TXT устареет. Укажите причину.")
+                f"Будет отменено ведомостей: {len(bound)}. Прежний TXT устареет. Укажите причину.")
             if not ok or not reason.strip():
                 return
         elif not self.confirm_dialog("Удалить сборы",f"Будет удалено мероприятий: {len(selected)}. "
@@ -1486,6 +1597,9 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         tools.addWidget(self.stats_kind)
         tools.addWidget(self.stats_caller)
         tools.addWidget(self.stats_role)
+        tools.addWidget(self.button("Новый период",self.new_statistics_period))
+        if self.test_profile:
+            tools.addWidget(self.button("Архив TEST",self.test_archive_dialog))
         self.stats_metrics = QVBoxLayout()
         body.addLayout(self.stats_metrics)
         card, box = frame()
@@ -1552,6 +1666,7 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         first, last = self.first_date.date().toPython(), self.last_date.date().toPython()
         begin, end = date_bounds(first, last, zone.key)
         guild = self.current_guild()
+        begin = max(begin,self.store.statistics_period(guild))
         kind, caller = self.stats_kind.text().casefold(), self.stats_caller.text().casefold()
         category = "capt" if self.stats_event_type.currentIndex() else "regular"
         rows = [row for row in self.store.analytics(guild, begin, end, role=self.stats_role.currentData()) if row["state"] == "completed"
@@ -1933,7 +2048,22 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
             minutes = max(0, (data["starts"]-data["closes"])//60) if data.get("closes") is not None else -1
         cutoff.setValue(data.get("close_before", minutes))
         values["close_before"] = cutoff
-        form.addRow("Закрыть регистрацию до начала, мин", cutoff)
+        if data.get("id") and not data.get("rc4_finish_minutes"):
+            form.addRow("Закрыть регистрацию до начала, мин", cutoff)
+        else:
+            cutoff.hide()
+            finish=self.combo([("5 минут",5),("10 минут",10)])
+            finish.setCurrentIndex(int(data.get("rc4_finish_minutes",5)==10))
+            values["finish_minutes"]=finish
+            form.addRow("Завершение после закрытия",finish)
+        def reserve_visibility():
+            field=values["reserve_limit"]
+            field.setVisible(event_type.currentData()=="capt")
+            companion=form.labelForField(field)
+            if companion:
+                companion.setVisible(field.isVisibleTo(form.parentWidget()))
+        event_type.currentIndexChanged.connect(reserve_visibility)
+        reserve_visibility()
         notify_choices = choices
         for key, title, options in (
             ("role", "Роль уведомлений", notify_choices),
@@ -2215,7 +2345,8 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         rank_box.addWidget(self.button("Приоритеты каптов", lambda: self.rank_priorities(capt=True)))
         finance_card, finance_box = frame()
         finance_box.addWidget(label("Финансы Discord", "title"))
-        finance_box.addWidget(self.button("Настроить калькулятор выплат", lambda: self.service_settings("finance")))
+        finance_box.addWidget(self.button("Настроить финансы Discord", lambda: self.service_settings("finance")))
+        finance_box.addWidget(self.button("Опубликовать статистику",self.publish_statistics_panel))
         body.addWidget(finance_card)
         row = horizontal(body)
         row.addWidget(self.button("Проверить права", self.check_permissions), 1)
@@ -3147,6 +3278,56 @@ class GarpiWindow(RemoteDesktop, PayoutPages, CaptPages, FamilyPage, ServicePage
         target = folder / f"cramer-{datetime.now(self.zone()).date().isoformat()}.sqlite3"
         if not target.exists():
             self.backup_snapshot(target)
+
+    def publish_statistics_panel(self):
+        guild=self.current_guild()
+        if guild and self.confirm_dialog("Статистика", "Опубликовать панель в настроенном канале статистики?"):
+            self.network(lambda worker:worker.publish_statistics(guild),operation="Панель статистики")
+
+    def new_statistics_period(self):
+        guild=self.current_guild()
+        if not guild or not self.owner_access():
+            return self.warn("Укажите сервер. Действие доступно владельцу.")
+        if not self.confirm_dialog("Новый период статистики",
+                                   "Сохранить проверенную копию и начать новый период? Прежняя история останется доступной."):
+            return
+        self.network(lambda worker:worker.reset_statistics_period(guild),
+                     lambda _:self.refresh(),operation="Новый период статистики")
+
+    def test_archive_dialog(self):
+        guild=self.current_guild()
+        if not self.test_profile or guild!=self.test_profile.guild_id or not self.owner_access():
+            return self.warn("Архив доступен владельцу в режиме TEST.")
+        self.read_for_dialog("event_cards",(guild,),{},lambda events:
+            self.read_for_dialog("finance_history",(guild,),{},lambda rows:self.draw_test_archive(guild,events,rows)))
+
+    def draw_test_archive(self,guild,events,rows):
+        dialog,form=self.form_dialog("Архив тестовых записей",size=(760,640))
+        form.addRow(label("Выберите записи. Перед переносом приложение проверит восстановление из копии.","muted"))
+        choices=[]
+        for event in list(events)[-30:]:
+            if event["state"] not in ("completed","cancelled"):
+                continue
+            check=QCheckBox(f"{event['title']} · {self.local_date(event['starts']):%d.%m %H:%M}")
+            choices.append((check,"event_history",event["id"]))
+            form.addRow(check)
+        for row in rows[:12]:
+            if row["source"] not in ("event","capt","calculator") or row["state"]=="paid":
+                continue
+            check=QCheckBox(f"Выплата · {row['title']} · {self.local_date(row['stamp']):%d.%m %H:%M}")
+            choices.append((check,row["source"],row["number"]))
+            form.addRow(check)
+        def archive():
+            events=[number for check,source,number in choices if check.isChecked() and source=="event_history"]
+            finances=[(source,number) for check,source,number in choices if check.isChecked() and source!="event_history"]
+            count=len(events)+len(finances)
+            if not count:
+                return self.warn("Выберите тестовые записи.")
+            if self.confirm_dialog("Архив TEST",f"Архивировать выбранные записи ({count})?"):
+                self.network(lambda worker:worker.archive_test_rows(guild,events,finances),
+                             lambda _: (dialog.accept(),self.refresh()),operation="Архив TEST")
+        form.addRow(self.button("Архивировать выбранное",archive,True))
+        dialog.exec()
 
     def backup_settings(self):
         if getattr(self, "remote_connection", None):
