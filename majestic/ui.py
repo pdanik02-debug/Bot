@@ -449,9 +449,10 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
         self.settings_nav=QListWidget()
         self.settings_nav.setObjectName("navigation")
         self.settings_nav.setAccessibleName("Разделы настроек")
+        self.settings_nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         actions={
             "Подключения":("Подключения",None), "Каналы и права":("Каналы и права",None),
-            "Приоритеты":(None,lambda:self.rank_priorities(capt=True)), "Оформление":("Оформление",None),
+            "Приоритеты":("Каналы и права",None), "Оформление":("Оформление",None),
             "Капты и финансы":(None,self.capt_settings), "Автоматизация":("Настройки",None),
             "Управление данными":("Управление данными",None), "Резервные копии":(None,self.backup_settings),
             "Диагностика":("Диагностика",None), "Журнал действий":("Журнал действий",None),

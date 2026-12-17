@@ -126,8 +126,9 @@ class ControlView(SafeView):
         elif action in ("active", "edit"):
             await choose_event(self.bot, interaction)
         elif action == "history":
-            rows = await self.bot.call("events", interaction.guild_id, False)
-            await reply(interaction, "\n".join(event_label(row) for row in rows[-10:][::-1]) or "История пуста.")
+            rows = await self.bot.call("event_cards",interaction.guild_id,history=True)
+            completed=[row for row in rows if row["state"]!="active"]
+            await reply(interaction, "\n".join(event_label(row) for row in completed[-10:][::-1]) or "История пуста.")
         elif action == "stats":
             await reply(interaction, await statistics(self.bot, interaction.guild_id, 7))
         elif action == "templates":
@@ -859,7 +860,7 @@ def register_control(bot):
         if ник or статический_id:
             stored = await bot.call("profile", guild, member.id, ник or (stored["nickname"] if stored else ""),
                                     статический_id or (stored["static_id"] if stored else ""))
-        history = await bot.call("report", guild, None, member.id)
+        history = await bot.call("report",guild,None,member.id,statistics=True)
         from .workspace import percentage
         aggregate=await bot.call("attendance_summary",guild,0,2**62,member=member.id)
         lines=[f"{label}: {percentage(aggregate[kind]['rate'])} · "

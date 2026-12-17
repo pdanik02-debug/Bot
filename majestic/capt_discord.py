@@ -16,14 +16,18 @@ async def reviewer(bot, interaction):
         raise ValueError("Требуется настроенная роль проверки каптов.")
 
 
+async def capt_administrator(bot,interaction):
+    await reviewer(bot,interaction)
+    if interaction.user.id!=await bot.system_owner_id() and await bot.tier(interaction)<2:
+        raise ValueError("Действие с результатами капта доступно руководству.")
+
+
 async def finish_menu(bot, interaction, event, *, historical=False):
     registration=await bot.call("registration",event["id"])
     modern=registration.get("rc4_finish_minutes") in (5,10)
     rc5=registration.get("rc5_event")
     if rc5:
-        await reviewer(bot,interaction)
-        if await bot.tier(interaction)<2 and interaction.user.id!=await bot.system_owner_id():
-            raise ValueError("Исход капта выбирает руководство.")
+        await capt_administrator(bot,interaction)
     elif historical and not modern:
         await reviewer(bot, interaction)
     else:
@@ -39,9 +43,7 @@ async def finish_menu(bot, interaction, event, *, historical=False):
             if modern:
                 row=await bot.checked_event(current,event["id"],manage=True,active_only=not historical)
                 if rc5:
-                    await reviewer(bot,current)
-                    if await bot.tier(current)<2 and current.user.id!=await bot.system_owner_id():
-                        raise ValueError("Исход капта выбирает руководство.")
+                    await capt_administrator(bot,current)
                 elif not await bot.can_manage(current,row["organizer"]):
                     raise ValueError("Исход выбирает организатор или руководство.")
                 await current.response.defer()
@@ -193,11 +195,10 @@ class CaptEdit(SafeModal):
         bot,event,action = self.bot,self.event,self.action
         await bot.checked_event(interaction,event,active_only=False)
         if action != "submit":
-            if action=="correct":
-                row=await bot.checked_event(interaction,event,active_only=False)
-                if row["organizer"]!=interaction.user.id:
-                    await reviewer(bot,interaction)
-            else:
+            config=await bot.call("registration",event)
+            if config.get("rc5_event"):
+                await capt_administrator(bot,interaction)
+            elif action!="correct" or (await bot.checked_event(interaction,event,active_only=False))["organizer"]!=interaction.user.id:
                 await reviewer(bot,interaction)
         elif interaction.user.bot or interaction.user.pending:
             raise ValueError("Действие доступно участнику сервера.")
@@ -292,7 +293,9 @@ async def capt_target(bot,interaction,event,action,revision,owner,query="",page=
 async def manage_results(bot, interaction, event):
     await bot.checked_event(interaction,event,active_only=False)
     row = await bot.call("capt_detail",interaction.guild_id,event)
-    if row["organizer"]!=interaction.user.id or not row.get("rc5_event"):
+    if row.get("rc5_event"):
+        await capt_administrator(bot,interaction)
+    else:
         await reviewer(bot,interaction)
     if not row["outcome"]:
         return await finish_menu(bot,interaction,row,historical=True)
@@ -304,7 +307,9 @@ async def manage_results(bot, interaction, event):
             if owner != (current.guild_id,current.user.id):
                 raise ValueError("Откройте собственное меню.")
             latest=await bot.checked_event(current,event,active_only=False)
-            if key=="approve":
+            if row.get("rc5_event"):
+                await capt_administrator(bot,current)
+            elif key=="approve":
                 await reviewer(bot,current)
                 if await bot.tier(current)<2 and current.user.id!=await bot.system_owner_id():
                     raise ValueError("Утверждение доступно руководству.")
@@ -344,7 +349,7 @@ async def manage_results(bot, interaction, event):
 
     async def view_players(current):
         from .discord_roster import roster
-        await reviewer(bot,current)
+        await (capt_administrator(bot,current) if row.get("rc5_event") else reviewer(bot,current))
         await roster(bot,current,event,owner=owner)
     add_button(view,"Посмотреть результаты",view_players)
 

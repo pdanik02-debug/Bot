@@ -21,7 +21,10 @@ class StatisticsPages:
         footer.addWidget(self.button("Сбросить всё",lambda:self.select_statistics_reset("all"),True))
         footer.addStretch()
         area.addWidget(label("Перед очисткой проверяется резервная копия. Ведомости, состав и настройки сохраняются.","muted"))
-        area.addWidget(self.button("Предыдущие периоды",self.statistics_archive))
+        actions=horizontal(area)
+        actions.addWidget(self.button("Предыдущие периоды",self.statistics_archive))
+        actions.addWidget(self.button("Старые скрытые мероприятия",self.delete_legacy_history))
+        actions.addStretch()
 
     def statistics_archive(self):
         from .ui import label

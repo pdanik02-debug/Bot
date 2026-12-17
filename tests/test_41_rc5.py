@@ -7,13 +7,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 import time
 
 import discord
 
 from majestic.bot import FamilyBot
+from majestic.capt_discord import capt_administrator
 from majestic.control import EventControl, can_report_interaction_error
 from majestic.event_wizard import EventDraft, RoutingForm
 from majestic.family_hub import hub_embed, hub_view
@@ -202,4 +203,17 @@ class RC5Tests(unittest.TestCase):
             self.assertEqual(len(view.children),5)
             interaction=SimpleNamespace(response=SimpleNamespace(type=discord.InteractionResponseType.channel_message))
             self.assertFalse(can_report_interaction_error(interaction,AttributeError()))
+        asyncio.run(scenario())
+
+    def test_capture_review_requires_leadership_after_role_check(self):
+        async def scenario():
+            member=SimpleNamespace(id=3)
+            ctx=SimpleNamespace(user=member)
+            bot=SimpleNamespace(system_owner_id=AsyncMock(return_value=1),tier=AsyncMock(return_value=1))
+            with patch("majestic.capt_discord.reviewer",new=AsyncMock()) as reviewer:
+                with self.assertRaisesRegex(ValueError,"руководству"):
+                    await capt_administrator(bot,ctx)
+                bot.tier.return_value=2
+                await capt_administrator(bot,ctx)
+                reviewer.assert_awaited_with(bot,ctx)
         asyncio.run(scenario())

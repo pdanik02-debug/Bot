@@ -336,7 +336,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
             else:
                 db.execute("DELETE FROM attendance_absences WHERE event=? AND member=?", (event, member))
 
-    def report(self, guild=None, days=None, member=None, event=None, *, since=None, until=None, role=None):
+    def report(self, guild=None, days=None, member=None, event=None, *, since=None, until=None, role=None, statistics=False):
         if days:
             until = int(time.time())
             since = until - int(timedelta(days=days).total_seconds())
@@ -363,11 +363,16 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
                 LEFT JOIN participation q ON q.event=e.id AND q.member=r.member
                 WHERE (? IS NULL OR e.guild=?) AND (? IS NULL OR e.id=?)
                   AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
+                  AND (?=0 OR (
+                      NOT EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id)
+                      AND NOT EXISTS(SELECT 1 FROM rc5_stat_exclusions x WHERE x.guild=e.guild
+                          AND x.subject=e.id AND x.category IN ('attendance','history',e.event_type)
+                          AND x.member IN (0,COALESCE(r.member,0)))))
                   AND (? IS NULL OR r.member=?) AND (? IS NULL OR COALESCE(e.completed_at,e.starts)>=?) AND (? IS NULL OR COALESCE(e.completed_at,e.starts)<=?)
                   AND (? IS NULL OR EXISTS(SELECT 1 FROM event_member_roles mr JOIN json_each(mr.roles)
                      WHERE mr.event=e.id AND mr.member=r.member AND value=?))
                 ORDER BY e.starts DESC, e.id, r.member
-            """, (guild, guild, event, event, member, member, since, since, until, until, role, role)).fetchall()
+            """, (guild,guild,event,event,statistics,member,member,since,since,until,until,role,role)).fetchall()
 
     def pending(self, now, *, private=False):
         for event in self.events(active=True):
