@@ -1,0 +1,23 @@
+name: Attach RC5 migration verifier
+
+on:
+  push:
+    branches: [release-assets/rc5-verifier]
+
+permissions:
+  contents: write
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upload the original verifier without replacing any asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: pdanik02-debug/Bot
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' 25ea6bb7c61331c00d419b13fcf9552f381b96081844f3f8a937f9273d3779af scripts/verify_restored_rc4.py | sha256sum -c -
+          gh release view v4.1.0-rc.5 --json isDraft,isPrerelease --jq '(.isDraft|not) and .isPrerelease' | grep -Fx true
+          gh release upload v4.1.0-rc.5 scripts/verify_restored_rc4.py
