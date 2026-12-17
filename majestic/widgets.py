@@ -165,7 +165,7 @@ class MultiChoice(QWidget):
                 item.widget().deleteLater()
         for key in self.selected[:2]:
             name = self.names[key]
-            button = QPushButton(self.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 105) + " ×")
+            button = QPushButton(self.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 82) + " ×")
             button.setToolTip(name)
             button.setAccessibleName("Убрать " + name)
             button.clicked.connect(lambda _checked=False, identifier=key: self.remove_selection(identifier))

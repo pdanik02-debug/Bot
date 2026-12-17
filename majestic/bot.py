@@ -3,6 +3,7 @@ from collections import OrderedDict
 from datetime import datetime
 import sqlite3
 import logging
+import os
 import time
 from weakref import WeakValueDictionary
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -31,6 +32,9 @@ class EventView(discord.ui.View):
             buttons=[item for item in buttons if item[0]!="ready"]
         if legacy or modern=="capt":
             buttons.append(("check", "Отметиться", 3, None))
+        if modern=="capt":
+            buttons=[(action,"Готов" if action=="ready" else label,color,emoji)
+                     for action,label,color,emoji in buttons]
         for action, label, color, emoji in buttons:
             button = discord.ui.Button(label=label, style=discord.ButtonStyle(color), emoji=emoji,
                                        custom_id=f"garpi:{event}:{action}", disabled=(action == "check" and not check_available) or (action == "join" and kind == "closed"))
@@ -75,7 +79,8 @@ async def feedback(interaction, message):
 
 class FamilyBot(commands.Bot):
     def __init__(self, store, state=lambda _: None, *, test_guild=None):
-        intents = discord.Intents(guilds=True, members=True, voice_states=True)
+        intents = discord.Intents(guilds=True, members=True, voice_states=True,
+                                  presences=os.getenv("CRAMER_DISCORD_PRESENCES")=="1")
         super().__init__(command_prefix=commands.when_mentioned, intents=intents, allowed_mentions=QUIET)
         self.store = store
         self.test_guild = test_guild
@@ -88,6 +93,7 @@ class FamilyBot(commands.Bot):
         self.card_jobs = {}
         self.card_gate = asyncio.Semaphore(4)
         self.stats_refresh_at = 0
+        self.hub_signatures = {}
         self.stats_labels = {}
         self.telegram = None
         self.tree.interaction_check = self.check_app_guild
@@ -139,6 +145,8 @@ class FamilyBot(commands.Bot):
         from .statistics_rc4 import statistics_view
         self.add_view(finance_view(self,persistent=True))
         self.add_view(statistics_view(self))
+        from .family_hub import hub_view
+        self.add_view(hub_view(self))
         self.add_view(ReviewPanel(self))
         self.reminders.start()
 
@@ -172,15 +180,33 @@ class FamilyBot(commands.Bot):
         if await self.call("guild_enabled", member.guild.id):
             self.dirty.update(await self.call("sync_signup_roles", member.guild.id, {member.id: []}))
 
+    async def reconcile_recruitment_membership(self,guild,members):
+        if guild.unavailable or not await self.call("guild_enabled",guild.id):
+            return
+        settings=await self.call("settings",guild.id)
+        roles=set(settings["family_roles"])-{guild.id}
+        matched=[member.id for member in members if not member.bot and not member.pending
+                 and roles.intersection(role.id for role in member.roles)]
+        await self.call("accept_recruitment_by_membership",guild.id,matched)
+
     async def on_member_update(self, before, after):
         if before.roles != after.roles:
             await self.sync_rank_members(after.guild, [after])
+            await self.reconcile_recruitment_membership(after.guild,[after])
         await self.update_member_profiles(after.guild, members=[after])
 
     async def on_user_update(self, before, after):
         for guild in self.guilds:
             if member := guild.get_member(after.id):
                 await self.update_member_profiles(guild, members=[member])
+
+    async def on_raw_message_delete(self,payload):
+        if not payload.guild_id or not await self.call("guild_enabled",payload.guild_id):
+            return
+        saved=await self.call("service_panel",payload.guild_id,"family_hub")
+        if saved and (saved["channel"],saved["message"])==(payload.channel_id,payload.message_id):
+            self.hub_signatures.pop(payload.guild_id,None)
+            self.stats_refresh_at=0
 
     async def on_guild_channel_create(self, channel):
         self.set_state("Подключён")
@@ -222,6 +248,7 @@ class FamilyBot(commands.Bot):
                 continue
             if guild.chunked and not guild.unavailable:
                 await self.sync_rank_members(guild)
+                await self.reconcile_recruitment_membership(guild,guild.members)
             await self.update_member_profiles(guild)
             from .service_discord import refresh_recruitment_panel
             try:
@@ -229,6 +256,7 @@ class FamilyBot(commands.Bot):
             except (discord.HTTPException,OSError,ValueError):
                 LOG.warning("Не удалось обновить сохранённую панель рекрутинга на сервере %s",guild.id)
         try:
+            self.tree.remove_command("шаблон")
             if self.test_guild is None:
                 await self.tree.sync()
             else:
@@ -335,7 +363,12 @@ class FamilyBot(commands.Bot):
                 else:
                     self.personal_messages[key] = (old[0],message,old[2])
                     return
-            sent = await interaction.followup.send(message, ephemeral=True, allowed_mentions=QUIET,wait=True)
+            if getattr(interaction,"is_expired",lambda:False)():
+                return
+            try:
+                sent = await interaction.followup.send(message, ephemeral=True, allowed_mentions=QUIET,wait=True)
+            except (discord.NotFound,discord.InteractionResponded):
+                return
             self.personal_messages[key] = (now+840,message,sent)
             self.personal_messages.move_to_end(key)
             if len(self.personal_messages)>1500:
@@ -382,7 +415,7 @@ class FamilyBot(commands.Bot):
                 message = "Вы покинули сбор." if left else "Вы не записаны на этот сбор."
             elif action=="ready" and (await self.call("registration",number)).get("rc4_finish_minutes"):
                 await self.call("ready",number,member.id)
-                message="Готовность в резерве сохранена."
+                message="Готовность подтверждена."
             elif action == "ready":
                 if await self.call("has_replacement_offer", number, member.id):
                     await self.call("accept_replacement", number, member.id)
@@ -584,6 +617,11 @@ class FamilyBot(commands.Bot):
                         await refresh_statistics(self,guild)
                     except (ValueError,discord.HTTPException,OSError):
                         LOG.warning("Панель статистики не обновилась")
+                    from .family_hub import refresh_hub
+                    try:
+                        await refresh_hub(self,guild)
+                    except (ValueError,discord.HTTPException,OSError):
+                        LOG.warning("Family Hub временно не обновился")
         changes, _ = await self.call("process_replacements", now)
         self.dirty.update(changes)
         from .service_discord import publish_review

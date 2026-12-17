@@ -284,7 +284,7 @@ class DesktopActions:
                 leaders.add(settings["organizer_role"])
         players = set(choices["family"] if choices is not None else settings.get("family_roles", []))
         purposes = {"public": "Канал обычных сборов", "capt": "Канал каптов", "control": "Управление сборами", "voice": "Голосовой канал",
-                    "history": "История", "stats": "Статистика", "audit": "Журнал", "capt_voice": "Войс каптов"}
+                    "history": "История", "stats": "Статистика", "dashboard": "Family Hub", "audit": "Журнал", "capt_voice": "Войс каптов"}
         for key, value in routes.items():
             if not value:
                 continue
@@ -401,6 +401,24 @@ class DesktopActions:
         settings=await self.bot.call("settings",guild_id)
         await install_panel(self.bot,guild,"statistics",options={"channel":settings["channels"].get("stats")})
 
+    async def publish_family_hub(self,guild_id):
+        from .family_hub import refresh_hub
+        guild=self.resolve_guild(guild_id)
+        await self.operator(guild,administrator=True)
+        if not (await self.bot.call("settings",guild_id))["channels"].get("dashboard"):
+            raise ValueError("Сначала сохраните канал Family Hub.")
+        await refresh_hub(self.bot,guild,force=True)
+
+    async def statistics_reset(self,guild_id,action,**options):
+        guild=self.resolve_guild(guild_id)
+        actor,_=await self.operator(guild,administrator=True)
+        receipt=options.get("receipt")
+        if not receipt:
+            return await self.bot.call("statistics_reset_plan",guild_id,action,**options)
+        result=await self.bot.call("apply_statistics_reset",guild_id,actor.id,action,**options)
+        self.bot.stats_refresh_at=0
+        return result
+
     async def reset_statistics_period(self,guild_id):
         guild=self.resolve_guild(guild_id)
         operator,_=await self.operator(guild,administrator=True)
@@ -421,7 +439,7 @@ class DesktopActions:
         roles = {role.id for role in await guild.fetch_roles()}
         settings = await self.bot.call("settings", guild_id)
         routes = {key: value for key, value in settings["channels"].items()
-                  if key in ("public", "capt", "control", "voice", "capt_voice", "history", "stats", "audit")}
+                  if key in ("public", "capt", "control", "voice", "capt_voice", "history", "stats", "dashboard", "audit")}
         configured = set(settings.get("family_roles", []))
         for group in settings["access"].values():
             configured.update(group)
@@ -571,7 +589,7 @@ class DesktopActions:
         event_type = fields.get("event_type", "regular")
         if not number:
             target = "capt" if event_type == "capt" else "public"
-            channel = await configured_text_channel(bot, guild, settings["channels"].get(target), target)
+            channel = await configured_text_channel(bot,guild,fields.get("channel") or settings["channels"].get(target),target)
         if fields["voice"] and not isinstance(guild.get_channel(fields["voice"]),
                                                (discord.VoiceChannel, discord.StageChannel)):
             raise ValueError("Выбранный голосовой канал недоступен.")
@@ -610,7 +628,7 @@ class DesktopActions:
             config["closes"]=fields["starts"] if event_type=="capt" else None
             config.update(check_before=5,check_after=0)
             config["extras"].update(rc4_finish_minutes=fields.get("finish_minutes",5),auto_check_close=False,
-                                     at_start=event_type=="capt")
+                                     rc5_event=True,at_start=event_type=="capt")
             if event_type=="regular":
                 config["extras"]["reserve_limit"]=0
             number = await bot.call("create", guild=guild_id, channel=channel.id, organizer=member.id,
@@ -696,6 +714,8 @@ class DesktopActions:
                     raise ValueError("Завершать можно только свои капты.")
                 config=await bot.call("registration",event)
                 if config.get("rc4_finish_minutes"):
+                    if config.get("rc5_event") and tier<2:
+                        raise ValueError("Исход капта выбирает руководство.")
                     await bot.call("finish_capt",guild_id,event,member.id,fields["outcome"])
                 elif action=="finish_results":
                     await bot.call("complete_capt_results",guild_id,event,member.id,fields["outcome"],fields["entries"],digest=fields["digest"])

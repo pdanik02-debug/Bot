@@ -97,6 +97,11 @@ class Server(DiscordDesktopActions):
                       if not self.test_profile or key==self.test_profile.guild_id]
             return backup,guilds
         backup,guilds = await asyncio.to_thread(health_details)
+        connected={guild.id:guild for guild in self.bot.guilds if not guild.unavailable
+                   and (not self.test_profile or guild.id==self.test_profile.guild_id)} if self.bot and hasattr(self.bot,"guilds") and self.bot.is_ready() else {}
+        merged={row["id"]:row for row in guilds}
+        merged.update((key,{"id":key,"name":guild.name,"available":True}) for key,guild in connected.items())
+        guilds=list(merged.values())
         return web.json_response(pack(dict(protocol=PROTOCOL,version=VERSION,discord=self.state,
             uptime=round(time.monotonic()-self.started),last_backup=backup.get("stamp",0),backup=backup,guilds=guilds,gateway_ms=self.gateway_latency())))
 
@@ -110,7 +115,7 @@ class Server(DiscordDesktopActions):
                 raise ValueError("Операция API недоступна.")
             if method == "update_settings" and {"capt_review_roles","capt_rate","capt_damage_rate"}.intersection(kwargs):
                 raise ValueError("Роли и ставки каптов сохраняются через настройки с проверкой Discord.")
-            if self.test_profile and (kind == "write" or method.startswith(("capt_","payout_","desktop_capt","desktop_payout","desktop_settlement","settlement")) or method in ("attendance_summary","statistics_period","publish_statistics","reset_statistics_period","finance_history","legacy_finance_file","archive_test_rows")):
+            if self.test_profile and (kind == "write" or method.startswith(("capt_","payout_","desktop_capt","desktop_payout","desktop_settlement","settlement")) or method in ("attendance_summary","statistics_period","publish_statistics","publish_family_hub","statistics_reset","statistics_periods","reset_statistics_period","finance_history","legacy_finance_file","archive_test_rows")):
                 guild = args[0] if args else kwargs.get("guild")
                 if guild != self.test_profile.guild_id:
                     raise ValueError("Запись вне TEST-сервера недоступна.")

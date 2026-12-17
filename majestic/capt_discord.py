@@ -17,8 +17,14 @@ async def reviewer(bot, interaction):
 
 
 async def finish_menu(bot, interaction, event, *, historical=False):
-    modern=(await bot.call("registration",event["id"])).get("rc4_finish_minutes") in (5,10)
-    if historical and not modern:
+    registration=await bot.call("registration",event["id"])
+    modern=registration.get("rc4_finish_minutes") in (5,10)
+    rc5=registration.get("rc5_event")
+    if rc5:
+        await reviewer(bot,interaction)
+        if await bot.tier(interaction)<2 and interaction.user.id!=await bot.system_owner_id():
+            raise ValueError("Исход капта выбирает руководство.")
+    elif historical and not modern:
         await reviewer(bot, interaction)
     else:
         if not await bot.can_manage(interaction, event["organizer"]):
@@ -32,8 +38,13 @@ async def finish_menu(bot, interaction, event, *, historical=False):
                 raise ValueError("Откройте собственное меню.")
             if modern:
                 row=await bot.checked_event(current,event["id"],manage=True,active_only=not historical)
-                if not await bot.can_manage(current,row["organizer"]):
+                if rc5:
+                    await reviewer(bot,current)
+                    if await bot.tier(current)<2 and current.user.id!=await bot.system_owner_id():
+                        raise ValueError("Исход капта выбирает руководство.")
+                elif not await bot.can_manage(current,row["organizer"]):
                     raise ValueError("Исход выбирает организатор или руководство.")
+                await current.response.defer()
                 await bot.call("finish_capt",current.guild_id,event["id"],current.user.id,outcome,
                                historical=historical,reason="Выбор исхода после таймера" if historical else "")
                 bot.dirty.add(event["id"])
@@ -174,7 +185,8 @@ class CaptEdit(SafeModal):
                                                 required=False,max_length=10,default=str(current_damage) if current_damage is not None else None)
                 self.add_item(self.damage)
         if action != "submit":
-            self.reason = discord.ui.TextInput(label="Причина", style=discord.TextStyle.paragraph,max_length=500)
+            self.reason = discord.ui.TextInput(label="Причина (необязательно)", style=discord.TextStyle.paragraph,
+                                               max_length=500,required=False)
             self.add_item(self.reason)
 
     async def on_submit(self, interaction):
@@ -194,8 +206,10 @@ class CaptEdit(SafeModal):
             raw = self.number.value.strip()
             value=combat_number(raw,1_000_000_000 if action=="rate" else 1_000_000)
         reason = self.reason.value if self.reason else ""
+        await interaction.response.defer(ephemeral=True,thinking=not getattr(
+            getattr(getattr(interaction,"message",None),"flags",None),"ephemeral",False))
         if action == "outcome":
-            await bot.call("finish_capt",interaction.guild_id,event,interaction.user.id,value,historical=True,reason=reason)
+            await bot.call("finish_capt",interaction.guild_id,event,interaction.user.id,value,historical=True,reason=reason or "Исторический исход подтверждён")
         else:
             fields={}
             if self.damage:
@@ -276,8 +290,10 @@ async def capt_target(bot,interaction,event,action,revision,owner,query="",page=
 
 
 async def manage_results(bot, interaction, event):
-    await reviewer(bot,interaction)
+    await bot.checked_event(interaction,event,active_only=False)
     row = await bot.call("capt_detail",interaction.guild_id,event)
+    if row["organizer"]!=interaction.user.id or not row.get("rc5_event"):
+        await reviewer(bot,interaction)
     if not row["outcome"]:
         return await finish_menu(bot,interaction,row,historical=True)
     owner = (interaction.guild_id,interaction.user.id)
@@ -299,8 +315,9 @@ async def manage_results(bot, interaction, event):
             elif key in ("rate","reopen","global_rate"):
                 await current.response.send_modal(CaptEdit(bot,event,key,row["revision"],value=row["rate"]))
             else:
+                await current.response.defer()
                 await bot.call("capt_change",current.guild_id,event,current.user.id,key,expected=row["revision"])
-                bot.dirty.add(event)
+                bot.queue_card(event)
                 await manage_results(bot,current,event)
         return run
     if row["sheet_state"] == "paid":
@@ -308,7 +325,8 @@ async def manage_results(bot, interaction, event):
     elif not row["sheet_state"]:
         add_button(view,"Исправить результат",action("correct"))
         if row["approved"]:
-            add_button(view,"Возобновить приём",action("reopen"))
+            if not row.get("rc5_event") or row["outcome"]=="win":
+                add_button(view,"Возобновить приём",action("reopen"))
         elif row["rc4_review"] and not row["intake_closed"]:
             add_button(view,"Закрыть приём",action("close_intake"),discord.ButtonStyle.primary)
         else:

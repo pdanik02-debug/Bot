@@ -183,7 +183,7 @@ def event_embed(event, config, players, style=None):
                     lines.append("Полный список доступен через /состав.")
         elif values.get(key):
             lines.append(f"**{label}:** {values[key]}")
-    legend = ("Запись считается явкой." if simple else "● Отметился · ✓ Готов в резерве · ○ Ожидается"
+    legend = ("Запись считается явкой." if simple else "✅ Отметился · 🟢 Готов · ⚪ Записан"
               if config.get("rc4_finish_minutes") else "✓ Готов · ○ Ожидается · 👑 Организатор")
     if config.get("rc4_finish_minutes") and event["state"]=="active":
         if dict(event).get("event_type")=="capt":
@@ -224,7 +224,8 @@ def attendance_badges(event, players, style, *, modern=False):
     icons = DEFAULT_STYLE["icons"] | style["icons"]
     return {row["member"]: " ".join(filter(None, (
         icons["organizer"] if row["member"] == event["organizer"] else "",
-        ("✓" if row.get("ready") else "○") if row.get("reserved") else (("●" if modern else "✓") if row.get("present") else "○"),
+        ("✅" if row.get("present") and not row.get("reserved") else "🟢" if row.get("ready") else "⚪")
+        if modern else ("✓" if row.get("ready") else "○") if row.get("reserved") else ("✓" if row.get("present") else "○"),
     ))) for row in players}
 
 

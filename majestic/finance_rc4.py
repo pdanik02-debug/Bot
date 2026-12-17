@@ -17,8 +17,8 @@ LABELS={"exported":"Ожидает оплаты","paid":"Оплачена","canc
 
 def finance_view(bot, *, persistent=False, scope=None):
     view=SafeView(timeout=None if persistent else 1800)
-    for key,label in (("events","Выплаты за МП"),("capt","Выплаты за капты"),("calc","Калькулятор"),
-                      ("history","История выплат"),("settings","Настройки")):
+    for key,label in (("events","Выплаты за МП"),("capt","Капт"),("calc","Калькулятор"),
+                      ("history","История"),("settings","Настройки")):
         async def open_section(current,key=key):
             guild,actor=scope or (current.guild_id,current.user.id)
             if persistent:
@@ -181,11 +181,18 @@ async def statement(bot,interaction,guild,actor,source,row,*,include_file=False)
             await finance_authorize(bot,current,guild,actor)
             async def commit(submitted):
                 await finance_authorize(bot,submitted,guild,actor)
-                if source=="event":
-                    fresh=await bot.call(method,guild,actor,number,action)
-                else:
-                    field="sheet" if source=="capt" else "number"
-                    fresh=await bot.call(method,guild,actor,action,**{field:number})
+                loader={"event":"settlement","capt":"capt_sheet","calculator":"payout_record"}[source]
+                target="paid" if action=="pay" else "cancelled"
+                try:
+                    if source=="event":
+                        fresh=await bot.call(method,guild,actor,number,action)
+                    else:
+                        field="sheet" if source=="capt" else "number"
+                        fresh=await bot.call(method,guild,actor,action,**{field:number})
+                except (ValueError,OSError,TimeoutError):
+                    fresh=await bot.call(loader,guild,number)
+                    if fresh["state"]!=target:
+                        raise
                 await statement(bot,submitted,guild,actor,source,fresh)
             prompt="Подтвердите фактический перевод." if action=="pay" else "Подтвердите, что деньги не переводились."
             await wizard_reply(current,None,ConfirmView(actor,commit,private_update=True),

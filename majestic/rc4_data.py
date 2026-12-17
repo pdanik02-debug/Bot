@@ -167,7 +167,10 @@ class RC4Data:
         players=self._current_static(db,guild,event,rows)
         options=db.execute("SELECT data FROM settings WHERE guild=?",(guild,)).fetchone()
         settings=json.loads(options[0]).get("finance",{}) if options else {}
-        marked=scope_totals(db,event)[2] if defaults else set()
+        recent=bool(self._registration_options(db,event).get("rc5_event"))
+        marked=scope_totals(db,event)[2] if defaults or recent else set()
+        if recent:
+            players=[player for player in players if player["member"] in marked]
         for p in players:
             p["selected"]=p["member"] in marked and p["member"] not in settings.get("exclude_users",()) and not set(
                 settings.get("exclude_roles",())).intersection(json.loads(p["roles"]))
@@ -231,7 +234,9 @@ class RC4Data:
             else:
                 total=None
                 text="".join(f"{key};;{title}\r\n" for key in identities)
-            snapshot={"title":title,"total":total,"text":text,"count":len(identities)}
+            lines=[{"member":person["member"],"amount":each+(index<extra) if total is not None else 0}
+                   for index,person in enumerate(recipients)]
+            snapshot={"title":title,"total":total,"text":text,"count":len(identities),"lines":lines}
             number=db.execute("""INSERT INTO rc4_settlements(guild,event,actor,stamp,mode,state,operation,snapshot)
                 VALUES(?,?,?,?,?,'exported',?,?)""",(guild,event,actor,int(time.time()),mode,operation,
                 json.dumps(snapshot,ensure_ascii=False))).lastrowid
@@ -242,9 +247,13 @@ class RC4Data:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row=self._settlement_row(db,guild,number)
-            if row["state"]!="exported" or action not in ("pay","cancel"):
-                raise ValueError("Состояние выплаты уже изменилось.")
+            if action not in ("pay","cancel"):
+                raise ValueError("Действие недоступно.")
             state="paid" if action=="pay" else "cancelled"
+            if row["state"]==state and action=="pay":
+                return row
+            if row["state"]!="exported":
+                raise ValueError("Состояние выплаты уже изменилось.")
             db.execute("UPDATE rc4_settlements SET state=? WHERE id=?",(state,number))
             self._log(db,guild,row["event"],actor,"Выплата подтверждена" if action=="pay" else "Выплата отменена")
             return row|{"state":state}
@@ -267,4 +276,6 @@ class RC4Data:
                 AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
                 AND NOT EXISTS(SELECT 1 FROM purged_events h WHERE h.event=e.id)
                 AND NOT EXISTS(SELECT 1 FROM statistics_reset h WHERE h.event=e.id)
+                AND NOT EXISTS(SELECT 1 FROM rc5_stat_exclusions x WHERE x.guild=e.guild AND x.category='rating'
+                    AND x.subject=e.id AND x.member IN (0,c.member))
                 GROUP BY c.member HAVING score>0 ORDER BY score DESC,nickname,c.member LIMIT 15""",(guild,since,until))]

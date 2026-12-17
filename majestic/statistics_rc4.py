@@ -67,7 +67,7 @@ def periods(view,callback):
         add_button(view,label,select)
 
 
-async def profile(bot,interaction,guild,actor,member,days=7):
+async def profile(bot,interaction,guild,actor,member,days=7,*,hub=False):
     await check(bot,interaction,guild,actor,lead=actor!=member)
     users=await bot.call("directory",guild,member=member)
     if not users:
@@ -97,9 +97,12 @@ async def profile(bot,interaction,guild,actor,member,days=7):
             else:
                 text+=f"\nФактически оплачено {battle['paid']:,} $"
     view=SafeView(timeout=1800)
-    periods(view,lambda current,n:profile(bot,current,guild,actor,member,n))
+    periods(view,lambda current,n:profile(bot,current,guild,actor,member,n,hub=hub))
     async def back(current):
         await check(bot,current,guild,actor)
+        if hub:
+            from .family_hub import hub_private
+            return await hub_private(bot,current,guild,actor)
         await actions(bot,current,guild,actor,SafeView(timeout=1800))
     add_button(view,"Назад",back)
     await wizard_reply(interaction,None,view,embed=card("ПРОФИЛЬ ИГРОКА",text))
@@ -133,18 +136,21 @@ async def player_list(bot,interaction,guild,actor,page=0):
     await wizard_reply(interaction,None,view,embed=card("СТАТИСТИКА ИГРОКА","Выберите участника семьи."))
 
 
-async def rating(bot,interaction,guild,actor,days=7,metric="visits"):
+async def rating(bot,interaction,guild,actor,days=7,metric="visits",*,hub=False):
     await check(bot,interaction,guild,actor)
     start,end=await period_bounds(bot,guild,days)
     rows=await bot.call("family_rating",guild,start,end,metric)
     view=SafeView(timeout=1800)
     for name,label in (("visits","Активность"),("kills","Киллы"),("damage","Урон")):
         async def change(current,name=name):
-            await rating(bot,current,guild,actor,days,name)
+            await rating(bot,current,guild,actor,days,name,hub=hub)
         add_button(view,label,change)
-    periods(view,lambda current,n:rating(bot,current,guild,actor,n,metric))
+    periods(view,lambda current,n:rating(bot,current,guild,actor,n,metric,hub=hub))
     async def back(current):
         await check(bot,current,guild,actor)
+        if hub:
+            from .family_hub import hub_private
+            return await hub_private(bot,current,guild,actor)
         await actions(bot,current,guild,actor,SafeView(timeout=1800))
     add_button(view,"Назад",back)
     lines="\n".join(f"{discord.utils.escape_markdown(row['nickname'])} · {row['score']:,}" for row in rows)

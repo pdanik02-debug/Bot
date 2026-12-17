@@ -30,7 +30,7 @@ def summarize(rows, profiles, active, membership, start, end, zone, *, decision_
         return trend.setdefault(day.strftime("%Y-%m" if monthly else "%Y-%m-%d"), metrics())
 
     for row in rows:
-        if start <= row["created"] < end:
+        if start <= row["created"] < end and not dict(row).get("statistics_hidden"):
             overall["total"] += 1
             bucket(row["created"])["total"] += 1
             if row["status"] in ("pending", "processing"):

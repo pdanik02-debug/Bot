@@ -68,16 +68,27 @@ def log_interaction_error(message,error):
     LOG.warning("%s (%s) · %s",message,type(error).__name__,stack)
 
 
+def can_report_interaction_error(interaction,error):
+    if isinstance(error,discord.InteractionResponded) or getattr(error,"code",None) in (10015,10062,40060):
+        return False
+    response_type=getattr(interaction.response,"type",None)
+    return response_type not in (discord.InteractionResponseType.channel_message,
+                                 discord.InteractionResponseType.message_update,
+                                 discord.InteractionResponseType.modal)
+
+
 class SafeView(discord.ui.View):
     async def on_error(self, interaction, error, item):
         log_interaction_error("Ошибка панели Cramer",error)
-        await feedback(interaction, str(error) if isinstance(error, ValueError) else "Операция не выполнена.")
+        if can_report_interaction_error(interaction,error):
+            await feedback(interaction, str(error) if isinstance(error, ValueError) else "Обновите панель и проверьте состояние.")
 
 
 class SafeModal(discord.ui.Modal):
     async def on_error(self, interaction, error):
         log_interaction_error("Ошибка формы Cramer",error)
-        await feedback(interaction, str(error) if isinstance(error, ValueError) else "Не удалось сохранить форму.")
+        if can_report_interaction_error(interaction,error):
+            await feedback(interaction, str(error) if isinstance(error, ValueError) else "Откройте форму ещё раз и проверьте сохранённые данные.")
 
 
 class ControlView(SafeView):
@@ -88,7 +99,7 @@ class ControlView(SafeView):
             ("new", "Создать сбор"), ("emergency", "Экстренный сбор"),
             ("active", "Активные сборы"), ("edit", "Редактировать сбор"),
             ("stats", "Статистика состава"), ("history", "История сборов"),
-            ("templates", "Шаблоны сборов"), ("settings", "Настройки"),
+            ("settings", "Настройки"),
         ):
             async def action(interaction, key=key):
                 await self.handle(interaction, key)
@@ -360,8 +371,22 @@ class EventControl(SafeView):
                    "Настройки": (("edit", "Изменить сбор"), ("slots", "Основные места"), ("reserve_limit", "Места резерва")),
                    "Модераторы": (("add", "Добавить модератора"), ("remove", "Удалить модератора"))}
         if self.simple:
-            choices["Участники"]=choices["Участники"][:4]
-            choices["Настройки"]=choices["Настройки"][:2]
+            rows = (
+                ((("late","Добавить участника",discord.ButtonStyle.success),) if not self.closed else ())+
+                (("kick","Исключить участника",discord.ButtonStyle.danger),),
+                (("voice","Кто в войсе",discord.ButtonStyle.secondary),
+                 ("remind","Напомнить в ЛС",discord.ButtonStyle.secondary)),
+                () if self.closed else (("tag","Закрыть с тегом",discord.ButtonStyle.secondary),
+                                        ("quiet","Закрыть бесшумно",discord.ButtonStyle.secondary)),
+                (("completed","Завершить сбор",discord.ButtonStyle.secondary),
+                 ("cancelled","Отменить сбор",discord.ButtonStyle.danger)),
+            )
+            for index,row in enumerate(rows):
+                for key,caption,style in row:
+                    async def action(interaction,key=key):
+                        await self.handle(interaction,key)
+                    add_button(self,caption,action,style,row=index)
+            return
         picker = discord.ui.Select(placeholder="Категория управления", options=[
             discord.SelectOption(label=name, default=name == self.category) for name in choices])
         async def select(interaction):
@@ -392,13 +417,19 @@ class EventControl(SafeView):
             voice = interaction.guild.get_channel(config["voice"])
             if not voice:
                 raise ValueError("Для сбора не назначен голосовой канал.")
-            current = {m.id for m in voice.members if not m.bot}
+            settings = await bot.call("settings",interaction.guild_id)
+            family=set(settings.get("family_roles",()))-{interaction.guild_id}
+            current = {m.id for m in voice.members if not m.bot and family.intersection(role.id for role in m.roles)}
             signed = {row["member"] for row in await bot.call("lineup", number)}
             groups = (("Записаны и присутствуют", signed & current), ("Записаны и отсутствуют", signed-current),
                       ("В канале без записи", current-signed))
-            await reply(interaction, "\n".join(f"{label} ({len(ids)}) · " +
+            view=SafeView(timeout=240)
+            async def back(current):
+                await show_event(bot,current,number)
+            add_button(view,"Назад",back)
+            await wizard_reply(interaction,"\n".join(f"{label} ({len(ids)}) · " +
                         (" ".join(f"<@{member}>" for member in sorted(ids)[:20]) or "—")
-                        for label, ids in groups))
+                        for label, ids in groups),view)
         elif key == "completed" and event["event_type"] == "capt":
             from .capt_discord import finish_menu
             await finish_menu(bot, interaction, event)

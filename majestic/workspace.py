@@ -243,8 +243,10 @@ class WorkspaceData:
                 AND COALESCE(completed_at,starts) BETWEEN ? AND ?
                 AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
                 AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
-                AND NOT EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id)""",(guild,since,until)):
-                eligible,attended,marks = scope_totals(db,row["id"],member=member)
+                AND NOT EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id)
+                AND NOT EXISTS(SELECT 1 FROM rc5_stat_exclusions x WHERE x.guild=e.guild AND x.subject=e.id
+                    AND x.category=e.event_type AND x.member IN (0,COALESCE(?,0)))""",(guild,since,until,member)):
+                eligible,attended,marks = scope_totals(db,row["id"],member=member,statistics=True)
                 current = output[row["event_type"]]
                 current["events"] += 1
                 current["unknown"] += eligible is None
@@ -274,10 +276,10 @@ class WorkspaceData:
                 WHERE a.guild=? ORDER BY a.id DESC LIMIT 150
             """, (guild,)).fetchall()
 
-    def event_scope(self, event, *, role=None, member=None):
+    def event_scope(self, event, *, role=None, member=None, statistics=False):
         from .attendance_scope import scope_totals
         with self.db() as db:
-            return scope_totals(db, event, role=role, member=member)
+            return scope_totals(db, event, role=role, member=member, statistics=statistics)
 
     @staticmethod
     def _version_recruitment_drafts(db):
@@ -395,11 +397,14 @@ class WorkspaceData:
                 UNION SELECT guild FROM directory_members UNION SELECT guild FROM guild_registry
             """)]
 
-    def event_cards(self, guild=None, *, trash=False, role=None):
+    def event_cards(self, guild=None, *, trash=False, role=None, history=False):
         with self.db() as db:
             return db.execute("""
                 SELECT e.*,c.capacity,c.closed,c.closes,
-                    EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id) as statistics_reset,
+                    EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id) as legacy_statistics_reset,
+                    (EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id)
+                    OR EXISTS(SELECT 1 FROM rc5_stat_exclusions x WHERE x.guild=e.guild AND x.subject=e.id
+                        AND x.category=e.event_type AND x.member=0)) as statistics_reset,
                     COALESCE(dp.nickname,d.name,m.name,'Неизвестный организатор') organizer_name,
                     (SELECT count(*) FROM signups s WHERE s.event=e.id AND s.reserved=0) registered,
                     (SELECT count(*) FROM signups s WHERE s.event=e.id AND s.reserved=1) reserve,
@@ -415,8 +420,10 @@ class WorkspaceData:
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=e.organizer
                 WHERE (:guild IS NULL OR e.guild=:guild) AND EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)=:trash
                   AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
+                  AND (:history=0 OR NOT EXISTS(SELECT 1 FROM rc5_stat_exclusions x WHERE x.guild=e.guild
+                      AND x.subject=e.id AND x.category='history' AND x.member=0))
                 ORDER BY e.starts,e.id
-            """, {"guild": guild, "trash": trash, "role": role}).fetchall()
+            """, {"guild": guild, "trash": trash, "role": role, "history":history}).fetchall()
 
     def hide_event(self, event, actor):
         row = self.event(event, include_hidden=True)

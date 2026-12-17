@@ -196,8 +196,17 @@ class CaptResults:
                            (event, outcome, self._capt_rate(db, guild)))
             else:
                 raise ValueError("Состояние капта изменилось. Обновите карточку.")
-            if self._registration_options(db,event).get("rc4_finish_minutes") in (5,10):
-                db.execute("INSERT OR IGNORE INTO rc4_capt_review(event) VALUES(?)",(event,))
+            options=self._registration_options(db,event)
+            if options.get("rc4_finish_minutes") in (5,10):
+                if outcome=="loss" and options.get("rc5_event"):
+                    db.execute("INSERT OR IGNORE INTO rc4_capt_review(event,closed) VALUES(?,?)",
+                               (event,int(time.time())))
+                    for member in scope_totals(db,event)[2]:
+                        db.execute("INSERT OR IGNORE INTO capt_kills(event,member,kills,locked) VALUES(?,?,0,0)",
+                                   (event,member))
+                        db.execute("INSERT OR IGNORE INTO rc3_capt_damage VALUES(?,?,0)",(event,member))
+                else:
+                    db.execute("INSERT OR IGNORE INTO rc4_capt_review(event) VALUES(?)",(event,))
             self._capt_log(db, guild, event, actor, "Зафиксирован исход капта", new=outcome, reason=reason)
 
     def _capt_details(self, db, row):
@@ -211,7 +220,8 @@ class CaptResults:
         policy=db.execute("SELECT damage_rate FROM rc3_capt_policy WHERE event=?",(event,)).fetchone()
         state["damage_rate"]=policy[0] if policy else None
         review=db.execute("SELECT closed FROM rc4_capt_review WHERE event=?",(event,)).fetchone()
-        state.update(rc4_review=review is not None, intake_closed=review[0] if review else None)
+        state.update(rc4_review=review is not None, intake_closed=review[0] if review else None,
+                     rc5_event=bool(self._registration_options(db,event).get("rc5_event")))
         players = []
         for player in db.execute("""SELECT f.member,COALESCE(b.nickname,m.name,CAST(f.member AS TEXT)) name,
                    COALESCE(b.static_id,'') historic_static,COALESCE(p.static_id,'') live_static,k.kills,d.damage,k.locked,COALESCE(k.revision,0) AS entry_revision
@@ -266,8 +276,10 @@ class CaptResults:
                 self._capt_log(db, guild, event, actor, "Корректировка после оплаты", member=member,
                                old=json.loads(last[0]) if last else player["kills"], new=value if damage is None else {"kills":value,"damage":combat_number(damage)}, reason=reason_text(reason))
             elif sheet:
-                raise ValueError(f"Капт включён в ведомость №{row['sheet_id']}. Для изменения отмените неоплаченную ведомость.")
+                raise ValueError("Капт включён в ведомость. Для изменения отмените неоплаченную ведомость.")
             elif action in ("submit", "correct", "unlock"):
+                if row["rc5_event"] and row["outcome"]!="win" and action!="correct":
+                    raise ValueError("Личный ввод результатов доступен только после победы.")
                 if not player or action == "submit" and actor != member:
                     raise ValueError("Результат доступен только для фактически отметившегося игрока.")
                 if (row["approved"] or row["intake_closed"]) and action != "correct":
@@ -282,7 +294,7 @@ class CaptResults:
                     if action == "submit" and player["locked"]:
                         raise ValueError("Результат исправлен старшим рангом и закрыт для изменения.")
                     if action == "correct":
-                        reason = reason_text(reason)
+                        reason = reason_text(reason or "Исправление подтверждено")
                     value = whole(value, 1_000_000, "Укажите целое число киллов от 0 до 1 000 000.")
                     if player["kills"] == value and damage in (None,player["damage"]) and action == "submit":
                         return False
@@ -317,7 +329,9 @@ class CaptResults:
                 db.execute("UPDATE capt_results SET approved=? WHERE event=?", (int(time.time()),event))
                 self._capt_log(db, guild, event, actor, "Результаты капта утверждены", old="open", new="approved")
             elif action in ("reopen", "rate", "global_rate"):
-                reason = reason_text(reason)
+                if row["rc5_event"] and row["outcome"]!="win" and action=="reopen":
+                    raise ValueError("Приём открывается только после победы.")
+                reason = reason_text(reason or "Изменение подтверждено")
                 if action in ("rate","global_rate"):
                     value = self._capt_rate(db,guild) if action=="global_rate" else whole(value,1_000_000_000,
                         "Укажите целую ставку от 0 до 1 000 000 000.")
@@ -522,7 +536,9 @@ class CaptResults:
                 WHERE e.guild=? AND e.event_type='capt' AND e.state='completed' AND COALESCE(e.completed_at,e.starts) BETWEEN ? AND ?
                 AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
                 AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
-                AND NOT EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id)""", (guild,since,until)).fetchall()
+                AND NOT EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id)
+                AND NOT EXISTS(SELECT 1 FROM rc5_stat_exclusions x WHERE x.guild=e.guild AND x.subject=e.id
+                    AND x.category='capt' AND x.member=0)""", (guild,since,until)).fetchall()
             totals = dict(win=0,loss=0,unknown=0,kills=0,damage=0,damage_records=0,winning_kills=0,confirmed_kills=0,accrued=0,paid=0,players=[])
             ranking = {}
             for row in rows:
@@ -530,6 +546,9 @@ class CaptResults:
                     continue
                 outcome = row["outcome"] or "unknown"
                 details = self._capt_details(db,row)
+                excluded = {item[0] for item in db.execute("""SELECT member FROM rc5_stat_exclusions
+                    WHERE guild=? AND category='capt' AND subject=? AND member<>0""",(guild,row["id"]))}
+                details["players"] = [player for player in details["players"] if player["member"] not in excluded]
                 if member is not None and not any(p["member"]==member for p in details["players"]):
                     continue
                 totals[outcome] += 1
@@ -551,7 +570,7 @@ class CaptResults:
                 if details["sheet_state"] == "paid":
                     saved = db.execute("""SELECT s.snapshot FROM capt_sheet_events i JOIN capt_sheets s ON s.id=i.sheet
                                           WHERE i.event=? AND i.reserved=1""",(row["id"],)).fetchone()
-                    totals["paid"] += sum(line["amount"] for p in json.loads(saved[0])["entries"] if member is None or member == p["member"] for line in p["details"]
+                    totals["paid"] += sum(line["amount"] for p in json.loads(saved[0])["entries"] if p["member"] not in excluded and (member is None or member == p["member"]) for line in p["details"]
                                           if line["event"] == row["id"])
             totals["players"] = sorted(ranking.values(),key=lambda p:(-p["winning_kills"],-p["kills"],p["name"]))
             return totals

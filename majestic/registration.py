@@ -106,7 +106,7 @@ class Registration:
                 saved = json.loads(current[0]) if current else {}
                 fields = dict(extras)
                 fields.pop("auto_finish_due", None)
-                for key in ("auto_finish_due","rc4_finish_minutes"):
+                for key in ("auto_finish_due","rc4_finish_minutes","rc5_event"):
                     if key in saved and (key=="auto_finish_due" or key not in fields):
                         fields[key]=saved[key]
                 db.execute("INSERT OR REPLACE INTO registration_extras VALUES(?,?)",
@@ -347,6 +347,8 @@ class Registration:
                 raise ValueError("Сначала запишитесь на мероприятие.")
             method = "ready" if entry["reserved"] else "attendance"
             options=self._registration_options(db,event)
+            if options.get("rc5_event") and row["event_type"]=="capt" and required=="ready":
+                method="ready"
             if options.get("rc4_finish_minutes") in (5,10):
                 if row["event_type"]=="regular":
                     raise ValueError("Запись на МП уже считается явкой.")
@@ -602,9 +604,16 @@ class Registration:
                 GROUP BY r.member ORDER BY rate DESC,present DESC,r.member
             """, (guild, guild, since, since, until, until)).fetchall()
 
-    def analytics(self, guild=None, since=None, until=None, *, role=None):
+    def analytics(self, guild=None, since=None, until=None, *, role=None, projection=None, member=None):
+        with self.db() as db:
+            exclusions = {(row["subject"],row["member"],row["category"]) for row in db.execute(
+                "SELECT subject,member,category FROM rc5_stat_exclusions WHERE guild=? AND category IN ('regular','capt','callers')",
+                (guild,))}
         return [row for row in reversed(self.event_cards(guild, role=role))
-                if not row["statistics_reset"] and (since is None or (row["completed_at"] or row["starts"]) >= since)
+                if (not row["statistics_reset"] if projection!="callers" else not row["legacy_statistics_reset"])
+                and (row["id"],0,projection) not in exclusions
+                and (row["id"],row["organizer"] if projection=="callers" else member,projection or row["event_type"]) not in exclusions
+                and (since is None or (row["completed_at"] or row["starts"]) >= since)
                 and (until is None or (row["completed_at"] or row["starts"]) <= until)]
 
     def weekly_claim(self, guild, week):

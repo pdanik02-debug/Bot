@@ -398,10 +398,12 @@ async def upsert_message(bot, channel, embed, view, marker, existing, save, *, f
         async for candidate in channel.history(limit=100):
             components = (child for row in getattr(candidate, "components", ()) for child in row.children)
             panel_button = {"cramer:recruitment:panel":"cramer:recruitment:apply","cramer:finance:panel":"cramer:finance:events",
-                            "cramer:statistics:panel":"cramer:statistics:own"}.get(marker)
+                            "cramer:statistics:panel":"cramer:statistics:own",
+                            "cramer:family_hub:panel":"cramer:hub:stats"}.get(marker)
             same_panel = panel_button and any(getattr(child, "custom_id", "") == panel_button for child in components)
             same_review = marker.startswith("cramer:application:") and any(
-                e.title == embed.title for e in candidate.embeds)
+                (e.title == embed.title and e.description == embed.description)
+                or e.title == f"CRAMER | Заявка №{marker.split(':')[-1]}" for e in candidate.embeds)
             if candidate.author.id==bot.user.id and (same_panel or same_review or any(e.footer.text==marker for e in candidate.embeds)):
                 await candidate.edit(embed=embed,view=view,allowed_mentions=QUIET)
                 await save(candidate.id)
@@ -444,7 +446,8 @@ class ApplicationPhoto(SafeModal, title="Фотография игрового �
 
 
 async def submit_application_photo(bot, interaction, photo, *, expected=None):
-    await interaction.response.defer(ephemeral=True,thinking=True)
+    await interaction.response.defer(ephemeral=True,thinking=not getattr(
+        getattr(getattr(interaction,"message",None),"flags",None),"ephemeral",False))
     guild=interaction.guild
     await bot.require_guild(guild.id)
     config=(await bot.call("settings",guild.id)).get("recruitment",{})
@@ -472,11 +475,15 @@ async def application_status(bot,interaction):
     await bot.require_guild(interaction.guild_id)
     latest=await bot.call("recruitment_status",interaction.guild_id,interaction.user.id)
     description="Отправленных заявок пока нет."
+    accepted=bool(latest and latest["status"]=="accepted")
     if latest:
-        description=f"Заявка №{latest['id']} · {STATES.get(latest['status'],latest['status'])}"
+        description="✓ Принят в семью" if accepted else STATES.get(latest["status"],latest["status"])
         if latest["reason"] and latest["status"]=="rejected":
             description+=f"\nПричина: {latest['reason'][:500]}"
-    await wizard_reply(interaction,None,embed=card("МОЯ ЗАЯВКА",description))
+    embed=card("МОЯ ЗАЯВКА",description)
+    if accepted:
+        embed.color=discord.Color(0x248046)
+    await wizard_reply(interaction,None,embed=embed)
 
 
 async def application_preview(bot,interaction,version,page=0):
@@ -544,14 +551,13 @@ async def application_preview(bot,interaction,version,page=0):
 
 
 async def deliver_application(bot,interaction,number):
+    await wizard_reply(interaction,None,embed=card("МОЯ ЗАЯВКА","Заявка отправлена. Статус: на рассмотрении."))
     guild=interaction.guild
     try:
         async with bot.event_lock(("application",guild.id,number)):
             await publish_review(bot,guild,number)
     except (discord.HTTPException,OSError,ValueError):
         LOG.warning("Заявка %s сохранена, доставка рекрутерам ожидает повтора",number)
-        return await wizard_reply(interaction,None,embed=card("ТВОЯ ЗАЯВКА",f"Заявка №{number} сохранена. Доставка рекрутерам ожидает повтора."))
-    await wizard_reply(interaction,None,embed=card("ТВОЯ ЗАЯВКА",f"Заявка №{number} передана рекрутерам."))
 
 
 class ApplicationStep(SafeModal,title="Анкета кандидата"):
@@ -639,13 +645,15 @@ async def review_channel(bot,guild,config):
 
 def review_embed(row):
     answers=json.loads(row["answers"])
-    caption = ("Собеседование завершено · ждёт решения" if row["status"] == "interview"
+    caption = ("✓ Принят в семью" if row["status"]=="accepted" else
+               "Собеседование завершено · ждёт решения" if row["status"] == "interview"
                and row.get("interview_finished") else STATES[row["status"]])
     body=[f"**{caption}** · <@{row['member']}>"]
     body.extend(f"**{q['label']}:** {answers[q['id']][:300]}" for q in json.loads(row["questions"]) if answers.get(q["id"]))
     if row["reason"]:
         body.append(f"**Причина:** {row['reason']}")
-    embed=discord.Embed(title=f"CRAMER | Заявка №{row['id']}",description="\n".join(body)[:4096],colour=0xff5365)
+    embed=discord.Embed(title=f"CRAMER | {row['nick']}"[:256],description="\n".join(body)[:4096],
+                        colour=0x248046 if row["status"]=="accepted" else 0xff5365)
     embed.set_image(url="attachment://"+row["filename"])
     return embed
 

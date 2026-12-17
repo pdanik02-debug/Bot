@@ -107,7 +107,11 @@ def registration_defaults(settings, starts):
             if settings["auto_registration_close"] else starts, "extras": {"at_start": True}}
 
 
-class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data):
+from .statistics_admin import StatisticsAdmin
+from .family_hub_data import FamilyHubData
+
+
+class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data, StatisticsAdmin, FamilyHubData):
     def __init__(self, path):
         self.path = path
         self.migrate()
@@ -119,6 +123,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
         self.migrate_payouts()
         self.migrate_rc3()
         self.migrate_rc4()
+        self.migrate_rc5_statistics()
 
     @contextmanager
     def db(self):
@@ -137,7 +142,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
             data = json.loads(row[0]) if row else {}
             settings = DEFAULTS | {"reminders_enabled": "intervals" in data} | data
             channels = dict(settings["channels"])
-            for key in ("public", "capt", "control", "voice", "capt_voice", "history", "stats", "audit"):
+            for key in ("public", "capt", "control", "voice", "capt_voice", "history", "stats", "dashboard", "audit"):
                 if key in channels:
                     value = channels[key]
                     channels[key] = int(value) if isinstance(value, int) or isinstance(value, str) and value.isdecimal() else 0

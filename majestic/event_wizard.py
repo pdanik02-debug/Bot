@@ -106,7 +106,42 @@ class Timing(SafeModal,title="Интервалы мероприятия"):
         if minutes not in (5,10):
             raise ValueError("Выберите 5 или 10 минут.")
         self.draft.finish_minutes=minutes
-        await self.draft.advanced(interaction)
+        await self.draft.show(interaction)
+
+
+class RoutingForm(SafeModal,title="Настройки мероприятия"):
+    def __init__(self,draft,guild):
+        super().__init__()
+        self.draft,self.revision=draft,draft.revision
+        self.roles=discord.ui.RoleSelect(min_values=0,max_values=25,
+            default_values=[role for key in draft.roles[:25] if (role:=guild.get_role(key))])
+        self.notify=discord.ui.RoleSelect(min_values=0,max_values=25,
+            default_values=[role for key in draft.notify[:25] if (role:=guild.get_role(key))])
+        self.voice=discord.ui.ChannelSelect(min_values=0,max_values=1,
+            channel_types=[discord.ChannelType.voice,discord.ChannelType.stage_voice],
+            default_values=[channel] if (channel:=guild.get_channel(draft.voice)) else [])
+        self.channel=discord.ui.ChannelSelect(min_values=1,max_values=1,channel_types=[discord.ChannelType.text],
+            default_values=[channel] if (channel:=guild.get_channel(draft.channel)) else [])
+        for title,control in (("Кто может участвовать",self.roles),("Кого уведомить",self.notify),
+                              ("Голосовой канал",self.voice),("Канал публикации",self.channel)):
+            self.add_item(discord.ui.Label(text=title,component=control))
+
+    async def on_submit(self,interaction):
+        await self.draft.check(interaction,self.revision)
+        roles={role.id for role in (*self.roles.values,*self.notify.values)}
+        guild=interaction.guild
+        for identifier in roles:
+            role=guild.get_role(identifier)
+            if role is None or role.is_default() or role.is_bot_managed():
+                raise ValueError("Выберите доступные роли Discord.")
+        target=self.channel.values[0].id
+        notify=[role.id for role in self.notify.values]
+        await self.draft.destination(interaction,target,notify=notify)
+        self.draft.roles=[role.id for role in self.roles.values]
+        self.draft.notify=notify
+        self.draft.channel=target
+        self.draft.voice=self.voice.values[0].id if self.voice.values else 0
+        await self.draft.show(interaction)
 
 
 class EventDraft:
@@ -115,7 +150,7 @@ class EventDraft:
         self.context = interaction.guild_id, interaction.user.id
         self.title = "Капт" if kind == "capt" else ""
         self.description = self.place = ""
-        self.capacity, self.starts = 30, int(time.time())+900
+        self.capacity, self.starts = (20 if kind=="capt" else 30), int(time.time())+900
         self.revision = 0
         self.done = False
         self.roles = [key for key in settings.get("family_roles", []) if key != interaction.guild_id]
@@ -134,10 +169,9 @@ class EventDraft:
                 "voice","finish_minutes")
         self.preference_fields=fields
         for key in fields:
-            if preferences and key in preferences:
+            if kind!="capt" and preferences and key in preferences:
                 setattr(self,key,preferences[key])
-        saved_rates=(preferences or {}).get("individual")
-        self.individual=tuple(saved_rates) if saved_rates and kind=="capt" else None
+        self.individual=None
         self.request=uuid4().hex
 
     async def check(self, interaction, revision=None):
@@ -185,7 +219,7 @@ class EventDraft:
         await self.bot.call("event_draft",*self.context,self.kind,self.request,self.revision,delete=True)
         await wizard_reply(interaction,None,embed=card("СОЗДАНИЕ ОТМЕНЕНО","Публикация отменена."))
 
-    async def show(self, interaction):
+    async def show(self, interaction, *, notice=None):
         self.revision += 1
         await self.persist()
         view = self.view()
@@ -205,6 +239,7 @@ class EventDraft:
         self.button(view, "Настройки", self.advanced, row=1)
         if self.kind=="capt":
             self.button(view,"Выплаты",self.payout,row=1)
+        self.button(view,"Интервалы",self.timing,row=2)
         self.button(view, "Отмена", self.cancel, discord.ButtonStyle.danger,row=2)
         self.button(view, "Предпросмотр", self.preview, discord.ButtonStyle.primary, row=2)
         counts=f"Лимит: {self.capacity} · Завершение через {self.finish_minutes} мин после закрытия."
@@ -214,7 +249,7 @@ class EventDraft:
         embed=card("СОЗДАНИЕ КАПТА" if self.kind=="capt" else "СОЗДАНИЕ СБОРА",
                    f"**{discord.utils.escape_markdown(self.title) or 'Введите название'}**\nНачало: <t:{self.starts}:F>\n"
                    f"{counts}\n{self.routing()}{rates}\n{self.description[:1150]}")
-        await wizard_reply(interaction,None,view,embed=embed)
+        await wizard_reply(interaction,notice,view,embed=embed)
 
     async def composition(self,interaction):
         await interaction.response.send_modal(Composition(self))
@@ -246,54 +281,13 @@ class EventDraft:
             f"За килл: {kill:,} $\nЗа 500 урона при 0 киллов: {damage:,} $\n"
             f"Источник: {'индивидуальные' if self.individual else 'глобальные'}. Только победа. Суммы не складываются."))
 
-    async def advanced(self, interaction):
-        self.revision += 1
-        await self.persist()
-        view = self.view()
-        guild = interaction.guild
+    async def advanced(self,interaction):
+        await interaction.response.send_modal(RoutingForm(self,interaction.guild))
 
-        def choose_roles(field, placeholder, row):
-            existing = getattr(self, field)
-            selector = discord.ui.RoleSelect(placeholder=placeholder, min_values=0, max_values=25, row=row,
-                default_values=[role for key in existing[:25] if (role := guild.get_role(key)) is not None])
+    async def timing(self,interaction):
+        await interaction.response.send_modal(Timing(self))
 
-            async def selected(choose):
-                if any(role.is_default() or role.is_bot_managed() for role in selector.values):
-                    raise ValueError("Выберите доступные роли Discord.")
-                setattr(self, field, [role.id for role in selector.values])
-                await self.advanced(choose)
-            selector.callback = self.bind(selected)
-            view.add_item(selector)
-
-        choose_roles("roles", "Допустимые роли", 0)
-        choose_roles("notify", "Роли уведомлений", 1)
-        voice = guild.get_channel(self.voice)
-        channel = discord.ui.ChannelSelect(placeholder="Голосовой канал", min_values=0, max_values=1, row=2,
-            channel_types=[discord.ChannelType.voice, discord.ChannelType.stage_voice],
-            default_values=[voice] if voice else [])
-
-        async def selected(choose):
-            self.voice = channel.values[0].id if channel.values else 0
-            await self.advanced(choose)
-        channel.callback = self.bind(selected)
-        view.add_item(channel)
-        publish=discord.ui.ChannelSelect(placeholder="Канал публикации",min_values=1,max_values=1,row=3,
-            channel_types=[discord.ChannelType.text],
-            default_values=[target] if (target:=guild.get_channel(self.channel)) else [])
-        async def choose_channel(current):
-            identifier=publish.values[0].id
-            await self.destination(current,identifier)
-            self.channel=identifier
-            await self.advanced(current)
-        publish.callback=self.bind(choose_channel)
-        view.add_item(publish)
-        async def timing(current):
-            await current.response.send_modal(Timing(self))
-        self.button(view,"Интервалы",timing,row=4)
-        self.button(view,"Назад",self.show,row=4)
-        await wizard_reply(interaction,None,view,embed=card("НАСТРОЙКИ МЕРОПРИЯТИЯ",self.routing()))
-
-    async def destination(self,interaction,identifier):
+    async def destination(self,interaction,identifier,*,notify=None):
         from .channels import configured_text_channel
         from .control import notification_roles
         fresh=await self.bot.call("settings",interaction.guild_id)
@@ -301,7 +295,7 @@ class EventDraft:
         target=await configured_text_channel(self.bot,interaction.guild,identifier,mode)
         if identifier!=fresh["channels"].get(mode) and not target.permissions_for(interaction.user).send_messages:
             raise ValueError("У вас нет права публиковать в выбранном канале.")
-        notification_roles(interaction.guild,self.notify,target,self.bot,fresh)
+        notification_roles(interaction.guild,self.notify if notify is None else notify,target,self.bot,fresh)
         return target
 
     def payload(self,settings):
@@ -313,11 +307,14 @@ class EventDraft:
         config["extras"].update(auto_check_close=False,notification_roles=self.notify,
                                 reserve_limit=self.reserve if self.kind=="capt" else 0,
                                 priority_enabled=self.priority if self.kind=="capt" else False,
-                                rc4_finish_minutes=self.finish_minutes,at_start=self.kind=="capt")
+                                rc4_finish_minutes=self.finish_minutes,rc5_event=True,at_start=self.kind=="capt")
         return data,config
 
     async def preview(self, interaction):
-        Store.validate(self.title, self.description, self.starts, self.place, self.title[:80])
+        try:
+            Store.validate(self.title, self.description, self.starts, self.place, self.title[:80])
+        except ValueError as error:
+            return await self.show(interaction,notice=str(error))
         await self.destination(interaction,self.channel)
         from .render import event_embed, guild_style
         self.settings=await self.bot.call("settings",interaction.guild_id)

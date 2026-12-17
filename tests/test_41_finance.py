@@ -26,11 +26,11 @@ class FinanceTests(unittest.TestCase):
             self.assertTrue(send.call_args.kwargs["ephemeral"])
             self.assertNotIn("17,352",send.call_args.kwargs["embed"].description or "")
             buttons={item.label:item for item in send.call_args.kwargs["view"].children}
-            self.assertIn("История выплат",buttons)
+            self.assertIn("История",buttons)
             self.assertIn("Настройки",buttons)
             guild.fetch_member.return_value=NS(roles=[NS(id=20)])
             with self.assertRaisesRegex(ValueError,"нет доступа"):
-                await buttons["История выплат"].callback(interaction)
+                await buttons["История"].callback(interaction)
             with self.assertRaises(ValueError):
                 await finance_authorize(bot,interaction,20,41)
             self.assertIn("Выплаты за МП",buttons)

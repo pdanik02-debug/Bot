@@ -410,7 +410,7 @@ class ManagerWindow(QMainWindow):
             with NamedTemporaryFile(dir=destination.parent,delete=False) as stream:
                 temp=Path(stream.name)
                 try:
-                    peer.request("download",output=stream,backup=archive,recipient=recipient.strip())
+                    peer.verified_download(stream,backup=archive,recipient=recipient.strip())
                 except Exception:
                     stream.close()
                     temp.unlink(missing_ok=True)

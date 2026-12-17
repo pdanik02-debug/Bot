@@ -47,9 +47,14 @@ def check(root, tag, source, sums):
         recipient=subprocess.check_output(["/usr/bin/age-keygen","-y",str(key)],text=True).strip()
     stream=BytesIO()
     with redirect_stdout(SimpleNamespace(buffer=stream)):
-        manager.download(backup["file"],recipient)
+        manager.download_verified(backup["file"],recipient)
+    stream.seek(0)
+    record=json.loads(stream.readline())
+    encrypted=stream.read()
+    import hashlib
+    assert record["bytes"]==len(encrypted) and record["sha256"]==hashlib.sha256(encrypted).hexdigest()
     decrypted=root/"fixture-recovery.tar.gz"
-    subprocess.run(["/usr/bin/age","-d","-i",str(key),"-o",str(decrypted)],input=stream.getvalue(),check=True)
+    subprocess.run(["/usr/bin/age","-d","-i",str(key),"-o",str(decrypted)],input=encrypted,check=True)
     assert digest(decrypted)==backup["sha256"]
     recovered=restore_bundle(decrypted,root/"restore")
     assert (recovered/"attachments/fixture.txt").read_text()=="TEST"
@@ -57,7 +62,7 @@ def check(root, tag, source, sums):
         assert db.execute("SELECT value FROM test_data").fetchone()==("isolated",)
     key.unlink()
     return {"systemd_isolated_stage":staged["staging"],"staged_schema":staged["schema"],
-            "age_encryption_and_decryption":"PASS","sqlite_and_attachments_restore":"PASS",
+            "age_encryption_and_decryption":"PASS","verified_download_integrity":"PASS","sqlite_and_attachments_restore":"PASS",
             "real_discord":"NOT TESTED","production_switch":"NOT TESTED"}
 
 

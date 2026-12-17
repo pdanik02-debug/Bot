@@ -46,7 +46,7 @@ def enroll_late(db, event, member, role_ids):
         db.execute("INSERT OR IGNORE INTO attendance_scope VALUES(?,?,?)", (event, member, role_ids))
 
 
-def scope_totals(db, event, *, role=None, member=None):
+def scope_totals(db, event, *, role=None, member=None, statistics=False):
     capture = db.execute("SELECT state FROM attendance_capture WHERE event=?", (event,)).fetchone()
     known = bool(capture and capture[0] == "known")
     scoped = {row[0] for row in db.execute("""SELECT member FROM attendance_scope s WHERE event=?
@@ -67,4 +67,11 @@ def scope_totals(db, event, *, role=None, member=None):
         AND (? IS NULL OR EXISTS(SELECT 1 FROM event_member_roles m JOIN json_each(m.roles)
           WHERE m.event=c.event AND m.member=c.member AND value=?))""",
                                          (event, member, member, None if known else role, role))}
+    if statistics:
+        excluded = {row[0] for row in db.execute("""SELECT x.member FROM rc5_stat_exclusions x JOIN events e
+            ON x.guild=e.guild AND x.subject=e.id WHERE e.id=? AND x.category='attendance'""", (event,))}
+        if 0 in excluded:
+            return (0 if known else None, 0 if known else None, set())
+        scoped.difference_update(excluded)
+        marks.difference_update(excluded)
     return (len(scoped) if known else None, len(marks & scoped) if known else None, marks)

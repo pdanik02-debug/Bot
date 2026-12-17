@@ -1,4 +1,5 @@
 """Capture the desktop using an isolated SQLite database with synthetic fixtures."""
+import argparse
 import sys
 import tempfile
 import time
@@ -7,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QTimer, Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QScrollArea, QWidget
 
 from majestic.app import configure_fonts
 from majestic.store import Store
@@ -15,15 +16,15 @@ from majestic.ui import GarpiWindow, STYLE
 
 PAGES = (
     ("01-dashboard", "Главная"), ("02-calendar", "Календарь"), ("03-members", "Состав семьи"),
-    ("05-callers", "Коллеры"), ("06-templates", "Шаблоны"), ("07-permissions", "Каналы и права"),
+    ("05-callers", "Коллеры"), ("07-permissions", "Каналы и права"),
     ("08-design", "Оформление"), ("09-logs", "Журнал действий"), ("12-history", "История"),
     ("13-events", "Сборы"), ("14-statistics", "Статистика"), ("15-settings", "Настройки"),
     ("16-connections", "Подключения"), ("21-finance", "Финансы"),
-    ("22-settings-center", "Центр настроек"), ("23-diagnostics", "Диагностика"), ("17-recruitment", "Рекрутинг"),
+    ("22-settings-center", "Центр настроек"), ("24-data", "Управление данными"), ("23-diagnostics", "Диагностика"), ("17-recruitment", "Рекрутинг"),
 )
 
 
-def capture(folder):
+def capture(folder,width=1280,height=820):
     app = QApplication([])
     configure_fonts(app)
     app.setStyle("Fusion")
@@ -47,13 +48,20 @@ def capture(folder):
         if app.platformName() == "windows":
             window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
         window.show()
-        window.resize(1280, 820)
+        window.resize(width,height)
         window.receive_inventory([{"id": 11, "name": "Тестовый сервер", "available": True,
                                    "channels": [], "voice": [], "roles": []}])
         for name, page in PAGES:
             window.go(page)
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             app.processEvents()
+            for scroll in window.findChildren(QScrollArea):
+                if scroll.isVisible():
+                    if scroll.horizontalScrollBar().maximum():
+                        dimensions=[(widget.objectName(),type(widget).__name__,widget.minimumSizeHint().width())
+                                    for widget in scroll.widget().findChildren(QWidget) if widget.isVisible()]
+                        raise RuntimeError((page,scroll.viewport().width(),scroll.widget().width(),
+                                            sorted(dimensions,key=lambda item:item[2],reverse=True)[:8]))
             image = window.grab()
             if image.isNull() or not image.save(str(folder / f"{name}.png")):
                 raise RuntimeError(f"Не удалось снять {page}")
@@ -86,4 +94,9 @@ def capture(folder):
 
 
 if __name__ == "__main__":
-    capture(Path(sys.argv[1]))
+    parser=argparse.ArgumentParser()
+    parser.add_argument("folder",type=Path)
+    parser.add_argument("--width",type=int,default=1280)
+    parser.add_argument("--height",type=int,default=820)
+    args=parser.parse_args()
+    capture(args.folder,args.width,args.height)

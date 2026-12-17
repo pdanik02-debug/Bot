@@ -310,6 +310,19 @@ class FamilyFeatures:
                                  LEFT JOIN application_lifecycle l ON l.application=r.id
                                  WHERE r.guild=? AND COALESCE(l.deleted,0)=0 ORDER BY r.id DESC""",(guild,)).fetchall()
 
+    def accept_recruitment_by_membership(self,guild,members):
+        if not members:
+            return []
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            saved = db.execute("""UPDATE recruitment SET status='accepted',decided=?,needs_sync=1
+                WHERE guild=? AND status IN ('pending','interview')
+                AND member IN (SELECT value FROM json_each(?)) RETURNING id""",
+                (int(time.time()),guild,json.dumps(sorted(set(members))))).fetchall()
+            for (number,) in saved:
+                self._log(db,guild,None,None,f"Рекрутинг · ручное принятие по роли · {number}")
+            return [row[0] for row in saved]
+
     def recruitment_pending_messages(self):
         with self.db() as db:
             return [(row[0],row[1]) for row in db.execute(
@@ -382,6 +395,23 @@ class FamilyFeatures:
             rows = db.execute("""SELECT r.id,r.member,r.nick,r.static,r.status,r.actor,r.created,r.decided,r.reason,r.interviewer,
                                  r.interview_at,l.interview_finished FROM recruitment r LEFT JOIN application_lifecycle l
                                  ON l.application=r.id WHERE r.guild=? ORDER BY r.id DESC""", (guild,)).fetchall()
+            exclusions={(row["category"],row["subject"],row["member"]) for row in db.execute(
+                """SELECT category,subject,member FROM rc5_stat_exclusions WHERE guild=?
+                   AND category IN ('recruiters','recruiter_interview')""",(guild,))}
+            reports=[]
+            for item in rows:
+                row=dict(item)
+                number=row["id"]
+                if ("recruiters",number,0) in exclusions:
+                    row["decided"]=None
+                    row["statistics_hidden"]=True
+                elif ("recruiters",number,row["actor"]) in exclusions:
+                    row["actor"]=None
+                if ("recruiter_interview",number,0) in exclusions:
+                    row["interview_at"]=row["interview_finished"]=None
+                elif ("recruiter_interview",number,row["interviewer"]) in exclusions:
+                    row["interviewer"]=None
+                reports.append(row)
             profiles = {row["member"]: dict(name=row["nickname"], static=row["static_id"],
                                            avatar=row["avatar"], rank=row["rank"] or next(
                                                (role[0] for role in json.loads(row["roles"]).values()), None))
@@ -409,7 +439,7 @@ class FamilyFeatures:
                     "SELECT member FROM recruitment_departed WHERE guild=?", (guild,)))
                 membership.update((row[0], "retained") for row in db.execute(
                     "SELECT member FROM directory_members WHERE guild=? AND family=1", (guild,)))
-        return summarize(rows, profiles, active, membership, start, end, settings["zone"],
+        return summarize(reports, profiles, active, membership, start, end, settings["zone"],
                          decision_start=max(start, reset + 1) if reset is not None else start, monthly=monthly)
 
     def recruiter_stats(self, guild, start, end):

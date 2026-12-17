@@ -203,30 +203,49 @@ class RemoteDesktop:
         from .app import credential_store
         if self.smoke or self.test_profile or self.worker:
             return self.warn("Закройте локальное подключение перед настройкой серверного режима.")
-        existing = self.preferences.value("remote_address", "")
-        address, accepted = QInputDialog.getText(self, "Режим сервера", "Адрес HTTPS (пусто — локальный режим)", text=existing)
-        if not accepted:
-            return
-        address = address.strip()
-        if address:
-            key, accepted = QInputDialog.getText(self, "Режим сервера", "Отдельный ключ владельца", QLineEdit.EchoMode.Password)
-            if not accepted:
-                return
+        dialog,form=self.form_dialog("Режим подключения",size=(550,360))
+        address=QLineEdit(self.preferences.value("remote_address",""))
+        key=QLineEdit()
+        key.setEchoMode(QLineEdit.EchoMode.Password)
+        mode=self.combo([("Локальный режим",False),("Сервер через HTTPS",True)])
+        mode.setCurrentIndex(int(bool(address.text())))
+        form.addRow("Режим",mode)
+        form.addRow("Адрес HTTPS",address)
+        form.addRow("Ключ владельца",key)
+        for field in (address,key):
+            field.setEnabled(mode.currentData())
+        def changed():
+            for field in (address,key):
+                field.setEnabled(mode.currentData())
+        mode.currentIndexChanged.connect(changed)
+
+        def save(configured,secret=None):
+            if configured:
+                try:
+                    credential_store().set_password("CramerHelper Remote",configured,secret)
+                except Exception:
+                    return self.warn("Не удалось сохранить ключ в хранилище Windows.")
+            self.preferences.setValue("remote_address",configured)
+            self.remote_address.setText(configured or "Адрес не задан")
+            self.remote_note.setText("Перезапустите приложение для применения режима.")
+            self.remote_pending_restart=True
+            self.controls()
+            dialog.accept()
+
+        def verify():
+            if not mode.currentData():
+                return save("")
+            secret=key.text().strip()
+            if len(secret)<43:
+                return self.warn("Укажите ключ владельца длиной не менее 43 символов.")
             try:
-                if len(key.strip()) < 43:
-                    raise ValueError("Ключ владельца должен содержать не менее 43 символов.")
-                connection = ServerConnection(address, key.strip())
-                credential_store().set_password("CramerHelper Remote", connection.address, key.strip())
-                address = connection.address
-            except (ValueError, RuntimeError) as error:
+                connection=ServerConnection(address.text().strip(),secret)
+            except ValueError as error:
                 return self.warn(error)
-            except Exception:
-                return self.warn("Не удалось сохранить ключ в хранилище Windows.")
-        self.preferences.setValue("remote_address", address)
-        self.remote_address.setText(address or "Адрес не задан")
-        self.remote_note.setText("Перезапустите приложение для применения режима.")
-        self.remote_pending_restart = True
-        self.controls()
+            self.submit(connection.health,lambda _:save(connection.address,secret),operation="Проверка HTTPS")
+        form.addRow(self.button("Проверить и сохранить",verify,True))
+        form.addRow(self.button("Отмена",dialog.reject))
+        dialog.exec()
 
     def tunnel_finished(self, *_):
         self.tunnel_started = self.tunnel_ready = None
@@ -368,12 +387,16 @@ class RemoteDesktop:
                 backup = datetime.fromtimestamp(timestamp).strftime("%d.%m.%Y %H:%M") if timestamp else "Нет данных"
                 self.remote_health_note = f"Версия {health['version']} · Аптайм {health['uptime']} с · Копия {backup}"
                 if not was_online or not self.inventory:
-                    self.receive_inventory(health.get("guilds", []))
+                    guilds=health.get("guilds", [])
+                    if guilds or not self.inventory:
+                        connected=status["discord"]=="Подключён"
+                        self.receive_inventory([row|{"available":connected} for row in guilds])
             rows.append(getattr(self,"remote_health_note",""))
             self.remote_note.setText("\n".join(rows))
             if self.status != status["discord"]:
                 self.set_state(status["discord"])
             if not was_online:
+                self.load_inventory(quiet=True)
                 self.refresh()
 
         def failure(message):

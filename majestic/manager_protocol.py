@@ -1,14 +1,16 @@
 """Fixed SSH transport for Server Manager. The server also validates every request."""
+import hashlib
 import json
 import re
 import subprocess
+from tempfile import TemporaryFile
 
 def silent_process_options():
     """Skip console creation for background OpenSSH and related tools on Windows."""
     return {"creationflags":subprocess.CREATE_NO_WINDOW} if hasattr(subprocess,"CREATE_NO_WINDOW") else {}
 
 
-OPERATIONS = frozenset({"overview", "release", "stage", "backups", "backup", "verify", "download",
+OPERATIONS = frozenset({"overview", "release", "stage", "backups", "backup", "verify", "download", "download_verified",
                         "logs", "plan", "activate", "rollback"})
 
 
@@ -25,14 +27,40 @@ class ManagerConnection:
     def __init__(self, target, port=22):
         self.arguments = ssh_arguments(target, port)
 
+    def verified_download(self, output, *, backup, recipient):
+        with TemporaryFile() as transport:
+            self.request("download_verified",output=transport,backup=backup,recipient=recipient)
+            transport.seek(0)
+            try:
+                metadata=json.loads(transport.readline(2048))
+                if "error" in metadata:
+                    raise ValueError(str(metadata["error"])[:300])
+                size, expected=metadata["bytes"],metadata["sha256"]
+            except (json.JSONDecodeError,KeyError,UnicodeError,TypeError):
+                raise ValueError("Выгрузка не подтверждена. Установите помощник Server Manager RC.5 на TEST VPS.") from None
+            if type(size) is not int or size<=0 or not isinstance(expected,str) or not re.fullmatch(r"[0-9a-f]{64}",expected):
+                raise ValueError("Сервер не подтвердил контрольную сумму копии.")
+            start=transport.tell()
+            if transport.readline(64)!=b"age-encryption.org/v1\n":
+                raise ValueError("Сервер не вернул зашифрованный архив age.")
+            transport.seek(start)
+            digest=hashlib.sha256()
+            received=0
+            while chunk:=transport.read(256*1024):
+                output.write(chunk)
+                digest.update(chunk)
+                received+=len(chunk)
+            if received!=size or digest.hexdigest()!=expected:
+                raise ValueError("Копия загружена не полностью или повреждена. Повторите скачивание.")
+
     def request(self, operation, *, output=None, **arguments):
-        if operation not in OPERATIONS or (output is not None) != (operation == "download"):
+        if operation not in OPERATIONS or (output is not None) != (operation in ("download","download_verified")):
             raise ValueError("Операция Server Manager недоступна.")
         payload = json.dumps({"protocol":1, "operation":operation, "arguments":arguments}).encode()
         try:
             result = subprocess.run(self.arguments, input=payload, stdout=output or subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, timeout=480 if operation in
-                                    ("activate","rollback","stage","backup","download","verify") else 35, check=False,
+                                    ("activate","rollback","stage","backup","download","download_verified","verify") else 35, check=False,
                                     **silent_process_options())
         except FileNotFoundError:
             raise ValueError("OpenSSH не найден. Проверьте команду Get-Command ssh.exe в PowerShell.") from None

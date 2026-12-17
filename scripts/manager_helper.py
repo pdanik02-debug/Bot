@@ -34,10 +34,11 @@ SUMS = "SHA256SUMS-Ubuntu.txt"
 TAG = re.compile(r"v4\.\d+\.\d+-rc\.\d+")
 BACKUP = re.compile(r"\d{8}T\d{6}\.\d{6}Z\.tar\.gz")
 RECEIPT = re.compile(r"[0-9a-f]{48}")
-AGE = re.compile(r"age1[023456789acdefghjklmnpqrstuvwxyz]{58}")
+AGE = re.compile(r"age1(?:[023456789acdefghjklmnpqrstuvwxyz]{58}|pq1[023456789acdefghjklmnpqrstuvwxyz]{200,4096})")
 FIELDS = {
     "overview":{}, "release":{"tag":TAG}, "stage":{"tag":TAG}, "backups":{}, "backup":{},
     "verify":{"backup":BACKUP}, "download":{"backup":BACKUP,"recipient":AGE},
+    "download_verified":{"backup":BACKUP,"recipient":AGE},
     "logs":{"minutes":range(1,10081),"level":range(0,8)},
     "plan":{"tag":TAG,"backup":BACKUP,"mode":("activate","rollback")},
     "activate":{"receipt":RECEIPT,"confirm":TAG}, "rollback":{"receipt":RECEIPT,"confirm":TAG},
@@ -275,7 +276,7 @@ class Manager:
                 "ram_available":os.sysconf("SC_PAGE_SIZE")*os.sysconf("SC_AVPHYS_PAGES"),
                 "last_backup":self.backups()[:1],
                 "versions":sorted(p.name for p in self.releases.glob("v4.*") if TAG.fullmatch(p.name)),
-                "switch_enabled":(self.config/"manager-enable-switch").is_file()}
+                "switch_enabled":(self.config/"manager-enable-switch").is_file(),"verified_download":True}
 
     def backups(self):
         items=[]
@@ -313,7 +314,8 @@ class Manager:
             from contextlib import closing
             import sqlite3
             with closing(sqlite3.connect(database.resolve().as_uri()+"?mode=ro",uri=True)) as copy:
-                generation=4 if copy.execute("SELECT 1 FROM sqlite_master WHERE name='rc4_settlements'").fetchone() else 3
+                names={name for (name,) in copy.execute("SELECT name FROM sqlite_master")}
+                generation=5 if "rc5_stat_resets" in names else 4 if "rc4_settlements" in names else 3
         stat=path.stat()
         with tempfile.NamedTemporaryFile(dir=self.backup_dir,mode="w",delete=False) as stream:
             json.dump({"mtime":stat.st_mtime_ns,"bytes":stat.st_size},stream)
@@ -321,7 +323,10 @@ class Manager:
         os.replace(temporary,path.with_suffix(".verified.json"))
         return {"file":backup,"schema":schema,"sha256":digest(path),"bytes":stat.st_size,"restore":"PASS","generation":generation}
 
-    def download(self, backup, recipient):
+    def download_verified(self, backup, recipient):
+        return self.download(backup,recipient,verified=True)
+
+    def download(self, backup, recipient, *, verified=False):
         self.verify(backup)
         path=self.backup_path(backup)
         # Encrypt to a temporary file before emitting stdout. A failed age process
@@ -330,6 +335,8 @@ class Manager:
             encrypted=Path(work)/"backup.age"
             subprocess.run(["/usr/bin/age","-r",recipient,"-o",str(encrypted),str(path)],
                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=360,check=True)
+            if verified:
+                sys.stdout.buffer.write(json.dumps({"bytes":encrypted.stat().st_size,"sha256":digest(encrypted)}).encode()+b"\n")
             with encrypted.open("rb") as stream:
                 shutil.copyfileobj(stream,sys.stdout.buffer)
         return None
@@ -376,15 +383,17 @@ class Manager:
         current_schema=validate(self.database)
         if certified["schema"] != (target["schema"] if mode=="rollback" else current_schema):
             raise KnownError("Выбранная копия несовместима с целевой операцией.")
-        accepts_rc4=not (tag.startswith("v4.0.") or tag in ("v4.1.0-rc.1","v4.1.0-rc.2","v4.1.0-rc.3"))
-        if mode=="rollback" and certified["generation"]>=4 and not accepts_rc4:
-            raise KnownError("Выберите копию до RC.4. Старая версия не учитывает новые ведомости.")
-        if mode=="activate" and not accepts_rc4:
+        target_generation = (3 if tag.startswith("v4.0.") or tag in ("v4.1.0-rc.1","v4.1.0-rc.2","v4.1.0-rc.3")
+                             else 4 if tag=="v4.1.0-rc.4" else 5)
+        if mode=="rollback" and certified["generation"]>target_generation:
+            raise KnownError("Выберите проверенную копию, созданную до обновления на более новую версию.")
+        if mode=="activate" and target_generation<5:
             import sqlite3
             from contextlib import closing
             with closing(sqlite3.connect(self.database.resolve().as_uri()+"?mode=ro",uri=True)) as live:
-                if live.execute("SELECT 1 FROM sqlite_master WHERE name='rc4_settlements'").fetchone():
-                    raise KnownError("Для старой версии требуется откат с архивом до RC.4.")
+                names={name for (name,) in live.execute("SELECT name FROM sqlite_master")}
+                if "rc5_stat_resets" in names or target_generation<4 and "rc4_settlements" in names:
+                    raise KnownError("Для старой версии требуется откат с совместимым архивом.")
         if mode=="activate" and target["schema"]!=current_schema:
             raise KnownError("Смена схемы требует отдельно проверенной процедуры миграции.")
         if (self.workspace/"recovery.json").exists():
@@ -524,12 +533,19 @@ def main():
                 except BlockingIOError:
                     raise KnownError("Выполняется другая операция обслуживания.") from None
             result=getattr(manager,operation)(**values)
-        if operation != "download":
+        if operation not in ("download","download_verified"):
             print(json.dumps({"protocol":1,"result":result},ensure_ascii=False))
         return 0
     except (KnownError,ValueError,OSError,subprocess.SubprocessError,KeyError,tarfile.TarError):
         error=sys.exc_info()[1]
-        if operation=="download":
+        if operation in ("download","download_verified"):
+            if operation=="download_verified":
+                if isinstance(error,KnownError):
+                    message=str(error)
+                else:
+                    message="Архив не создан. Проверьте открытый ключ age и версию age на VPS."
+                sys.stdout.buffer.write(json.dumps({"error":message},ensure_ascii=False).encode()+b"\n")
+                return 0
             return 1
         message=str(error) if isinstance(error,KnownError) else (
             "Операция не выполнена. Проверьте конфигурацию, права и доступность пакета.")
