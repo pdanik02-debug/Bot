@@ -274,7 +274,7 @@ class RC4Data:
             raise ValueError("Неизвестная метрика.")
         with self.db() as db:
             return [dict(row) for row in db.execute(f"""SELECT COALESCE(o.nickname,p.nickname,f.name) nickname,
-                {stats[metric]} AS score FROM events e JOIN completed_lineup c ON c.event=e.id
+                {stats[metric]} AS score FROM rc6_visible_events e JOIN completed_lineup c ON c.event=e.id
                 JOIN directory_members f ON f.guild=e.guild AND f.member=c.member AND f.family=1
                 JOIN checkins a ON a.event=e.id AND a.member=c.member AND a.method='attendance'
                 LEFT JOIN discord_profiles p ON p.guild=e.guild AND p.member=c.member

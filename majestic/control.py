@@ -129,7 +129,7 @@ class ControlView(SafeView):
         elif action == "history":
             rows = await self.bot.call("event_cards",interaction.guild_id,history=True)
             completed=[row for row in rows if row["state"]!="active"]
-            await reply(interaction, "\n".join(event_label(row) for row in completed[-10:][::-1]) or "История пуста.")
+            await reply(interaction, "\n".join(event_label(row) for row in completed[-10:][::-1]) or "Нет завершённых мероприятий")
         elif action == "stats":
             await reply(interaction, await statistics(self.bot, interaction.guild_id, 7))
         elif action == "templates":

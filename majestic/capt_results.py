@@ -532,7 +532,7 @@ class CaptResults:
         since=max(since,self.statistics_period(guild))
         with self.db() as db:
             allowed = set(events) if events is not None else None
-            rows = db.execute("""SELECT e.*,r.outcome,r.rate,r.approved FROM events e LEFT JOIN capt_results r ON r.event=e.id
+            rows = db.execute("""SELECT e.*,r.outcome,r.rate,r.approved FROM rc6_visible_events e LEFT JOIN capt_results r ON r.event=e.id
                 WHERE e.guild=? AND e.event_type='capt' AND e.state='completed' AND COALESCE(e.completed_at,e.starts) BETWEEN ? AND ?
                 AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
                 AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)

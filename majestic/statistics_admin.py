@@ -52,7 +52,7 @@ class StatisticsAdmin:
         if action == "player" and category not in ("all", "regular", "capt", "attendance", "callers", "recruiters", "rating"):
             raise ValueError("Выберите категорию игрока.")
         if member and not db.execute("""SELECT 1 FROM directory_members WHERE guild=? AND member=? AND family=1
-                UNION ALL SELECT 1 FROM roster r JOIN events e ON e.id=r.event WHERE e.guild=? AND r.member=?""",
+                UNION ALL SELECT 1 FROM roster r JOIN rc6_visible_events e ON e.id=r.event WHERE e.guild=? AND r.member=?""",
                                        (guild,member,guild,member)).fetchone():
             raise ValueError("Игрок не найден в данных сервера.")
         rows = db.execute("""SELECT id,event_type FROM rc6_visible_events e WHERE guild=? AND state='completed'
@@ -136,7 +136,7 @@ class StatisticsAdmin:
                 rankings={metric:self.family_rating(guild,0,stamp,metric) for metric in ("visits","kills","damage")}
                 visits=self.attendance_summary(guild,0,stamp)
                 saved={"categories":summary,"details":{"rating":rankings,"attendance":visits,
-                        "callers":[dict(row) for row in db.execute("""SELECT e.organizer,COUNT(*) count FROM events e
+                        "callers":[dict(row) for row in db.execute("""SELECT e.organizer,COUNT(*) count FROM rc6_visible_events e
                             WHERE e.guild=? AND e.state='completed' AND NOT EXISTS(SELECT 1 FROM rc5_stat_exclusions x
                                 WHERE x.guild=e.guild AND x.category='callers' AND x.subject=e.id AND x.member IN (0,e.organizer))
                                 GROUP BY e.organizer ORDER BY count DESC""",(guild,))]}}

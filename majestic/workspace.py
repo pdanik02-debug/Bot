@@ -344,10 +344,10 @@ class WorkspaceData:
                               ORDER BY priority.key LIMIT 1),d.rank) AS rank,
                     COALESCE(o.nickname,dp.nickname,p.nickname) AS nickname,COALESCE(o.static_id,dp.static_id,p.static_id) AS static_id,
                     COALESCE(o.real_name,dp.real_name,'') AS real_name,dp.member IS NOT NULL AS synced,COALESCE(dp.roles,'{}') AS roles,
-                    (SELECT count(*) FROM participation p JOIN events e ON e.id=p.event
+                    (SELECT count(*) FROM participation p JOIN rc6_visible_events e ON e.id=p.event
                      WHERE e.guild=d.guild AND e.state='completed' AND p.member=d.member
                      AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)) AS eligible,
-                    (SELECT count(*) FROM participation p JOIN events e ON e.id=p.event
+                    (SELECT count(*) FROM participation p JOIN rc6_visible_events e ON e.id=p.event
                      WHERE e.guild=d.guild AND e.state='completed' AND p.member=d.member AND p.present
                      AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)) AS present
                 FROM players d LEFT JOIN profiles p USING(guild,member)
@@ -464,8 +464,10 @@ class WorkspaceData:
 
     def family_history(self, guild, member):
         with self.db() as db:
-            return db.execute("""SELECT stamp, actor, action FROM action_log WHERE guild=? AND
-                                 (actor=? OR action LIKE ?) ORDER BY id DESC LIMIT 150""",
+            return db.execute("""SELECT stamp,actor,action FROM action_log a WHERE guild=?
+                                 AND (actor=? OR action LIKE ?)
+                                 AND NOT EXISTS(SELECT 1 FROM rc6_archived_events x WHERE x.guild=a.guild AND x.event=a.event)
+                                 ORDER BY id DESC LIMIT 150""",
                               (guild, member, f"Участник {member} · %")).fetchall()
 
     def save_family_identity(self, guild, member, actor, nickname, static_id):

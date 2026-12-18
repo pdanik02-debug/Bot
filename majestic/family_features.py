@@ -404,11 +404,17 @@ class FamilyFeatures:
                                  ON l.application=r.id WHERE r.guild=? ORDER BY r.id DESC""", (guild,)).fetchall()
             exclusions={(row["category"],row["subject"],row["member"]) for row in db.execute(
                 """SELECT category,subject,member FROM rc5_stat_exclusions WHERE guild=?
-                   AND category IN ('recruiters','recruiter_interview')""",(guild,))}
+                   AND category IN ('recruiters','recruiter_interview','recruiter_created','recruiter_started','recruiter_finished')""",(guild,))}
             reports=[]
             for item in rows:
                 row=dict(item)
                 number=row["id"]
+                if ("recruiter_created",number,0) in exclusions:
+                    row["cohort_hidden"]=True
+                if ("recruiter_started",number,0) in exclusions:
+                    row["interview_at"]=None
+                if ("recruiter_finished",number,0) in exclusions:
+                    row["interview_finished"]=None
                 if ("recruiters",number,0) in exclusions:
                     row["decided"]=None
                     row["statistics_hidden"]=True

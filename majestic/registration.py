@@ -594,7 +594,7 @@ class Registration:
                 SELECT r.member,COALESCE(m.name,CAST(r.member AS TEXT)) AS name,
                     COUNT(*) AS eligible,SUM(r.present) AS present,
                     CAST(SUM(r.present) AS REAL)/COUNT(*) AS rate
-                FROM participation r JOIN events e ON e.id=r.event
+                FROM participation r JOIN rc6_visible_events e ON e.id=r.event
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=r.member
                 WHERE e.state='completed' AND (? IS NULL OR e.guild=?)
                     AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)

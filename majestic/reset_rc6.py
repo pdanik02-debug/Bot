@@ -41,6 +41,12 @@ class FullStatisticsReset:
                 SELECT 1 FROM rc6_archived_applications a WHERE a.guild=r.guild AND a.application=r.id)""")
 
     @staticmethod
+    def _active_recruitment_milestones(db,guild):
+        return [tuple(row) for row in db.execute("""SELECT r.id,r.interview_at,l.interview_finished
+            FROM recruitment r LEFT JOIN application_lifecycle l ON l.application=r.id
+            WHERE r.guild=? AND r.status IN ('pending','interview','processing') ORDER BY r.id""",(guild,))]
+
+    @staticmethod
     def _full_reset_plan(db, guild):
         events = [tuple(row) for row in db.execute("""SELECT id,channel,message,event_type FROM rc6_visible_events
             WHERE guild=? AND state IN ('completed','cancelled') ORDER BY id""", (guild,))]
@@ -61,7 +67,8 @@ class FullStatisticsReset:
             (SELECT count(*) FROM contract_payouts c JOIN events e ON e.id=c.event WHERE e.guild=?)""",
             (guild,)*5).fetchone()[0]
         removed = {"events": len(events), "applications": len(applications), "periods": len(periods)}
-        digest = sha256(json.dumps([guild,events,applications,periods,preserved]).encode()).hexdigest()
+        milestones=FullStatisticsReset._active_recruitment_milestones(db,guild)
+        digest = sha256(json.dumps([guild,events,applications,periods,preserved,milestones]).encode()).hexdigest()
         return events, applications, {"digest": digest, "category": "Полный сброс", "preserved": preserved,
                                       "removed": removed, "count": sum(removed.values())}
 
@@ -141,6 +148,12 @@ class FullStatisticsReset:
             db.executemany("INSERT OR IGNORE INTO rc5_stat_exclusions VALUES(?,?,?,0)",
                            ((guild, category, number) for number,*_ in applications
                             for category in ("recruiters","recruiter_interview")))
+            for number,started,finished in self._active_recruitment_milestones(db,guild):
+                for category, timestamp in (("recruiter_created",True),("recruiter_started",started),
+                                            ("recruiter_finished",finished)):
+                    if timestamp:
+                        db.execute("INSERT OR IGNORE INTO rc5_stat_exclusions VALUES(?,?,?,0)",
+                                   (guild,category,number))
             db.execute("DELETE FROM rc5_stat_periods WHERE guild=?", (guild,))
             for kind, rows in (("event",events),("application",applications)):
                 for _,channel,message,_ in rows:

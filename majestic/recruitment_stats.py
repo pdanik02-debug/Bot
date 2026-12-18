@@ -31,8 +31,9 @@ def summarize(rows, profiles, active, membership, start, end, zone, *, decision_
 
     for row in rows:
         if start <= row["created"] < end and not dict(row).get("statistics_hidden"):
-            overall["total"] += 1
-            bucket(row["created"])["total"] += 1
+            if not dict(row).get("cohort_hidden"):
+                overall["total"] += 1
+                bucket(row["created"])["total"] += 1
             if row["status"] in ("pending", "processing"):
                 overall["waiting"] += 1
         status, decided, interviewer, interview = (row[key] for key in ("status", "decided", "interviewer", "interview_at"))
