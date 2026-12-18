@@ -2,6 +2,7 @@
 import json
 import time
 from pathlib import Path
+from .finance_admin import FinanceAdministration
 
 DDL = (
     """CREATE TABLE IF NOT EXISTS rc4_drafts(guild INTEGER, actor INTEGER, kind TEXT, token TEXT NOT NULL,
@@ -146,7 +147,8 @@ class RC4Data:
     def _settlement_blocked(db,event):
         return db.execute("""SELECT 1 FROM rc4_settlements WHERE event=? AND state IN ('exported','paid')
             UNION ALL SELECT 1 FROM bonus_exports WHERE event=?
-            UNION ALL SELECT 1 FROM contract_payouts WHERE event=? LIMIT 1""",(event,event,event)).fetchone() is not None
+            UNION ALL SELECT 1 FROM contract_payouts WHERE event=?
+            UNION ALL SELECT 1 FROM rc7_finance_hidden WHERE source='event_due' AND number=? LIMIT 1""",(event,event,event,event)).fetchone() is not None
 
     def settlement_events(self,guild,offset=0,query="",*,archived=False):
         with self.db() as db:
@@ -158,6 +160,7 @@ class RC4Data:
                 AND NOT EXISTS(SELECT 1 FROM rc4_settlements WHERE event=e.id AND state IN ('exported','paid'))
                 AND NOT EXISTS(SELECT 1 FROM bonus_exports WHERE event=e.id)
                 AND NOT EXISTS(SELECT 1 FROM contract_payouts WHERE event=e.id)
+                AND NOT EXISTS(SELECT 1 FROM rc7_finance_hidden WHERE guild=e.guild AND source='event_due' AND number=e.id)
                 ORDER BY e.starts DESC,e.id DESC""",(guild,archived,archived)).fetchall()
             matches=[dict(row) for row in rows if query.casefold() in row["title"].casefold()]
             return matches[max(0,offset):max(0,offset)+21]
@@ -165,7 +168,7 @@ class RC4Data:
     def _settlement_players(self,db,guild,event,defaults=False):
         from .attendance_scope import scope_totals
         self._require_regular_premium(db.execute("SELECT event_type FROM events WHERE id=? AND guild=?",(event,guild)).fetchone())
-        title,rows=self._finance_rows(db,guild,event)
+        title,rows=self._finance_rows(db,guild,event,protected=True)
         players=self._current_static(db,guild,event,rows)
         options=db.execute("SELECT data FROM settings WHERE guild=?",(guild,)).fetchone()
         settings=json.loads(options[0]).get("finance",{}) if options else {}
@@ -180,6 +183,8 @@ class RC4Data:
 
     @staticmethod
     def _check_settlement_context(db,guild,event,archived):
+        if FinanceAdministration._finance_hidden(db,guild,"event_due",event):
+            raise ValueError("Обязательство по мероприятию аннулировано.")
         stored=db.execute("SELECT 1 FROM rc6_archived_events WHERE guild=? AND event=?",(guild,event)).fetchone()
         if bool(stored) != archived:
             raise ValueError("Список мероприятий изменился. Откройте актуальный раздел выплат.")
@@ -192,7 +197,7 @@ class RC4Data:
     @staticmethod
     def _settlement_row(db,guild,number):
         row=db.execute("SELECT * FROM rc4_settlements WHERE guild=? AND id=?",(guild,number)).fetchone()
-        if not row:
+        if not row or FinanceAdministration._finance_hidden(db,guild,"event",number):
             raise ValueError("Ведомость недоступна.")
         return dict(row)|{"snapshot":json.loads(row["snapshot"])}
 

@@ -22,15 +22,15 @@ QUIET = discord.AllowedMentions.none()
 
 
 class EventView(discord.ui.View):
-    def __init__(self, bot, event, kind="public", style=None, *, check_available=True, legacy=False, modern=None):
+    def __init__(self, bot, event, kind="public", style=None, *, check_available=True, legacy=False, modern=None, capture=False):
         super().__init__(timeout=None)
         from .render import button_specs, defaults
         self.bot = bot
         self.event = event
         buttons = list(button_specs(kind, style or defaults(kind)))
-        if modern=="regular":
-            buttons=[item for item in buttons if item[0]!="ready"]
-        if legacy or modern=="capt":
+        if modern=="regular" or capture:
+            buttons=[item for item in buttons if item[0]!="ready" and not (kind=="closed" and item[0]=="join")]
+        if (legacy or modern=="capt") and not capture:
             buttons.append(("check", "Отметиться", 3, None))
         for action, label, color, emoji in buttons:
             button = discord.ui.Button(label=label, style=discord.ButtonStyle(color), emoji=emoji,
@@ -44,6 +44,9 @@ class EventView(discord.ui.View):
                     except ValueError as error:
                         await feedback(interaction, str(error))
                     return
+                if capture:
+                    from .capt_status import personal_capture
+                    return await personal_capture(bot,interaction,event,action=action)
                 received=time.perf_counter()
                 await interaction.response.defer()
                 LOG.info("Кнопка события · этап ACK %.0f мс",(time.perf_counter()-received)*1000)
@@ -52,6 +55,8 @@ class EventView(discord.ui.View):
                 except ValueError as exc:
                     await bot.personal_status(interaction,event,str(exc),error=True)
                 else:
+                    from .discord_response import committed
+                    committed(interaction)
                     await bot.personal_status(interaction,event,message)
                 finally:
                     LOG.info("Кнопка события · полный ответ %.0f мс",(time.perf_counter()-received)*1000)
@@ -60,8 +65,8 @@ class EventView(discord.ui.View):
             self.add_item(button)
 
     async def on_error(self, interaction, error, item):
-        LOG.error("Ошибка кнопки сбора №%s (%s)", self.event, type(error).__name__)
-        await feedback(interaction, "Не удалось обработать действие. Повторите попытку.")
+        from .discord_response import report_error
+        await report_error(interaction,error)
 
 
 async def feedback(interaction, message):
@@ -125,13 +130,18 @@ class FamilyBot(commands.Bot):
             if event["message"]:
                 if event["state"] == "active":
                     from .discord_roster import add_roster_button
-                    view=EventView(self,event["id"],legacy=True)
+                    view=EventView(self,event["id"],legacy=True,capture=event["event_type"]=="capt")
+                    if event["event_type"]=="capt":
+                        from .capt_status import add_status_button
+                        add_status_button(view,self,event["id"])
                     add_roster_button(view,self,event["id"])
                     self.add_view(view,message_id=event["message"])
                     self.dirty.add(event["id"])
                 elif event["event_type"] == "capt" and event["state"] == "completed":
                     from .discord_roster import add_roster_button
                     view=CaptView(self,event["id"])
+                    from .capt_status import add_status_button
+                    add_status_button(view,self,event["id"])
                     add_roster_button(view,self,event["id"])
                     self.add_view(view,message_id=event["message"])
                     if event["id"] in pending:
@@ -169,10 +179,14 @@ class FamilyBot(commands.Bot):
                 LOG.warning("Состав Discord временно недоступен для сервера %s", guild.id)
 
     async def on_member_join(self, member):
+        from .discord_logs import observe_member
+        await observe_member(self,member,True)
         await self.update_member_profiles(member.guild, members=[member])
         await self.sync_rank_members(member.guild, [member])
 
     async def on_member_remove(self, member):
+        from .discord_logs import observe_member
+        await observe_member(self,member,False)
         await self.update_member_profiles(member.guild, members=[], departed=[member.id])
         if await self.call("guild_enabled", member.guild.id):
             self.dirty.update(await self.call("sync_signup_roles", member.guild.id, {member.id: []}))
@@ -191,6 +205,16 @@ class FamilyBot(commands.Bot):
             await self.sync_rank_members(after.guild, [after])
             await self.reconcile_recruitment_membership(after.guild,[after])
         await self.update_member_profiles(after.guild, members=[after])
+
+    async def on_voice_state_update(self,member,before,after):
+        if member.bot or member.guild.unavailable or not await self.call("guild_enabled",member.guild.id):
+            return
+        config=(await self.call("settings",member.guild.id)).get("recruitment",{})
+        waiting=config.get("waiting_voice") or config.get("voice")
+        was=getattr(before.channel,"id",None)==waiting
+        now=getattr(after.channel,"id",None)==waiting
+        if waiting and was != now:
+            await self.call("recruitment_voice_state",member.guild.id,member.id,"waiting" if now else "left",waiting)
 
     async def on_user_update(self, before, after):
         for guild in self.guilds:
@@ -392,7 +416,7 @@ class FamilyBot(commands.Bot):
         self.card_jobs[number]=asyncio.create_task(worker())
 
     async def player_action(self, guild, number, member, action):
-        if not guild or not await self.call("guild_enabled", guild.id) or not await self.call("event", number, guild.id):
+        if not guild or not await self.call("guild_enabled", guild.id) or not (event:=await self.call("event", number, guild.id)):
             raise ValueError("Сбор не найден на этом сервере.")
         if member.bot or member.pending:
             raise ValueError("Регистрация доступна участникам сервера.")
@@ -410,7 +434,7 @@ class FamilyBot(commands.Bot):
             elif action == "leave":
                 left = await self.call("leave", number, member.id)
                 message = "Вы покинули сбор." if left else "Вы не записаны на этот сбор."
-            elif action=="ready" and (await self.call("registration",number)).get("rc4_finish_minutes"):
+            elif action=="ready" and (event["event_type"]=="capt" or (await self.call("registration",number)).get("rc4_finish_minutes")):
                 await self.call("ready",number,member.id)
                 message="Готовность подтверждена."
             elif action == "ready":
@@ -455,7 +479,7 @@ class FamilyBot(commands.Bot):
                 config["display_rates"]=(rates["rate"],rates["damage_rate"])
             modern=event["event_type"] if config.get("rc4_finish_minutes") else None
             window=modern!="capt" or event["starts"]-300<=time.time()<config.get("auto_finish_due",float("inf"))
-            view=EventView(self,event["id"],kind,style,modern=modern,check_available=window)
+            view=EventView(self,event["id"],kind,style,modern=modern,check_available=window,capture=event["event_type"]=="capt")
         if event["event_type"]=="capt" and event["state"]=="completed":
             from .capt_discord import CaptView
             from .capt_results import OUTCOMES
@@ -477,10 +501,13 @@ class FamilyBot(commands.Bot):
                                 f"{sum(p['amount'] for p in results.values()):,} $" if capt["approved"] else "\nНачисления появятся после утверждения.")
             view=CaptView(self,event["id"],disabled=not opened)
         if view:
+            if event["event_type"]=="capt":
+                from .capt_status import add_status_button
+                add_status_button(view,self,event["id"])
             add_roster_button(view,self,event["id"])
-        embed=event_embed(event,config|{"named_roster":True},players,style)
+        embed=event_embed(event,config|{"named_roster":True,"discord_compact":True},players,style)
         if description:
-            embed.add_field(name="CRAMER | КАПТ ЗАВЕРШЁН" if capt["outcome"] else "Результат капта",value=description,inline=False)
+            embed.add_field(name="Капт завершён" if capt["outcome"] else "Результат капта",value=description,inline=False)
         return {"embed":embed,"view":view,"content":status_text(style,kind)}
 
     async def embed(self, event):
@@ -603,6 +630,7 @@ class FamilyBot(commands.Bot):
 
     async def reminder_tick(self):
         from .reset_discord import reconcile_resets
+        from .discord_logs import reconcile_discord_logs
         await reconcile_resets(self)
         now = int(time.time())
         self.dirty.update(await self.call("auto_close", now))
@@ -634,6 +662,7 @@ class FamilyBot(commands.Bot):
                         await publish_review(self,guild,number)
                 except (discord.HTTPException,OSError,ValueError):
                     LOG.warning("Заявка %s ожидает отправки рекрутерам",number)
+        await reconcile_discord_logs(self)
         from .control import maintenance
         await maintenance(self, now)
         for event, slot in await asyncio.to_thread(lambda: list(self.store.pending(now, private=True))):
@@ -660,20 +689,33 @@ class FamilyBot(commands.Bot):
             role.mentionable or channel.permissions_for(channel.guild.me).mention_everyone) else ""
 
 
+async def suggest_events(bot,interaction,current,*,manager=False,active=None,regular=False):
+    if not interaction.guild_id or not await bot.call("guild_enabled",interaction.guild_id):
+        return []
+    rows=await bot.call("events",interaction.guild_id,active)
+    zone=ZoneInfo((await bot.call("settings",interaction.guild_id))["zone"])
+    query=str(current).casefold()
+    choices=[]
+    for row in reversed(rows):
+        if query not in row["title"].casefold() or (regular and (row["event_type"]!="regular" or row["state"]!="completed")):
+            continue
+        if manager and not await bot.can_manage(interaction,row["organizer"]):
+            if row["state"]!="active" or not await bot.call("manager",row["id"],interaction.user.id):
+                continue
+        choices.append(app_commands.Choice(name=f"{row['title'][:75]} · {datetime.fromtimestamp(row['starts'],zone):%d.%m %H:%M}",
+                                          value=row["id"]))
+        if len(choices)==25:
+            break
+    return choices
+
+
 def register(bot):
     tree = bot.tree
 
     @tree.error
     async def on_error(interaction, error):
-        original = getattr(error, "original", error)
-        if isinstance(original, ValueError):
-            message = str(original)
-        elif isinstance(original, discord.Forbidden):
-            message = "Discord отклонил действие. Проверьте права бота в канале."
-        else:
-            LOG.error("Ошибка команды Discord (%s)", type(original).__name__)
-            message = "Не удалось выполнить команду. Подробности в журнале работы."
-        await feedback(interaction, message)
+        from .discord_response import report_error
+        await report_error(interaction,error)
 
     @tree.command(name="сбор", description="Создать и опубликовать сбор")
     @app_commands.guild_only()
@@ -689,6 +731,7 @@ def register(bot):
 
     @tree.command(name="выплата", description="Получить приватный файл выплаты за завершённый сбор")
     @app_commands.guild_only()
+    @app_commands.rename(номер="мероприятие")
     async def contract(interaction: discord.Interaction, номер: int):
         async def authorize(current):
             event = await bot.checked_event(current, номер)
@@ -706,22 +749,12 @@ def register(bot):
         await confirm_contract(bot, interaction, номер, authorize)
 
     @contract.autocomplete("номер")
-    async def finished_contracts(interaction: discord.Interaction, current: str):
-        if not interaction.guild_id or not await bot.call("guild_enabled", interaction.guild_id):
-            return []
-        tier = await bot.tier(interaction)
-        rows = await bot.call("events", interaction.guild_id, False)
-        query = str(current).casefold()
-        zone=ZoneInfo((await bot.call("settings",interaction.guild_id))["zone"])
-        choices = [app_commands.Choice(name=f"{row['title'][:75]} · {datetime.fromtimestamp(row['starts'],zone):%d.%m %H:%M}",
-                                       value=row["id"])
-                   for row in reversed(rows) if row["state"] == "completed"
-                   and (tier >= 2 or row["organizer"] == interaction.user.id)
-                   and query in f"{row['title']} {row['id']}".casefold()]
-        return choices[:25]
+    async def finished_contracts(interaction:discord.Interaction,current:str):
+        return await suggest_events(bot,interaction,current,manager=True,active=False,regular=True)
 
     @tree.command(name="опубликовать_сбор", description="Восстановить публикацию сохранённого сбора")
     @app_commands.guild_only()
+    @app_commands.rename(номер="мероприятие")
     async def republish(interaction: discord.Interaction, номер: int):
         await interaction.response.defer(ephemeral=True, thinking=True)
         async with bot.event_lock(номер):
@@ -746,6 +779,7 @@ def register(bot):
 
     @tree.command(name="состав",description="Показать полный состав события в личном меню")
     @app_commands.guild_only()
+    @app_commands.rename(номер="мероприятие")
     async def event_roster(interaction:discord.Interaction,номер:int):
         from .discord_roster import roster
         await roster(bot,interaction,номер)
@@ -765,6 +799,7 @@ def register(bot):
 
     @tree.command(name="изменить_сбор", description="Изменить сведения о сборе или перенести его")
     @app_commands.guild_only()
+    @app_commands.rename(номер="мероприятие")
     async def edit(interaction: discord.Interaction, номер: int, название: str | None = None,
                    описание: str | None = None, время: str | None = None,
                    место: str | None = None):
@@ -782,11 +817,15 @@ def register(bot):
                                     название[:80] if название is not None else row["kind"])
             if not result:
                 raise ValueError("Изменять можно только открытый сбор.")
+            from .discord_response import committed
+            committed(interaction)
+            bot.queue_card(номер)
             await bot.call("audit", interaction.guild_id, номер, interaction.user.id, "Изменён сбор")
             await refresh_after_write(bot, interaction, номер)
 
     @tree.command(name="закрыть_сбор", description="Отменить или завершить сбор")
     @app_commands.guild_only()
+    @app_commands.rename(номер="мероприятие")
     @app_commands.choices(действие=[app_commands.Choice(name="Отменить", value="cancelled"),
                                      app_commands.Choice(name="Завершить", value="completed")])
     async def close_event(interaction: discord.Interaction, номер: int, действие: discord.app_commands.Choice[str]):
@@ -801,8 +840,21 @@ def register(bot):
                 raise ValueError("Завершить или отменить сбор может его коллер или руководство.")
             if not await bot.call("transition", номер, действие.value):
                 raise ValueError("Сбор уже закрыт.")
+            from .discord_response import committed
+            committed(interaction)
+            bot.queue_card(номер)
             await bot.call("audit", interaction.guild_id, номер, interaction.user.id, STATES[действие.value])
             await refresh_after_write(bot, interaction, номер)
+
+    @republish.autocomplete("номер")
+    @edit.autocomplete("номер")
+    @close_event.autocomplete("номер")
+    async def active_managed_events(interaction:discord.Interaction,current:str):
+        return await suggest_events(bot,interaction,current,manager=True,active=True)
+
+    @event_roster.autocomplete("номер")
+    async def roster_events(interaction:discord.Interaction,current:str):
+        return await suggest_events(bot,interaction,current)
 
     @tree.command(name="статистика", description="Общие или индивидуальные итоги сборов")
     @app_commands.guild_only()
@@ -840,6 +892,9 @@ def register(bot):
     async def settings(interaction: discord.Interaction, пояс: str | None = None,
                        интервалы: str | None = None, тема: str | None = None, логотип: str | None = None,
                        организаторы: discord.Role | None = None, тест: bool | None = None):
+        if all(value is None for value in (пояс,интервалы,тема,логотип,организаторы,тест)):
+            from .discord_admin import settings_menu
+            return await settings_menu(bot,interaction)
         await bot.require_owner(interaction.user.id)
         updates = {}
         if пояс is not None:

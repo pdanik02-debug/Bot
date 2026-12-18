@@ -18,37 +18,40 @@ NOTICES = {"promoted": "Вы переведены из резерва в осн�
 
 
 def card(title, text):
-    return discord.Embed(title=f"CRAMER | {title}", description=text, color=RED)
+    return discord.Embed(title=title.removeprefix("CRAMER | "), description=text or None, color=RED)
 
 
 async def wizard_reply(interaction, text, view=None, *, embed=None, file=None):
+    if getattr(interaction,"is_expired",lambda:False)():
+        if file:
+            file.close()
+        return
     payload={"content":text,"view":view,"allowed_mentions":QUIET}
     if embed is not None:
         payload["embed"]=embed
-    flags = getattr(getattr(interaction, "message", None), "flags", None)
-    if bool(getattr(flags, "ephemeral", False)) and not getattr(interaction,"is_expired",lambda:False)():
-        try:
-            if not interaction.response.is_done():
-                await interaction.response.edit_message(**payload, **({"attachments":[file] if file else []} if embed is not None else {}))
-                return
-            if interaction.response.type == discord.InteractionResponseType.deferred_message_update:
-                await interaction.edit_original_response(**payload, **({"attachments":[file] if file else []} if embed is not None else {}))
-                return
-        except (discord.NotFound, discord.InteractionResponded):
-            return
-    if getattr(interaction,"is_expired",lambda:False)():
-        return
-    if embed is None and file is None:
-        return await reply(interaction, text, view)
-    sender=interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
-    if file:
-        payload["file"]=file
-    await sender(**payload,ephemeral=True)
+    flags=getattr(getattr(interaction,"message",None),"flags",None)
+    ephemeral=bool(getattr(flags,"ephemeral",False))
+    response=interaction.response
+    deferred_channel=response.is_done() and getattr(response,"type",None)==discord.InteractionResponseType.deferred_channel_message
+    deferred_update=ephemeral and response.is_done() and getattr(response,"type",None)==discord.InteractionResponseType.deferred_message_update
+    try:
+        if deferred_channel or deferred_update:
+            await interaction.edit_original_response(**payload,attachments=[file] if file else [])
+        elif ephemeral and not response.is_done():
+            await response.edit_message(**payload,**({"attachments":[file] if file else []} if embed is not None else {}))
+        else:
+            sender=interaction.followup.send if response.is_done() else response.send_message
+            if embed is None and file is None:
+                await sender(text,view=view,ephemeral=True,allowed_mentions=QUIET)
+            else:
+                await sender(**payload,ephemeral=True,**({"file":file} if file else {}))
+    finally:
+        if file:
+            file.close()
 
 
 async def reply(interaction, text, view=None):
-    sender = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
-    await sender(text, view=view, ephemeral=True, allowed_mentions=QUIET)
+    await wizard_reply(interaction,text,view)
 
 
 def add_button(view, label, callback, style=discord.ButtonStyle.secondary, custom_id=None, row=None):
@@ -80,16 +83,14 @@ def can_report_interaction_error(interaction,error):
 
 class SafeView(discord.ui.View):
     async def on_error(self, interaction, error, item):
-        log_interaction_error("Ошибка панели Cramer",error)
-        if can_report_interaction_error(interaction,error):
-            await feedback(interaction, str(error) if isinstance(error, ValueError) else "Обновите панель и проверьте состояние.")
+        from .discord_response import report_error
+        await report_error(interaction,error)
 
 
 class SafeModal(discord.ui.Modal):
     async def on_error(self, interaction, error):
-        log_interaction_error("Ошибка формы Cramer",error)
-        if can_report_interaction_error(interaction,error):
-            await feedback(interaction, str(error) if isinstance(error, ValueError) else "Откройте форму ещё раз и проверьте сохранённые данные.")
+        from .discord_response import report_error
+        await report_error(interaction,error)
 
 
 class ControlView(SafeView):
@@ -318,13 +319,16 @@ async def create_event(bot, interaction, data, config, *, channel_id=None, reque
     member_roles = {member.id: [role.id for role in member.roles] for member in guild.members if member.id in eligible}
     number = await bot.call("create", guild=guild.id, channel=public.id, organizer=interaction.user.id,
                             role=role.id if role else 0, members=members, member_roles=member_roles,
-                            registration=config,request=request,preferences=preferences,capt_rates=capt_rates,**data)
+                            registration=config,request=request,preferences=preferences,capt_rates=capt_rates,publish_pending=True,**data)
+    from .discord_response import committed
+    committed(interaction)
     await audit(bot, interaction, number, "Создан сбор")
     try:
         await publish(bot, number, public, role, settings)
     except (discord.HTTPException, OSError):
-        await wizard_reply(interaction, None, embed=card("МЕРОПРИЯТИЕ СОХРАНЕНО", f"«{data['title']}». Проверьте канал и используйте /опубликовать_сбор."))
+        await wizard_reply(interaction, None, embed=card("МЕРОПРИЯТИЕ СОХРАНЕНО", f"«{data['title']}». Обновление карточки ожидается."))
         return
+    await bot.call("finish_discord_publish",guild.id,number)
     await wizard_reply(interaction,None,embed=card("ОПУБЛИКОВАНО",f"«{data['title']}» опубликован в {public.mention}."))
 
 
@@ -456,6 +460,9 @@ class EventControl(SafeView):
                     else:
                         changed = await bot.call("transition", number, key)
                     if changed:
+                        from .discord_response import committed
+                        committed(confirmed)
+                        bot.dirty.add(number)
                         await audit(bot, confirmed, number, {
                             "tag": "Закрыта запись с уведомлением", "quiet": "Запись закрыта бесшумно",
                             "open": "Запись открыта", "remind": "Назначено напоминание",
@@ -805,6 +812,7 @@ def register_control(bot):
 
     @tree.command(name="управление", description="Открыть управление конкретным сбором")
     @app_commands.guild_only()
+    @app_commands.rename(номер="мероприятие")
     async def manage(interaction: discord.Interaction, номер: int):
         event=await bot.checked_event(interaction,номер,active_only=False)
         if event["event_type"]=="capt" and event["state"]=="completed":
@@ -812,8 +820,14 @@ def register_control(bot):
             return await manage_results(bot,interaction,номер)
         await show_event(bot, interaction, номер)
 
+    @manage.autocomplete("номер")
+    async def manageable(interaction:discord.Interaction,current:str):
+        from .bot import suggest_events
+        return await suggest_events(bot,interaction,current,manager=True)
+
     @tree.command(name="шаблон", description="Применить, сохранить, скопировать или удалить шаблон")
     @app_commands.guild_only()
+    @app_commands.rename(номер="мероприятие")
     @app_commands.choices(действие=[app_commands.Choice(name=label, value=value) for label, value in
                                   (("Применить", "use"), ("Сохранить из сбора", "save"),
                                    ("Копировать", "copy"), ("Удалить", "delete"))])
@@ -847,6 +861,11 @@ def register_control(bot):
                 await bot.call("edit_template", guild, название, delete=True)
                 await reply(confirmed, "Шаблон удалён.")
             await reply(interaction, "Удалить шаблон?", ConfirmView(interaction.user.id, commit))
+
+    @template.autocomplete("номер")
+    async def template_events(interaction:discord.Interaction,current:str):
+        from .bot import suggest_events
+        return await suggest_events(bot,interaction,current,manager=True)
 
     @tree.command(name="личное_дело", description="Просмотреть личное дело или отредактировать данные игрока")
     @app_commands.guild_only()

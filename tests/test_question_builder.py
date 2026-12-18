@@ -118,7 +118,7 @@ class QuestionBuilderTests(unittest.TestCase):
                         next_step = interaction()
                         await view.children[0].callback(next_step)
                         modal = next_step.response.send_modal.call_args.args[0]
-                self.assertIn("Прикрепите",step.response.send_message.call_args.kwargs["embed"].description)
+                self.assertIn("Ожидается фотография",step.response.send_message.call_args.kwargs["embed"].description)
                 self.assertFalse(any(b.label=="Отправить заявку" for b in step.response_view().children))
                 # Encode a fresh valid PNG through Qt for the real attachment decoder.
                 from PySide6.QtGui import QImage
@@ -143,7 +143,7 @@ class QuestionBuilderTests(unittest.TestCase):
                         await upload_modal.on_submit(upload)
                     self.assertIsNone(reopened.recruitment_row(100,number+1))
                     preview=upload.followup.send.call_args.kwargs
-                    self.assertIn("Фото прикреплено",preview["embed"].description)
+                    self.assertIn("Готова к отправке",preview["embed"].description)
                     send=next(b for b in preview["view"].children if b.label=="Отправить заявку")
                     await send.callback(interaction())
                 sent = channel.send.call_args.kwargs

@@ -55,6 +55,8 @@ class RC3Data:
 
     def recruitment_status(self,guild,member):
         with self.db() as db:
-            row=db.execute("""SELECT r.id,r.status,r.reason FROM rc6_visible_recruitment r LEFT JOIN application_lifecycle l ON l.application=r.id
+            row=db.execute("""SELECT r.id,r.status,r.reason,r.nick,r.static,r.created,r.actor,COALESCE(x.invited_by,r.interviewer) interviewer,
+                COALESCE(x.invited_at,r.interview_at) interview_at,l.interview_finished,x.voice,x.decision FROM rc6_visible_recruitment r
+                LEFT JOIN application_lifecycle l ON l.application=r.id LEFT JOIN rc7_application_state x ON x.application=r.id
                 WHERE r.guild=? AND r.member=? AND COALESCE(l.deleted,0)=0 ORDER BY r.id DESC LIMIT 1""",(guild,member)).fetchone()
             return dict(row) if row else None

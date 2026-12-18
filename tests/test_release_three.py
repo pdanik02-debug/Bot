@@ -135,7 +135,7 @@ class ReleaseThreeTests(unittest.TestCase):
                 details = Interaction(guild,guild.get_member(93))
                 await picker.callback(details)
                 text = details.response.send_message.call_args.args[0]
-                self.assertIn("номер — обязательный",text)
+                self.assertIn("мероприятие — обязательный",text)
                 self.assertIn("модератор",text)
                 with self.assertRaises(ValueError):
                     await picker.callback(Interaction(guild,guild.get_member(92)))

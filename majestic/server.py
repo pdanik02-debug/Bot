@@ -114,6 +114,10 @@ class Server(DiscordDesktopActions):
             guild=self.test_profile.guild_id if self.test_profile else None
             if not self.store.event(event,guild,include_hidden=True):
                 raise ValueError("Мероприятие недоступно.")
+        if method=="capt_blocking_sheets":
+            # RC6 Windows uses this list solely to offer cancellation during deletion.
+            # RC7 deletion keeps the linked statements and does not offer this choice.
+            return []
         if method == "event" and self.test_profile:
             event=args[0] if args else kwargs.get("event")
             return self.store.event(event,self.test_profile.guild_id,include_hidden=kwargs.get("include_hidden",False))

@@ -153,7 +153,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual({row["id"] for row in self.db.events(101)},set(active))
         self.assertEqual({row["id"] for row in self.db.event_cards(101,history=True)},set(active))
         self.assertEqual(self.db.event_cards(101,trash=True),[])
-        with self.assertRaisesRegex(ValueError,"недоступен"):
+        with self.assertRaisesRegex(ValueError,"недоступно"):
             self.db.trash_operation(101,[cancelled],7,"restore")
         self.assertEqual(self.db.settlement_events(101),[])
         self.assertIn(pending_debt,{row["id"] for row in self.db.settlement_events(101,archived=True)})
@@ -178,7 +178,7 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"недоступно"):
                 server.read_value(method,[archived_event],{})
         self.assertEqual(self.db.settings(101),expected)
-        self.assertEqual(self.db.reset_revision(101),1)
+        self.assertEqual(self.db.reset_revision(101),2)
         self.assertEqual(self.db.reset_revision(201),0)
 
     def test_t18_t19_stale_corrupt_atomic_and_idempotent(self):

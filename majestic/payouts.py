@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import time
 
+from .finance_admin import FinanceAdministration
 from .capt_results import TXT_HEADER, capt_payment, reason_text, whole
 
 
@@ -61,12 +62,16 @@ class Payouts:
                        stamp,actor,state,0,json_extract(snapshot,'$.total') FROM manual_payouts WHERE guild=:guild
                 ) h WHERE NOT EXISTS(SELECT 1 FROM rc4_test_finance_archive x
                     WHERE x.guild=:guild AND x.source=h.source AND x.number=h.number)
+                AND NOT EXISTS(SELECT 1 FROM rc7_finance_hidden x WHERE x.guild=:guild
+                    AND x.source=h.source AND x.number=h.number)
                 ORDER BY stamp DESC, source, number DESC, revision DESC LIMIT 13 OFFSET :offset""",
                 {"guild":guild,"offset":page*12}).fetchall()
         return [dict(row) for row in rows]
 
     def legacy_finance_file(self,guild,source,number,revision):
         with self.db() as db:
+            if self._finance_hidden(db,guild,source,number):
+                raise ValueError("Файл недоступен.")
             if source=="bonus":
                 row=db.execute("""SELECT json_extract(b.data,'$.text') FROM bonus_exports b JOIN events e ON e.id=b.event
                                   WHERE e.guild=? AND b.event=? AND b.revision=?""",(guild,number,revision)).fetchone()
@@ -136,7 +141,7 @@ class Payouts:
     @staticmethod
     def _manual_saved(db,guild,number):
         row=db.execute("SELECT * FROM manual_payouts WHERE guild=? AND id=?",(guild,number)).fetchone()
-        if not row:
+        if not row or FinanceAdministration._finance_hidden(db,guild,"calculator",number):
             raise ValueError("Операция недоступна на этом сервере.")
         return dict(row)|{"snapshot":json.loads(row["snapshot"])}
 
@@ -148,7 +153,9 @@ class Payouts:
         with self.db() as db:
             return db.execute("""SELECT id,actor,stamp,state,json_extract(snapshot,'$.comment') comment,
                              json_extract(snapshot,'$.total') total FROM manual_payouts
-                             WHERE guild=? ORDER BY id DESC LIMIT 26 OFFSET ?""",(guild,max(0,offset))).fetchall()
+                             WHERE guild=? AND NOT EXISTS(SELECT 1 FROM rc7_finance_hidden h
+                               WHERE h.guild=manual_payouts.guild AND h.source='calculator' AND h.number=manual_payouts.id)
+                             ORDER BY id DESC LIMIT 26 OFFSET ?""",(guild,max(0,offset))).fetchall()
 
     def payout_action(self,guild,actor,action,*,number=None,operation=None,digest=None,reason="",parameters=None):
         with self.db() as db:
@@ -206,6 +213,7 @@ class Payouts:
         for row in db.execute("""SELECT e.*,r.rate,r.individual,r.outcome,r.approved,r.revision FROM capt_results r
             JOIN rc6_visible_events e ON e.id=r.event WHERE e.guild=? AND e.state IN ('active','completed')
             AND NOT EXISTS (SELECT 1 FROM hidden_events h WHERE h.event=e.id)
+            AND NOT EXISTS (SELECT 1 FROM rc7_finance_hidden h WHERE h.guild=e.guild AND h.source='capt_due' AND h.number=e.id)
             AND NOT EXISTS (SELECT 1 FROM purged_events p WHERE p.event=e.id)
             ORDER BY e.starts,e.id""",(guild,)):
             details=self._capt_details(db,row)

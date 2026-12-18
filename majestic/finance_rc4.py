@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import discord
 
 from .capt_discord import finance_authorize
+from .discord_response import committed
 from .control import ConfirmView, SafeView, add_button, card, wizard_reply
 from .payout_discord import Calculator, InputForm, rate_form
 
@@ -48,7 +49,7 @@ async def finance_back(bot,interaction,guild,actor):
 
 async def event_list(bot,interaction,guild,actor,page=0,*,archived=False):
     await finance_authorize(bot,interaction,guild,actor)
-    rows=await bot.call("settlement_events",guild,page*20,archived=archived)
+    rows=await bot.call("discord_regular_dues",guild,page*20,archived=archived)
     zone=ZoneInfo((await bot.call("settings",guild))["zone"])
     view=SafeView(timeout=1800)
     if rows:
@@ -73,14 +74,18 @@ async def event_list(bot,interaction,guild,actor,page=0,*,archived=False):
             await event_list(bot,current,guild,actor)
         else:
             await finance_back(bot,current,guild,actor)
-    if not archived and await bot.call("settlement_events",guild,archived=True):
+    if not archived and await bot.call("discord_regular_dues",guild,archived=True):
         async def obligations(current):
             await event_list(bot,current,guild,actor,archived=True)
         add_button(view,"Обязательства до сброса",obligations)
+    async def history(current):
+        from .service_discord import finance_history
+        await finance_history(bot,current,guild,actor)
+    add_button(view,"История выплат",history)
     add_button(view,"Назад",back)
     title="ОБЯЗАТЕЛЬСТВА ДО СБРОСА" if archived else "ВЫПЛАТЫ ЗА МП"
     await wizard_reply(interaction,None,view,embed=card(title,"Выберите мероприятие." if rows else
-                                                    "Нет завершённых мероприятий без ведомости."))
+                                                    "Нет доступных выплат."))
 
 
 class EventPayout:
@@ -142,6 +147,7 @@ class EventPayout:
                     await finance_authorize(bot,current,guild,actor)
                     row=await bot.call("settlement_export",guild,actor,self.event,self.operation,
                                        sorted(self.members),mode=mode,archived=self.archived,**(self.params or {}))
+                    committed(current)
                     await statement(bot,current,guild,actor,"event",row,include_file=True)
                 return send
             add_button(view,"Параметры" if self.params else "Рассчитать премию",parameters,discord.ButtonStyle.primary)
@@ -202,6 +208,7 @@ async def statement(bot,interaction,guild,actor,source,row,*,include_file=False)
                     fresh=await bot.call(loader,guild,number)
                     if fresh["state"]!=target:
                         raise
+                committed(submitted)
                 await statement(bot,submitted,guild,actor,source,fresh)
             prompt="Подтвердите фактический перевод." if action=="pay" else "Подтвердите, что деньги не переводились."
             await wizard_reply(current,None,ConfirmView(actor,commit,private_update=True),
@@ -223,23 +230,21 @@ async def statement(bot,interaction,guild,actor,source,row,*,include_file=False)
     await wizard_reply(interaction,None,view,embed=card("ВЕДОМОСТЬ ВЫПЛАТ",description),file=file)
 
 
-async def capt_list(bot,interaction,guild,actor,day,selected=frozenset(),page=0,operation=None):
+async def capt_list(bot,interaction,guild,actor,day,selected=frozenset(),page=0,operation=None,*,archived=False):
     await finance_authorize(bot,interaction,guild,actor)
     operation=operation or uuid4().hex
     zone=ZoneInfo((await bot.call("settings",guild))["zone"])
     today=datetime.now(zone).date()
-    rows,_=await bot.call("capt_day",guild,day)
-    eligible=[row for row in rows if row["approved"] and row["outcome"]=="win" and not row["sheet_state"]
-              and not row["legacy_paid"] and any(p["amount"] for p in row["players"])]
+    eligible=await bot.call("discord_capture_dues",guild,day,archived=archived)
     selected=set(selected)&{r["id"] for r in eligible}
     view=SafeView(timeout=1800)
     visible=eligible[page*20:(page+1)*20]
     async def open_day(current, value, chosen=frozenset(), index=0):
-        await capt_list(bot,current,guild,actor,value,chosen,index,operation if value==day else None)
+        await capt_list(bot,current,guild,actor,value,chosen,index,operation if value==day else None,archived=archived)
     if visible:
         picker=discord.ui.Select(placeholder="Капты",min_values=0,max_values=len(visible),options=[
             discord.SelectOption(label=row["title"][:100],value=str(row["id"]),default=row["id"] in selected,
-                description=f"{datetime.fromtimestamp(row['starts'],zone):%H:%M} · {sum(p['amount'] for p in row['players']):,} $")
+                description=f"{datetime.fromtimestamp(row['starts'],zone):%H:%M} · {row['amount']:,} $")
             for row in visible])
         async def pick(current):
             await open_day(current,day,selected-{r["id"] for r in visible}|{int(v) for v in picker.values},page)
@@ -273,7 +278,7 @@ async def capt_list(bot,interaction,guild,actor,day,selected=frozenset(),page=0,
         add_button(view,"›",next_page,row=2)
     text=f"{day} · Выбрано {len(selected)}"
     if selected:
-        result=await bot.call("capt_preview",guild,day,sorted(selected))
+        result=await bot.call("capt_preview",guild,day,sorted(selected),archived=archived)
         text+=f" · {result['total']:,} $"
         if result["problems"]:
             text+="\n"+"\n".join(result["problems"][:5])
@@ -281,10 +286,23 @@ async def capt_list(bot,interaction,guild,actor,day,selected=frozenset(),page=0,
             async def export(current):
                 await finance_authorize(bot,current,guild,actor)
                 row=await bot.call("capt_sheet_action",guild,actor,"quick_export",day=day,events=sorted(selected),
-                                   digest=result["digest"],operation=operation)
+                                   digest=result["digest"],operation=operation,archived=archived)
+                committed(current)
                 await statement(bot,current,guild,actor,"capt",row,include_file=True)
             add_button(view,"Сформировать TXT",export,discord.ButtonStyle.success,row=3)
+    async def history(current):
+        from .service_discord import finance_history
+        await finance_history(bot,current,guild,actor)
     async def back(current):
-        await finance_back(bot,current,guild,actor)
+        if archived:
+            await capt_list(bot,current,guild,actor,day)
+        else:
+            await finance_back(bot,current,guild,actor)
+    if not archived:
+        async def obligations(current):
+            await capt_list(bot,current,guild,actor,day,archived=True)
+        add_button(view,"Обязательства из архива",obligations,row=4)
+    add_button(view,"История выплат",history,row=3)
     add_button(view,"Назад",back,row=3)
-    await wizard_reply(interaction,None,view,embed=card("ВЫПЛАТЫ ЗА КАПТЫ",text))
+    title="ОБЯЗАТЕЛЬСТВА ЗА КАПТЫ" if archived else "ВЫПЛАТЫ ЗА КАПТЫ"
+    await wizard_reply(interaction,None,view,embed=card(title,text if eligible else f"Нет доступных выплат.\n{day}"))

@@ -230,25 +230,38 @@ class EventDraft:
                 await self.show(interaction)
             return choose
 
-        for minutes in (5,10,15,30):
-            self.button(view, f"+{minutes} мин", shortcut(minutes), row=0)
-        self.button(view, "Своё время", self.custom, row=0)
-        self.button(view, "Название" if self.kind=="capt" else "Мероприятие", self.details, row=1)
         if self.kind=="capt":
-            self.button(view, "Состав", self.composition, row=1)
-        self.button(view, "Настройки", self.advanced, row=1)
-        if self.kind=="capt":
+            for minutes in (5,10,15,30):
+                self.button(view,f"+{minutes} мин",shortcut(minutes),row=0)
+            self.button(view,"Своё время",self.custom,row=0)
+            self.button(view,"Название",self.details,row=1)
+            self.button(view,"Состав",self.composition,row=1)
+            self.button(view,"Настройки",self.advanced,row=1)
             self.button(view,"Выплаты",self.payout,row=1)
-        self.button(view,"Интервалы",self.timing,row=2)
-        self.button(view, "Отмена", self.cancel, discord.ButtonStyle.danger,row=2)
-        self.button(view, "Предпросмотр", self.preview, discord.ButtonStyle.primary, row=2)
+            self.button(view,"Интервалы",self.timing,row=2)
+        else:
+            picker=discord.ui.Select(placeholder="Изменить время начала",options=[
+                *(discord.SelectOption(label=f"Через {minutes} минут",value=str(minutes)) for minutes in (5,10,15,30)),
+                discord.SelectOption(label="Своё время",value="custom")])
+            async def choose(current):
+                await (self.custom(current) if picker.values[0]=="custom" else shortcut(int(picker.values[0]))(current))
+            picker.callback=self.bind(choose)
+            view.add_item(picker)
+            self.button(view,"Мероприятие",self.details,row=1)
+            self.button(view,"Настройки",self.regular_settings,row=1)
+        if self.kind=="capt":
+            self.button(view,"Отмена",self.cancel,discord.ButtonStyle.danger,row=2)
+            self.button(view,"Предпросмотр",self.preview,discord.ButtonStyle.primary,row=2)
+        else:
+            self.button(view,"Предпросмотр",self.preview,discord.ButtonStyle.primary,row=1)
+            self.button(view,"Отмена",self.cancel,discord.ButtonStyle.danger,row=1)
         counts=f"Лимит: {self.capacity} · Завершение через {self.finish_minutes} мин после закрытия."
         if self.kind=="capt":
             counts+=f"\nРезерв: {self.reserve if self.reserve is not None else 'без лимита'} · Отметки: <t:{self.starts-300}:t>"
         rates=f"\nКилл: {self.rates()[0]:,} $ · 500 урона: {self.rates()[1]:,} $" if self.kind=="capt" else ""
         embed=card("СОЗДАНИЕ КАПТА" if self.kind=="capt" else "СОЗДАНИЕ СБОРА",
                    f"**{discord.utils.escape_markdown(self.title) or 'Введите название'}**\nНачало: <t:{self.starts}:F>\n"
-                   f"{counts}\n{self.routing()}{rates}\n{self.description[:1150]}")
+                   f"{counts}\n{self.routing()}{rates}\n" + (f"Место: {self.place}\n" if self.place else "") + f"{self.description[:1150]}")
         await wizard_reply(interaction,notice,view,embed=embed)
 
     async def composition(self,interaction):
@@ -283,6 +296,14 @@ class EventDraft:
 
     async def advanced(self,interaction):
         await interaction.response.send_modal(RoutingForm(self,interaction.guild))
+
+    async def regular_settings(self,interaction):
+        view=self.view()
+        self.button(view,"Каналы и роли",self.advanced)
+        self.button(view,"Интервалы",self.timing)
+        self.button(view,"Назад",self.show)
+        await wizard_reply(interaction,None,view,embed=card("Настройки сбора",
+            self.routing()+f"\nЗавершение через {self.finish_minutes} мин после закрытия."))
 
     async def timing(self,interaction):
         await interaction.response.send_modal(Timing(self))
@@ -322,7 +343,7 @@ class EventDraft:
         if self.kind=="capt":
             config["display_rates"]=self.rates()
         embed=event_embed(data | {"id":0,"organizer":self.context[1],"state":"active"},
-                          config | config["extras"] | {"closed":False},[],guild_style(self.settings,"public"))
+                          config | config["extras"] | {"closed":False,"discord_compact":True},[],guild_style(self.settings,"public"))
         self.revision += 1
         await self.persist()
         view = self.view()

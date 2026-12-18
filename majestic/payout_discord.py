@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import discord
 
+from .discord_response import committed
 from .control import SafeView, SafeModal, ConfirmView, add_button, wizard_reply
 from .capt_discord import FINANCE_STATES, finance_authorize
 
@@ -197,10 +198,11 @@ class Calculator(FinanceSession):
                 async def commit(confirmed,reason=""):
                     await self.check(confirmed)
                     result=await self.bot.call("payout_action",self.guild,self.actor,key,number=number,reason=reason)
+                    committed(confirmed)
                     if key=="export":
                         await wizard_reply(confirmed,"Повторный TXT. Не импортируйте его повторно." if result["repeated"]
                                            else "Ведомость экспортирована. Перевод не выполнен.")
-                        await send_private_file(confirmed,result["snapshot"]["text"],f"payout-{number}.txt")
+                        await send_private_file(confirmed,result["snapshot"]["text"],"payout.txt")
                     else:
                         await self.history_item(confirmed,number)
                 if key in ("pay","cancel"):
@@ -314,6 +316,7 @@ async def rate_form(bot,interaction):
                 except Exception:
                     state["done"]=False
                     raise
+                committed(confirmed)
                 confirmation.stop()
                 bot.dirty.update(row["event"] for row in changed["events"])
                 await finance_back(bot,confirmed,session.guild,session.actor)

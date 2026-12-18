@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .finance_admin import FinanceAdministration
 from .attendance_scope import scope_totals
 
 DEFAULT_RATE = 20_000
@@ -150,12 +151,13 @@ class CaptResults:
             return result
 
     @staticmethod
-    def _capt_event(db, guild, event):
+    def _capt_event(db, guild, event, *, archived=False):
         row = db.execute("""SELECT e.* FROM events e WHERE id=? AND guild=? AND event_type='capt'
             AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
             AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
+            AND (? OR NOT EXISTS(SELECT 1 FROM rc6_archived_events a WHERE a.guild=e.guild AND a.event=e.id))
             AND NOT EXISTS(SELECT 1 FROM guild_registry g WHERE g.guild=e.guild AND g.disabled=1)""",
-                         (event, guild)).fetchone()
+                         (event, guild, archived)).fetchone()
         if not row:
             raise ValueError("Капт недоступен на этом сервере.")
         return row
@@ -370,12 +372,15 @@ class CaptResults:
                 AND COALESCE(completed_at, starts)>=? AND COALESCE(completed_at, starts)<?
                 AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
                 AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
+                AND NOT EXISTS(SELECT 1 FROM rc6_archived_events a WHERE a.guild=e.guild AND a.event=e.id)
+                AND NOT EXISTS(SELECT 1 FROM rc7_finance_hidden a WHERE a.guild=e.guild AND a.source='capt_due' AND a.number=e.id)
                 ORDER BY COALESCE(completed_at,starts),id""", (guild,start,end)).fetchall()
-            sheets = db.execute("""SELECT id,state,stamp FROM capt_sheets WHERE guild=? AND day=? ORDER BY id DESC""",
+            sheets = db.execute("""SELECT id,state,stamp FROM capt_sheets s WHERE guild=? AND day=? AND NOT EXISTS(
+                SELECT 1 FROM rc7_finance_hidden h WHERE h.guild=s.guild AND h.source='capt' AND h.number=s.id) ORDER BY id DESC""",
                                 (guild,day)).fetchall()
             return [self._capt_details(db, row) for row in events], sheets
 
-    def _capt_preview(self, db, guild, day, zone, events):
+    def _capt_preview(self, db, guild, day, zone, events, *, archived=False):
         if not events or len(events) > 100 or any(type(event) is not int for event in events):
             raise ValueError("Выберите от одного до ста каптов.")
         _, start, end = self._capt_dates(day, zone)
@@ -385,7 +390,10 @@ class CaptResults:
         excluded=set(financial.get("capt_exclude_users",()))
         excluded_roles=set(financial.get("capt_exclude_roles",()))
         for event in sorted(set(events)):
-            row = self._capt_details(db, self._capt_event(db,guild,event))
+            is_archived=db.execute("SELECT 1 FROM rc6_archived_events WHERE guild=? AND event=?",(guild,event)).fetchone()
+            if bool(is_archived)!=archived or self._finance_hidden(db,guild,"capt_due",event):
+                raise ValueError("Список выплат изменился. Откройте актуальный список.")
+            row = self._capt_details(db, self._capt_event(db,guild,event,archived=archived))
             stamp = row["completed_at"] or row["starts"]
             if not start <= stamp < end or row["state"] != "completed" or not row["approved"] or row["legacy_paid"]:
                 raise ValueError("Выберите утверждённые капты без прежних выплат за выбранный день.")
@@ -444,11 +452,11 @@ class CaptResults:
         return dict(entries=entries,total=total,problems=list(dict.fromkeys(problems)),digest=digest,
                     text=text if not problems else "",reserved_events=used)
 
-    def capt_preview(self, guild, day, events):
+    def capt_preview(self, guild, day, events, *, archived=False):
         zone = self.settings(guild)["zone"]
         with self.db() as db:
             db.execute("BEGIN")
-            return self._capt_preview(db,guild,day,zone,events)
+            return self._capt_preview(db,guild,day,zone,events,archived=archived)
 
     def capt_blocking_sheets(self,guild,events):
         with self.db() as db:
@@ -463,11 +471,11 @@ class CaptResults:
     @staticmethod
     def _capt_get_sheet(db, guild, sheet):
         row = db.execute("SELECT * FROM capt_sheets WHERE guild=? AND id=?", (guild,sheet)).fetchone()
-        if not row:
+        if not row or FinanceAdministration._finance_hidden(db,guild,"capt",sheet):
             raise ValueError("Ведомость недоступна на этом сервере.")
         return dict(row) | {"snapshot": json.loads(row["snapshot"]), "selection": json.loads(row["selection"])}
 
-    def capt_sheet_action(self, guild, actor, action, *, sheet=None, day=None, events=(), digest=None, reason="", operation=None):
+    def capt_sheet_action(self, guild, actor, action, *, sheet=None, day=None, events=(), digest=None, reason="", operation=None, archived=False):
         zone = self.settings(guild)["zone"]
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -481,13 +489,15 @@ class CaptResults:
                         if previous["digest"] != digest:
                             raise ValueError("Идентификатор уже использован для другого расчёта.")
                         return self._capt_get_sheet(db,guild,previous["id"]) | {"repeated":True}
-                preview = self._capt_preview(db,guild,day,zone,events)
+                preview = self._capt_preview(db,guild,day,zone,events,archived=archived)
                 if preview["digest"] != digest:
                     raise ValueError("Расчёт изменился. Повторите предпросмотр.")
                 if preview["problems"]:
                     raise ValueError(" ".join(preview["problems"][:5]))
                 if operation is not None:
                     preview["operation"] = operation
+                if archived:
+                    preview["archived"]=True
                 sheet = db.execute("""INSERT INTO capt_sheets(guild,day,zone,state,actor,stamp,selection,snapshot,digest,file_text)
                     VALUES(?,?,?,'draft',?,?,?,?,?,?)""", (guild,day,zone,actor,int(time.time()),json.dumps(sorted(set(events))),
                     json.dumps(preview,ensure_ascii=False),digest,preview["text"])).lastrowid
@@ -502,7 +512,7 @@ class CaptResults:
             saved = self._capt_get_sheet(db,guild,sheet)
             state = saved["state"]
             if action == "approve" and state == "draft":
-                current = self._capt_preview(db,guild,saved["day"],saved["zone"],saved["selection"])
+                current = self._capt_preview(db,guild,saved["day"],saved["zone"],saved["selection"],archived=saved["snapshot"].get("archived",False))
                 if current["problems"] or current["digest"] != saved["digest"]:
                     raise ValueError("Расчёт изменился. Проверьте новый черновик.")
                 db.executemany("INSERT INTO capt_sheet_events VALUES(?,?,1)",

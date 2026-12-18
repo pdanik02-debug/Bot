@@ -132,7 +132,7 @@ def event_embed(event, config, players, style=None):
         style["fields"] = [item for item in style["fields"] if item != "place"]
     if style.get("reserve") is False:
         style["fields"] = [item for item in style["fields"] if item != "reserve"]
-    out = base_embed(style, event["title"], event["description"], number=event["id"])
+    out = base_embed(style, event["title"], event["description"], number="" if config.get("discord_compact") else event["id"])
     simple=dict(event).get("event_type")=="regular" and bool(config.get("rc4_finish_minutes"))
     if simple:
         style["fields"]=[field for field in style["fields"] if field!="reserve"]
@@ -181,7 +181,7 @@ def event_embed(event, config, players, style=None):
                              for line,member in zip(list_lines(ids[:27],style["format"]),ids[:27]))
                 if len(ids)>27:
                     lines.append("Полный список доступен через /состав.")
-        elif values.get(key):
+        elif values.get(key) and not (key=="free" and kind!="public" and config.get("discord_compact")):
             lines.append(f"**{label}:** {values[key]}")
     legend = ("Запись считается явкой." if simple else "✅ Отметился · 🟢 Готов · ⚪ Записан"
               if config.get("rc4_finish_minutes") else "✓ Готов · ○ Ожидается · 👑 Организатор")

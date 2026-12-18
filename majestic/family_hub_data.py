@@ -15,13 +15,15 @@ class FamilyHubData:
     def personal_paid(self,guild,member):
         with self.db() as db:
             regular = db.execute("""SELECT COALESCE(SUM(json_extract(line.value,'$.amount')),0) FROM rc4_settlements s
-                JOIN json_each(s.snapshot,'$.lines') line WHERE s.guild=? AND s.state='paid'
+                JOIN json_each(s.snapshot,'$.lines') line WHERE s.guild=? AND s.state='paid' AND NOT EXISTS(SELECT 1 FROM rc7_finance_hidden h
+                    WHERE h.guild=s.guild AND h.source='event' AND h.number=s.id)
                 AND json_extract(line.value,'$.member')=?""",(guild,member)).fetchone()[0]
             captures = db.execute("""SELECT COALESCE(SUM(json_extract(line.value,'$.amount')),0) FROM capt_sheets s
-                JOIN json_each(s.snapshot,'$.entries') line WHERE s.guild=? AND s.state='paid'
+                JOIN json_each(s.snapshot,'$.entries') line WHERE s.guild=? AND s.state='paid' AND NOT EXISTS(SELECT 1 FROM rc7_finance_hidden h
+                    WHERE h.guild=s.guild AND h.source='capt' AND h.number=s.id)
                 AND json_extract(line.value,'$.member')=?""",(guild,member)).fetchone()[0]
             calculator = 0
-            for row in db.execute("SELECT snapshot FROM manual_payouts WHERE guild=? AND state='paid'",(guild,)):
+            for row in db.execute("SELECT snapshot FROM manual_payouts s WHERE guild=? AND state='paid' AND NOT EXISTS(SELECT 1 FROM rc7_finance_hidden h WHERE h.guild=s.guild AND h.source='calculator' AND h.number=s.id)",(guild,)):
                 snapshot=json.loads(row[0])
                 for recipient,line in zip(snapshot["recipients"],snapshot["text"].splitlines()[1:]):
                     if recipient["member"]==member:

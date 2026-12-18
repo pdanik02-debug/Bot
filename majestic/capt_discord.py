@@ -2,6 +2,7 @@
 import discord
 
 from .capt_results import OUTCOMES, capt_payment, combat_number
+from .discord_response import committed
 from .control import SafeModal, SafeView, add_button, card, reply, wizard_reply
 
 
@@ -49,6 +50,7 @@ async def finish_menu(bot, interaction, event, *, historical=False):
                 await current.response.defer()
                 await bot.call("finish_capt",current.guild_id,event["id"],current.user.id,outcome,
                                historical=historical,reason="Выбор исхода после таймера" if historical else "")
+                committed(current)
                 bot.dirty.add(event["id"])
                 return await manage_results(bot,current,event["id"])
             if historical:

@@ -32,7 +32,7 @@ async def hub_embed(bot,guild):
     embed.add_field(name="🔥 Лучшие игроки недели",value="\n".join(
         f"{medal} {discord.utils.escape_markdown(row['nickname'])[:80]} · {row['score']} киллов"
         for medal,row in zip(medals,leaders)) or "Пока нет результатов.",inline=False)
-    embed.set_footer(text="CRAMER FAMILY • Автоматическое обновление")
+    embed.set_footer(text="Обновляется автоматически")
     return embed
 
 

@@ -112,9 +112,11 @@ from .family_hub_data import FamilyHubData
 
 
 from .reset_rc6 import FullStatisticsReset
+from .rc7_data import DiscordRC7Data
+from .finance_admin import FinanceAdministration
 
 
-class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data, StatisticsAdmin, FamilyHubData, FullStatisticsReset):
+class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data, StatisticsAdmin, FamilyHubData, FullStatisticsReset, DiscordRC7Data, FinanceAdministration):
     def __init__(self, path):
         self.path = path
         self.migrate()
@@ -128,6 +130,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
         self.migrate_rc4()
         self.migrate_rc5_statistics()
         self.migrate_rc6()
+        self.migrate_rc7()
 
     @contextmanager
     def db(self):
@@ -177,7 +180,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
 
     def create(self, *, guild, channel, organizer, role, title, description, starts,
                place, kind, mandatory, emergency, members, member_roles=None, registration=None, event_type="regular",
-               request=None, preferences=None, capt_rates=None):
+               request=None, preferences=None, capt_rates=None, publish_pending=False):
         self.validate(title, description, starts, place, kind)
         if event_type not in ("regular", "capt"):
             raise ValueError("Неизвестный тип сбора.")
@@ -226,6 +229,8 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
             if preferences is not None:
                 db.execute("INSERT OR REPLACE INTO rc3_event_preferences VALUES(?,?,?,?)",
                            (guild,organizer,event_type,json.dumps(preferences,ensure_ascii=False)))
+            if publish_pending:
+                self._discord_enqueue(db,guild,f"event:{event}","event",{"number":event})
             return event
 
     @staticmethod

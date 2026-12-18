@@ -51,6 +51,8 @@ class EventOperations:
     def contract_payout(self, guild, event, actor, *, static_ids=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            if self._finance_hidden(db,guild,"contract",event) or self._finance_hidden(db,guild,"event_due",event):
+                raise ValueError("Финансовая запись недоступна.")
             if db.execute("SELECT 1 FROM rc4_settlements WHERE event=? AND state IN ('exported','paid')",(event,)).fetchone():
                 raise ValueError("Для мероприятия уже сформирована ведомость.")
             row = db.execute("SELECT title,event_type FROM rc6_visible_events events WHERE id=? AND guild=? AND state='completed' AND NOT EXISTS (SELECT 1 FROM hidden_events WHERE event=events.id)",

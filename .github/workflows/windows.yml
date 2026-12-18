@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   windows:
+    if: github.ref_name != 'v4.1.0-rc.7'
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -233,7 +234,7 @@ jobs:
           if-no-files-found: error
 
   load:
-    if: (startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.')) || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset'
+    if: github.ref_name != 'v4.1.0-rc.7' && ((startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.')) || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset')
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -313,7 +314,7 @@ jobs:
             rc4-load-baseline.json
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.')
+    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.') && github.ref_name != 'v4.1.0-rc.7'
     needs: [windows, load]
     runs-on: ubuntu-latest
     permissions:

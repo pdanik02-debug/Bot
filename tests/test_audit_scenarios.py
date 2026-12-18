@@ -64,7 +64,9 @@ class AuditScenarios(unittest.TestCase):
                     return interaction
                 modal = await command("сбор")
                 self.assertEqual(len(bot.tree.get_command("сбор").parameters), 0)
-                self.assertIn("+5 мин", [button.label for button in modal.response_view().children])
+                view=modal.response_view()
+                self.assertEqual(len(view.children),5)
+                self.assertIn("5",[option.value for option in view.children[0].options])
                 edit = AsyncMock()
                 async def history(**kwargs):
                     for item in ():

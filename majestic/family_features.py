@@ -114,9 +114,10 @@ class FamilyFeatures:
             return matches[page*25:(page+1)*25], max(1, (len(matches)+24)//25)
 
     @staticmethod
-    def _finance_rows(db,guild,event):
+    def _finance_rows(db,guild,event,*,protected=False):
         row=db.execute("""SELECT title,EXISTS(SELECT 1 FROM finalized_rosters f WHERE f.event=events.id) frozen FROM events WHERE guild=? AND id=? AND state='completed'
-              AND NOT EXISTS(SELECT 1 FROM hidden_events WHERE event=events.id)""",(guild,event)).fetchone()
+              AND (? OR NOT EXISTS(SELECT 1 FROM rc6_archived_events WHERE guild=events.guild AND event=events.id))
+              AND NOT EXISTS(SELECT 1 FROM hidden_events WHERE event=events.id)""",(guild,event,protected)).fetchone()
         if not row:
             raise ValueError("Выберите завершённое мероприятие этого сервера.")
         if not row["frozen"]:
@@ -204,6 +205,8 @@ class FamilyFeatures:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM rc4_settlements WHERE event=? AND state IN ('exported','paid')",(event,)).fetchone():
                 raise ValueError("Для мероприятия уже сформирована ведомость.")
+            if self._finance_hidden(db,guild,"bonus",event) or self._finance_hidden(db,guild,"event_due",event):
+                raise ValueError("Финансовая запись недоступна.")
             title,players=self._finance_rows(db,guild,event)
             previous=db.execute("SELECT data,revision FROM bonus_exports WHERE event=? ORDER BY revision DESC LIMIT 1",(event,)).fetchone()
             if previous and not correct:
@@ -297,10 +300,12 @@ class FamilyFeatures:
 
     def recruitment_row(self,guild,number):
         with self.db() as db:
-            row=db.execute("""SELECT r.*,l.interview_finished,COALESCE(l.archived,0) archived
+            row=db.execute("""SELECT r.*,l.interview_finished,COALESCE(l.archived,0) archived,x.voice,x.decision,
+                COALESCE(x.roles,'[]') decision_roles,x.invited_by,x.invited_at
                 FROM rc6_visible_recruitment r LEFT JOIN application_lifecycle l ON l.application=r.id
+                LEFT JOIN rc7_application_state x ON x.application=r.id
                 WHERE r.guild=? AND r.id=? AND COALESCE(l.deleted,0)=0""",(guild,number)).fetchone()
-            return dict(row) if row else None
+            return dict(row)|{"decision_roles":json.loads(row["decision_roles"])} if row else None
 
     def recruitment_by_message(self, guild, channel, message):
         with self.db() as db:
@@ -325,6 +330,7 @@ class FamilyFeatures:
                 AND member IN (SELECT value FROM json_each(?)) RETURNING id""",
                 (int(time.time()),guild,json.dumps(sorted(set(members))))).fetchall()
             for (number,) in saved:
+                self._record_recruitment_decision(db,guild,number,"accepted")
                 self._log(db,guild,None,None,f"Рекрутинг · ручное принятие по роли · {number}")
             return [row[0] for row in saved]
 
@@ -365,7 +371,7 @@ class FamilyFeatures:
                 db.execute("UPDATE recruitment SET needs_sync=0 WHERE guild=? AND id=?", (guild, number))
             self._log(db, guild, None, actor, f"Рекрутинг · заявка №{number} · {caption}")
 
-    def recruitment_action(self,guild,number,actor,action,reason="", *, recover=False):
+    def recruitment_action(self,guild,number,actor,action,reason="", *, recover=False, roles=()):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT * FROM rc6_visible_recruitment WHERE guild=? AND id=?",(guild,number)).fetchone()
@@ -382,16 +388,23 @@ class FamilyFeatures:
                 if row["status"]!="processing" or row["actor"]!=actor:
                     raise ValueError("Сначала начните принятие заявки.")
                 db.execute("UPDATE recruitment SET status='accepted',decided=?,needs_sync=1 WHERE id=?",(now,number))
-            elif action=="rejected" and row["status"]!="processing" and reason.strip():
+                self._record_recruitment_decision(db,guild,number,"accepted",roles)
+            elif action in ("rejected","cancelled","expired") and row["status"]!="processing" and reason.strip():
+                if action=="cancelled" and actor!=row["member"] or action=="expired" and actor is not None:
+                    raise ValueError("Нет разрешения закрыть эту заявку.")
                 db.execute("UPDATE recruitment SET status='rejected',actor=?,decided=?,reason=?,needs_sync=1 WHERE id=?",(actor,now,reason[:1000],number))
+                self._record_recruitment_decision(db,guild,number,action)
             elif action=="interview" and row["status"]=="pending":
                 db.execute("UPDATE recruitment SET status='interview',interviewer=COALESCE(interviewer,?),interview_at=COALESCE(interview_at,?),needs_sync=1 WHERE id=?",(actor,now,number))
+                db.execute("""INSERT INTO rc7_application_state(application,invited_by,invited_at) VALUES(?,?,?)
+                    ON CONFLICT(application) DO UPDATE SET invited_by=excluded.invited_by,invited_at=excluded.invited_at,
+                    voice=NULL""",(number,actor,now))
             elif action == "pending" and row["status"] == "interview" and not db.execute(
                     "SELECT 1 FROM application_lifecycle WHERE application=? AND interview_finished IS NOT NULL", (number,)).fetchone():
                 db.execute("UPDATE recruitment SET status='pending',needs_sync=1 WHERE id=?", (number,))
             else:
                 raise ValueError("Действие недоступно для текущего состояния заявки.")
-            self._log(db,guild,None,actor,f"Рекрутинг · заявка №{number} · { {'claim':'начато принятие','accepted':'принята','rejected':'отклонена','interview':'собеседование','pending':'возвращена на рассмотрение'}[action]}")
+            self._log(db,guild,None,actor,f"Рекрутинг · заявка №{number} · { {'claim':'начато принятие','accepted':'принята','rejected':'отклонена','cancelled':'отменена','expired':'закрыта','interview':'собеседование','pending':'возвращена на рассмотрение'}[action]}")
 
     def recruitment_report(self, guild, start, end, *, monthly=False):
         from .recruitment_stats import summarize
@@ -400,8 +413,8 @@ class FamilyFeatures:
         with self.db() as db:
             db.execute("BEGIN")
             rows = db.execute("""SELECT r.id,r.member,r.nick,r.static,r.status,r.actor,r.created,r.decided,r.reason,r.interviewer,
-                                 r.interview_at,l.interview_finished FROM rc6_visible_recruitment r LEFT JOIN application_lifecycle l
-                                 ON l.application=r.id WHERE r.guild=? ORDER BY r.id DESC""", (guild,)).fetchall()
+                                 r.interview_at,l.interview_finished,x.decision FROM rc6_visible_recruitment r LEFT JOIN application_lifecycle l
+                                 ON l.application=r.id LEFT JOIN rc7_application_state x ON x.application=r.id WHERE r.guild=? ORDER BY r.id DESC""", (guild,)).fetchall()
             exclusions={(row["category"],row["subject"],row["member"]) for row in db.execute(
                 """SELECT category,subject,member FROM rc5_stat_exclusions WHERE guild=?
                    AND category IN ('recruiters','recruiter_interview','recruiter_created','recruiter_started','recruiter_finished')""",(guild,))}
@@ -409,6 +422,8 @@ class FamilyFeatures:
             for item in rows:
                 row=dict(item)
                 number=row["id"]
+                if row["decision"] in ("cancelled","expired"):
+                    row["decided"]=None
                 if ("recruiter_created",number,0) in exclusions:
                     row["cohort_hidden"]=True
                 if ("recruiter_started",number,0) in exclusions:

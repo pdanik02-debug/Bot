@@ -69,7 +69,7 @@ class HelpView(SafeView):
                 await self.check(interaction)
                 command = commands[picker.values[0]]
                 _, rights, example = GUIDE[command.name]
-                parameters = "\n".join(f"• {parameter.name} — {'обязательный' if parameter.required else 'необязательный'}"
+                parameters = "\n".join(f"• {parameter.display_name} — {'обязательный' if parameter.required else 'необязательный'}"
                                        for parameter in command.parameters) or "Без параметров"
                 await reply(interaction, f"**/{command.name}**\n{command.description}\n**Доступ:** {rights}\n"
                             f"**Параметры**\n{parameters}\n**Пример:** `{example}`\n"

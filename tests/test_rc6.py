@@ -109,9 +109,11 @@ class RC6Tests(unittest.TestCase):
         preview=self.store.capt_preview(100,self.day,[event])
         draft=self.store.capt_sheet_action(100,9,"draft",day=self.day,events=[event],digest=preview["digest"])
         self.store.capt_sheet_action(100,9,"approve",sheet=draft["id"])
-        self.assertRaises(ValueError,self.store.trash_operation,100,[event],9,"delete")
-        self.store.trash_operation(100,[event],9,"delete",cancel_sheets=[draft["id"]],reason="Тест отмены")
-        self.assertEqual(self.store.capt_sheet(100,draft["id"])["state"],"cancelled")
+        self.assertRaises(ValueError,self.store.trash_operation,100,[event],9,"delete",
+                          cancel_sheets=[draft["id"]],reason="Тест отмены")
+        self.store.trash_operation(100,[event],9,"delete")
+        self.assertIsNone(self.store.event(event))
+        self.assertEqual(self.store.capt_sheet(100,draft["id"])["state"],"approved")
 
     def test_large_roster_uses_one_list_without_files(self):
         event=self.event(3)
