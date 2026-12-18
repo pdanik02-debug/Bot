@@ -1,0 +1,21 @@
+name: Publish RC6 visual comparison
+on:
+  push:
+    branches: [release-assets/41-rc6-comparison]
+permissions:
+  contents: write
+jobs:
+  comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and attach the comparison to the existing pre-release
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -c SHA256SUMS-Comparison.txt
+          test "$(gh release view v4.1.0-rc.6 --json isPrerelease,isDraft --jq '.isPrerelease and (.isDraft | not)')" = true
+          gh release upload v4.1.0-rc.6 CramerHelper-4.1-RC6-Comparison.zip SHA256SUMS-Comparison.txt
