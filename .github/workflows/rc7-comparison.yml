@@ -1,0 +1,21 @@
+name: Publish RC7 visual comparison
+on:
+  push:
+    branches: [release-assets/41-rc7-comparison]
+permissions:
+  contents: write
+jobs:
+  comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and attach the RC7 comparison
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -c SHA256SUMS-Visual.txt
+          test "$(gh release view v4.1.0-rc.7 --json isPrerelease,isDraft --jq '.isPrerelease and (.isDraft | not)')" = true
+          gh release upload v4.1.0-rc.7 CramerHelper-RC7-M01-M25-Local-Comparison.zip SHA256SUMS-Visual.txt
