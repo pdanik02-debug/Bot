@@ -312,6 +312,13 @@ class ServicePanel(SafeView):
         add_button(self,"Моя заявка",status,custom_id="cramer:recruitment:status")
 
 
+def require_candidate(guild,member,settings):
+    family=set(settings.get("family_roles",()))-{guild}
+    if (getattr(member,"bot",False) or getattr(member,"pending",False)
+            or family.intersection(role.id for role in getattr(member,"roles",()))):
+        raise ValueError("Анкета доступна участникам сервера без семейной роли.")
+
+
 async def start_application(bot,interaction):
     await bot.require_guild(interaction.guild_id)
     guild,member=interaction.guild_id,interaction.user
@@ -319,9 +326,7 @@ async def start_application(bot,interaction):
     if status and status["status"] in ("pending","interview","processing"):
         return await application_status(bot,interaction)
     settings=await bot.call("settings",guild)
-    family=set(settings.get("family_roles",()))-{guild}
-    if getattr(member,"bot",False) or getattr(member,"pending",False) or family.intersection(role.id for role in getattr(member,"roles",())):
-        raise ValueError("Анкета доступна участникам сервера без семейной роли.")
+    require_candidate(guild,member,settings)
     questions,answers,version=await bot.call("recruitment_draft",guild,member.id,
                             settings.get("recruitment",{}).get("questions",QUESTIONS),versioned=True)
     if all(q["id"] in answers for q in questions):
@@ -605,8 +610,11 @@ async def application_preview(bot,interaction,version,page=0):
         await checked(current)
         if not current.response.is_done():
             await current.response.defer(ephemeral=True,thinking=not getattr(getattr(getattr(current,"message",None),"flags",None),"ephemeral",False))
-        config=(await bot.call("settings",guild)).get("recruitment",{})
-        await review_channel(bot,current.guild,config)
+        settings=await bot.call("settings",guild)
+        lookup=getattr(current.guild,"get_member",None)
+        candidate=(lookup(owner) if lookup else None) or current.user
+        require_candidate(guild,candidate,settings)
+        await review_channel(bot,current.guild,settings.get("recruitment",{}))
         try:
             number=await bot.call("recruitment_submit",guild,owner,expected=version)
         except ValueError:

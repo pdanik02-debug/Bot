@@ -107,6 +107,8 @@ class FamilyFeatures:
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=e.organizer
                 WHERE e.guild=? AND e.state='completed'
                 AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
+                AND NOT EXISTS(SELECT 1 FROM rc7_finance_hidden x WHERE x.guild=e.guild AND x.number=e.id
+                    AND x.source IN ('event_due','bonus','contract'))
                 AND (e.event_type='regular' OR EXISTS(SELECT 1 FROM bonus_exports b WHERE b.event=e.id))
                 ORDER BY COALESCE(e.completed_at,e.starts) DESC,e.id DESC""",(guild,)).fetchall()
             matches = [row for row in rows if (kind is None or row["event_type"] == kind)
@@ -117,7 +119,7 @@ class FamilyFeatures:
     def _finance_rows(db,guild,event,*,protected=False):
         row=db.execute("""SELECT title,EXISTS(SELECT 1 FROM finalized_rosters f WHERE f.event=events.id) frozen FROM events WHERE guild=? AND id=? AND state='completed'
               AND (? OR NOT EXISTS(SELECT 1 FROM rc6_archived_events WHERE guild=events.guild AND event=events.id))
-              AND NOT EXISTS(SELECT 1 FROM hidden_events WHERE event=events.id)""",(guild,event,protected)).fetchone()
+              AND (? OR NOT EXISTS(SELECT 1 FROM hidden_events WHERE event=events.id))""",(guild,event,protected,protected)).fetchone()
         if not row:
             raise ValueError("Выберите завершённое мероприятие этого сервера.")
         if not row["frozen"]:

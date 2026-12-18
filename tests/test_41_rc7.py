@@ -19,7 +19,7 @@ from majestic.discord_logs import member_embed,decision_embed,reconcile_discord_
 from majestic.discord_response import committed,report_error
 from majestic.family_features import QUESTIONS
 from majestic.server import Server
-from majestic.service_discord import answer_fields,answer_pages,application_caption,review_embed,service_embed,ServicePanel
+from majestic.service_discord import answer_fields,answer_pages,application_caption,review_embed,service_embed,ServicePanel,require_candidate
 from majestic.store import Store
 
 
@@ -125,6 +125,20 @@ class RC7Tests(unittest.TestCase):
         cancellation=self.application(89)
         self.store.recruitment_action(101,cancellation,89,"cancelled","Кандидат отменил подачу")
         self.assertEqual(self.store.recruitment_status(101,89)["decision"],"cancelled")
+
+    def test_T13_revalidated_role_and_changed_review_route(self):
+        self.routes()
+        number=self.application(88)
+        self.store.recruitment_message(101,number,112,900)
+        self.assertFalse(self.store.recruitment_pending_messages())
+        self.store.save_discord_routes(101,7,[self.store.discord_routes(101),{"review":112,"public":113}],
+            {"membership_log":110,"recruitment_log":111},{"review":114,"public":113})
+        self.assertIn((101,number),self.store.recruitment_pending_messages())
+        member=Obj(roles=[Obj(id=90)],bot=False,pending=False)
+        with self.assertRaisesRegex(ValueError,"семейной роли"):
+            require_candidate(101,member,self.store.settings(101))
+        member.roles=[]
+        require_candidate(101,member,self.store.settings(101))
 
     def test_T07_submission_single_row_under_concurrency(self):
         member=98

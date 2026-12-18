@@ -93,6 +93,8 @@ class DesktopActions:
         guild = self.resolve_guild(guild_id)
         operator, _ = await self.operator(guild, administrator=True)
         await self.bot.call("trash_operation", guild_id, ids, operator.id, action, **confirmation)
+        if action=="restore":
+            self.bot.dirty.update(ids)
 
     async def invitation(self):
         if not self.bot.user:

@@ -92,8 +92,7 @@ class FinanceAdministration:
         if mode=="full":
             for row in db.execute("""SELECT e.* FROM events e JOIN finalized_rosters f ON f.event=e.id
                 WHERE e.guild=? AND e.state='completed'
-                AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
-                AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id) ORDER BY e.id""",(guild,)):
+                AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id) ORDER BY e.id""",(guild,)):
                 if row["event_type"]=="capt":
                     if amount:=self._capture_due(db,row):
                         rows.append(dict(source="capt_due",number=row["id"],state="due",stamp=row["revision"],amount=amount))

@@ -48,6 +48,9 @@ class DiscordRC7Data:
             if [json.loads(old_x[0]) if old_x else {}, {key:recruitment.get(key,0) for key in review_routes}]!=expected:
                 raise ValueError("Каналы изменились. Откройте настройки заново.")
             db.execute("INSERT OR REPLACE INTO rc7_routes VALUES(?,?)",(guild,json.dumps(routes)))
+            if review_routes["review"] and review_routes["review"]!=recruitment.get("review",0):
+                db.execute("""UPDATE recruitment SET needs_sync=1 WHERE guild=?
+                    AND status IN ('pending','interview','processing')""",(guild,))
             settings["recruitment"]=recruitment|review_routes
             db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",(guild,json.dumps(settings)))
             self._log(db,guild,None,actor,"Discord · сохранены каналы рекрутинга и журналов")

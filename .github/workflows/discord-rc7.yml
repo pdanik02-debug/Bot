@@ -60,6 +60,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: cramer-rc7-ubuntu
@@ -69,4 +70,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create v4.1.0-rc.7 deliverables/* --verify-tag --prerelease --title "Cramer Helper 4.1.0-rc.7" --notes "Тестовый серверный выпуск. Windows и Server Manager: v4.1.0-rc.6. Ручная приёмка живого Discord выполняется отдельно."
+          if gh release view v4.1.0-rc.7 --json isPrerelease,isDraft > release.json 2>/dev/null; then
+            jq -e '.isPrerelease and (.isDraft | not)' release.json
+            test "$(git ls-remote origin 'refs/tags/v4.1.0-rc.7^{}' | cut -f1)" = "$GITHUB_SHA"
+            gh release upload v4.1.0-rc.7 deliverables/* --clobber
+          else
+            gh release create v4.1.0-rc.7 deliverables/* --verify-tag --prerelease --title "Cramer Helper 4.1.0-rc.7" --notes "Тестовый серверный выпуск. Windows и Server Manager: v4.1.0-rc.6. Ручная приёмка живого Discord выполняется отдельно."
+          fi
