@@ -46,9 +46,9 @@ async def finance_back(bot,interaction,guild,actor):
     await wizard_reply(interaction,None,finance_view(bot,scope=(guild,actor)),embed=card("ФИНАНСЫ",""))
 
 
-async def event_list(bot,interaction,guild,actor,page=0):
+async def event_list(bot,interaction,guild,actor,page=0,*,archived=False):
     await finance_authorize(bot,interaction,guild,actor)
-    rows=await bot.call("settlement_events",guild,page*20)
+    rows=await bot.call("settlement_events",guild,page*20,archived=archived)
     zone=ZoneInfo((await bot.call("settings",guild))["zone"])
     view=SafeView(timeout=1800)
     if rows:
@@ -57,27 +57,36 @@ async def event_list(bot,interaction,guild,actor,page=0):
                 description=datetime.fromtimestamp(r["starts"],zone).strftime("%d.%m · %H:%M")) for r in rows[:20]])
         async def selected(current):
             await finance_authorize(bot,current,guild,actor)
-            await EventPayout(bot,guild,actor,int(select.values[0])).show(current)
+            await EventPayout(bot,guild,actor,int(select.values[0]),archived=archived).show(current)
         select.callback=selected
         view.add_item(select)
     def turn(target):
         async def go(current):
-            await event_list(bot,current,guild,actor,target)
+            await event_list(bot,current,guild,actor,target,archived=archived)
         return go
     if page:
         add_button(view,"‹",turn(page-1))
     if len(rows)>20:
         add_button(view,"›",turn(page+1))
     async def back(current):
-        await finance_back(bot,current,guild,actor)
+        if archived:
+            await event_list(bot,current,guild,actor)
+        else:
+            await finance_back(bot,current,guild,actor)
+    if not archived and await bot.call("settlement_events",guild,archived=True):
+        async def obligations(current):
+            await event_list(bot,current,guild,actor,archived=True)
+        add_button(view,"Обязательства до сброса",obligations)
     add_button(view,"Назад",back)
-    await wizard_reply(interaction,None,view,embed=card("ВЫПЛАТЫ ЗА МП","Выберите мероприятие." if rows else
-                                                    "Нет завершённых МП без ведомости."))
+    title="ОБЯЗАТЕЛЬСТВА ДО СБРОСА" if archived else "ВЫПЛАТЫ ЗА МП"
+    await wizard_reply(interaction,None,view,embed=card(title,"Выберите мероприятие." if rows else
+                                                    "Нет завершённых мероприятий без ведомости."))
 
 
 class EventPayout:
-    def __init__(self,bot,guild,actor,event):
+    def __init__(self,bot,guild,actor,event,*,archived=False):
         self.bot,self.guild,self.actor,self.event=bot,guild,actor,event
+        self.archived=archived
         self.members=None
         self.params=None
         self.operation=uuid4().hex
@@ -85,7 +94,7 @@ class EventPayout:
     async def show(self,interaction,page=0,*,selecting=False):
         bot,guild,actor=self.bot,self.guild,self.actor
         await finance_authorize(bot,interaction,guild,actor)
-        title,players=await bot.call("settlement_players",guild,self.event)
+        title,players=await bot.call("settlement_players",guild,self.event,archived=self.archived)
         if self.members is None:
             self.members={p["member"] for p in players if p["selected"]}
         view=SafeView(timeout=1800)
@@ -132,7 +141,7 @@ class EventPayout:
                 async def send(current):
                     await finance_authorize(bot,current,guild,actor)
                     row=await bot.call("settlement_export",guild,actor,self.event,self.operation,
-                                       sorted(self.members),mode=mode,**(self.params or {}))
+                                       sorted(self.members),mode=mode,archived=self.archived,**(self.params or {}))
                     await statement(bot,current,guild,actor,"event",row,include_file=True)
                 return send
             add_button(view,"Параметры" if self.params else "Рассчитать премию",parameters,discord.ButtonStyle.primary)

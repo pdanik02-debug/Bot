@@ -139,6 +139,11 @@ class FamilyFeaturesTests(unittest.TestCase):
         self.store.signup(number,1,"Player",[])
         self.store.transition(number,"completed")
         with self.store.db() as db:
+            db.execute("DROP VIEW rc6_visible_recruitment")
+            db.execute("DROP VIEW rc6_visible_events")
+            for table in ("rc6_reset_sync","rc6_reset_preparations","rc6_reset_revisions",
+                          "rc6_archived_events","rc6_archived_applications"):
+                db.execute(f"DROP TABLE {table}")
             for table in ("finance_lineup", "bonus_exports", "service_panels", "recruitment",
                           "recruitment_drafts", "recruitment_departed"):
                 db.execute(f"DROP TABLE {table}")

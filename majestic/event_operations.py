@@ -53,7 +53,7 @@ class EventOperations:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM rc4_settlements WHERE event=? AND state IN ('exported','paid')",(event,)).fetchone():
                 raise ValueError("Для мероприятия уже сформирована ведомость.")
-            row = db.execute("SELECT title,event_type FROM events WHERE id=? AND guild=? AND state='completed' AND NOT EXISTS (SELECT 1 FROM hidden_events WHERE event=events.id)",
+            row = db.execute("SELECT title,event_type FROM rc6_visible_events events WHERE id=? AND guild=? AND state='completed' AND NOT EXISTS (SELECT 1 FROM hidden_events WHERE event=events.id)",
                              (event,guild)).fetchone()
             if not row:
                 raise ValueError("Выплата доступна только после завершения сбора.")

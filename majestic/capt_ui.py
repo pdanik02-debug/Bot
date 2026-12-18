@@ -38,25 +38,25 @@ class CaptPages:
             return
         plan=self.store.capt_rate_preview(guild,rate.value(),override.isChecked(),damage.value())
         summary,details=self.form_dialog("Предпросмотр глобальной ставки",size=(760,510))
-        details.addRow(label(f"{plan['old']} → {plan['rate']} $ за килл · {len(plan['events'])} каптов","title"))
-        details.addRow(label(f"За 500 урона: {plan['old_damage']} → {plan['damage_rate']} $"))
-        details.addRow(label(f"Подтверждённые начисления: {plan['before']:,} → {plan['after']:,} $"))
-        for item in plan["events"][:20]:
-            details.addRow(label(f"{item['title']} · {item['kills']} киллов · {item['rate']} $"))
-        exceptions=", ".join(r["title"] for r in plan["exceptions"][:30])
-        details.addRow(label(f"Индивидуальные исключения: {exceptions or 'нет'}","muted"))
-        cancel=QCheckBox("Отменить указанные ведомости и признать прежний TXT устаревшим")
-        if plan["sheets"]:
-            details.addRow(label(f"Связанные ведомости · {len(plan['sheets'])}"))
-            details.addRow(cancel)
+        from .rate_preview import amount, event_lines, summary_lines
+
+        for line in filter(None,summary_lines(plan)):
+            details.addRow(label(line))
+        for event, captions in event_lines(plan):
+            details.addRow(label(event["title"],"title"))
+            for caption in captions:
+                details.addRow(label(caption))
+            for player in event["players"]:
+                details.addRow(label(f"{player['name']} · {player['kills']} к. / {player['damage']} ур. · "
+                                     f"{amount(player['before'])} → {amount(player['after'])} $"))
+        for item in plan["exclusions"]:
+            details.addRow(label(f"{item['title']} · {item['reason']}","muted"))
         if self.accept(summary,details,ok="Применить"):
             if not reason.text().strip():
                 return self.warn("Укажите причину изменения.")
-            if plan["sheets"] and not cancel.isChecked():
-                return self.warn("Явно подтвердите отмену указанных ведомостей.")
             chosen_rate,chosen_roles=rate.value(),list(roles.selected)
             approval=dict(digest=plan["digest"],reason=reason.text(),overrides=override.isChecked(),
-                          cancel_sheets=cancel.isChecked(),damage_rate=damage.value())
+                          damage_rate=damage.value())
             self.network(lambda worker:worker.save_capt_settings(guild,chosen_rate,chosen_roles,**approval),
                          lambda _:self.refresh(),operation="Настройки каптов")
 

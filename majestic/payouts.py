@@ -202,32 +202,47 @@ class Payouts:
         old_damage=self._damage_rate(db,guild)
         damage_rate=old_damage if damage_rate is None else whole(damage_rate,1_000_000_000,"Некорректная ставка за урон.")
         events=[]
-        exceptions=[]
+        excluded=[]
         for row in db.execute("""SELECT e.*,r.rate,r.individual,r.outcome,r.approved,r.revision FROM capt_results r
-            JOIN events e ON e.id=r.event WHERE e.guild=? AND (e.state='active' OR e.state='completed' AND r.outcome='win')
+            JOIN rc6_visible_events e ON e.id=r.event WHERE e.guild=? AND e.state IN ('active','completed')
             AND NOT EXISTS (SELECT 1 FROM hidden_events h WHERE h.event=e.id)
             AND NOT EXISTS (SELECT 1 FROM purged_events p WHERE p.event=e.id)
-            ORDER BY e.id""",(guild,)):
-            if self._capt_legacy_paid(db,row["id"]) or self._capt_sheet_state(db,row["id"])=="paid":
-                continue
-            if row["individual"]:
-                exceptions.append({"event":row["id"],"title":row["title"],"rate":row["rate"]})
-                if not overrides:
-                    continue
+            ORDER BY e.starts,e.id""",(guild,)):
             details=self._capt_details(db,row)
+            if details["legacy_paid"] or details["sheet_state"]=="paid":
+                exclusion="Оплачено"
+            elif details["sheet_id"]:
+                exclusion={"approved":"В утверждённой ведомости","exported":"В экспортированном TXT"}.get(
+                    details["sheet_state"],"Зарезервировано")
+            elif row["individual"] and not overrides:
+                exclusion="Индивидуальная ставка"
+            elif row["state"]=="completed" and row["outcome"]!="win":
+                exclusion="Поражение" if row["outcome"]=="loss" else "Нет результата"
+            else:
+                exclusion=None
+            identity=dict(event=row["id"],title=row["title"],starts=row["starts"],revision=row["revision"],
+                          outcome=row["outcome"],state=row["state"],individual=bool(row["individual"]),
+                          rate=row["rate"],damage_old=details["damage_rate"])
+            if exclusion:
+                excluded.append(identity | {"reason":exclusion})
+                continue
             damage_target=damage_rate if details["damage_rate"] is not None else None
-            if row["rate"]!=rate or row["individual"] or details["damage_rate"]!=damage_target:
-                kills=sum(p["kills"] or 0 for p in details["players"] if row["approved"])
-                events.append(dict(event=row["id"],title=row["title"],rate=row["rate"],revision=row["revision"],
-                                   kills=kills,sheet=details["sheet_id"],sheet_state=details["sheet_state"],
-                                   damage_old=details["damage_rate"],damage_target=damage_target,
-                                   before=sum(p["amount"] for p in details["players"]) if row["approved"] else 0,
-                                   after=sum(capt_payment(row["outcome"],p["kills"],p["damage"],rate,damage_target)[0]
-                                             for p in details["players"]) if row["approved"] else 0))
-        blocked=sorted({row["sheet"] for row in events if row["sheet"]})
-        return dict(old=old,rate=rate,old_damage=old_damage,damage_rate=damage_rate,events=events,exceptions=exceptions,sheets=blocked,
-                    before=sum(e["before"] for e in events),after=sum(e["after"] for e in events),
-                    digest=fingerprint([guild,old,rate,old_damage,damage_rate,overrides,events,exceptions]))
+            if (row["rate"],row["individual"],details["damage_rate"]) == (rate,0,damage_target):
+                continue
+            players=[]
+            for player in details["players"]:
+                before=player["amount"] if row["approved"] else 0
+                after=capt_payment(row["outcome"],player["kills"],player["damage"],rate,damage_target)[0]
+                players.append(dict(member=player["member"],name=player["name"],kills=player["kills"] or 0,
+                                    damage=player["damage"] or 0,before=before,after=after if row["approved"] else 0))
+            events.append(identity | dict(players=players,damage_target=damage_target,pending=not row["approved"],
+                kills=sum(p["kills"] for p in players),damage=sum(p["damage"] for p in players),
+                before=sum(p["before"] for p in players),after=sum(p["after"] for p in players)))
+        before=sum(e["before"] for e in events)
+        after=sum(e["after"] for e in events)
+        return dict(old=old,rate=rate,old_damage=old_damage,damage_rate=damage_rate,events=events,
+                    exclusions=excluded,before=before,after=after,delta=after-before,
+                    digest=fingerprint([guild,old,rate,old_damage,damage_rate,overrides,events,excluded]))
 
     def capt_rate_preview(self,guild,rate,overrides=False,damage_rate=None):
         with self.db() as db:
@@ -249,12 +264,11 @@ class Payouts:
             plan=self._rate_plan(db,guild,rate,overrides,damage_rate)
             if plan["digest"]!=digest:
                 raise ValueError("Ставки или ведомости изменились. Откройте свежий предпросмотр.")
-            if plan["sheets"] and not cancel_sheets:
-                raise ValueError("Явно подтвердите отмену неоплаченных ведомостей.")
-            for sheet in plan["sheets"]:
-                self._cancel_capt_sheet(db,guild,actor,sheet,reason)
             row=db.execute("SELECT data FROM settings WHERE guild=?",(guild,)).fetchone()
             settings=json.loads(row[0]) if row else {}
+            if (not plan["events"] and (rate,plan["damage_rate"])==(plan["old"],plan["old_damage"])
+                    and (roles is None or roles==settings.get("capt_review_roles",[]))):
+                return plan
             settings["capt_rate"]=rate
             settings["capt_damage_rate"]=plan["damage_rate"]
             if roles is not None:

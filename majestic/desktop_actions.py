@@ -410,12 +410,31 @@ class DesktopActions:
         await refresh_hub(self.bot,guild,force=True)
 
     async def statistics_reset(self,guild_id,action,**options):
-        guild=self.resolve_guild(guild_id)
-        actor,_=await self.operator(guild,administrator=True)
+        profile=getattr(self,"test_profile",None)
+        if profile and guild_id != profile.guild_id:
+            raise ValueError("Этот сервер не входит в профиль TEST.")
+        cache=getattr(self,"statistics_owner_cache",{})
+        if action == "all" and not self.bot.is_ready():
+            owner,expires=cache.get(guild_id,(None,0))
+            if (expires <= time.monotonic() or owner != await self.bot.system_owner_id()
+                    or not await self.bot.call("guild_enabled",guild_id)):
+                raise ValueError("Для проверки владельца сначала подключите Discord.")
+        else:
+            guild=self.resolve_guild(guild_id)
+            actor,_=await self.operator(guild,administrator=True)
+            owner=actor.id
+            if action == "all":
+                cache[guild_id]=(owner,time.monotonic()+600)
+                self.statistics_owner_cache=cache
+        prepare=options.pop("prepare",False)
+        if prepare:
+            if action != "all" or set(options) != {"receipt","digest"}:
+                raise ValueError("Некорректные параметры резервной копии.")
+            return await self.bot.call("prepare_full_reset",guild_id,owner,options["receipt"],options["digest"])
         receipt=options.get("receipt")
         if not receipt:
             return await self.bot.call("statistics_reset_plan",guild_id,action,**options)
-        result=await self.bot.call("apply_statistics_reset",guild_id,actor.id,action,**options)
+        result=await self.bot.call("apply_statistics_reset",guild_id,owner,action,**options)
         self.bot.stats_refresh_at=0
         return result
 

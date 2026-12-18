@@ -64,7 +64,7 @@ class MultiGuild:
                     self._cancel_capt_sheet(db,guild,actor,sheet,reason)
             for event in ids:
                 row = db.execute("""SELECT e.title,h.event IS NOT NULL AS hidden
-                   FROM events e LEFT JOIN hidden_events h ON h.event=e.id
+                   FROM rc6_visible_events e LEFT JOIN hidden_events h ON h.event=e.id
                    WHERE e.id=? AND e.guild=? AND e.state<>'active'
                      AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)""", (event,guild)).fetchone()
                 if not row or (action != "delete" and (action == "trash") == bool(row["hidden"])):

@@ -265,15 +265,80 @@ async def rate_form(bot,interaction):
             from .capt_results import combat_number
             kill,hit=combat_number(rate),combat_number(damage)
             plan=await bot.call("capt_rate_preview",session.guild,kill,include,hit)
+            from .rate_preview import amount, event_lines, summary_lines
+            from zoneinfo import ZoneInfo
+            from datetime import datetime
+
+            zone=ZoneInfo(enabled["zone"])
+            lines=[]
+            for event, captions in event_lines(plan):
+                title=discord.utils.escape_markdown(event["title"])[:120]
+                date=datetime.fromtimestamp(event["starts"],zone).strftime("%d.%m.%Y %H:%M")
+                lines.extend((f"**{title}** · {date}", *captions))
+                for player in event["players"]:
+                    name=discord.utils.escape_markdown(player["name"])[:70]
+                    lines.append(f"• {name} · {player['kills']} к. / {player['damage']} ур. · "
+                                 f"{amount(player['before'])} → {amount(player['after'])} $")
+                lines.append("")
+            for item in plan["exclusions"]:
+                lines.append(f"↳ {discord.utils.escape_markdown(item['title'])[:110]} · {item['reason']}")
+            pages=[[]]
+            length=0
+            for line in lines:
+                if length+len(line)>2200:
+                    pages.append([])
+                    length=0
+                pages[-1].append(line)
+                length+=len(line)+1
+            state={"done":False,"page":0}
+            confirmation=SafeView(timeout=900)
+
+            async def draw(current):
+                description="\n".join(filter(None,summary_lines(plan)))
+                description+="\n\n"+"\n".join(pages[state["page"]])
+                embed=card("ПРЕДПРОСМОТР ГЛОБАЛЬНЫХ СТАВОК",description)
+                if len(pages)>1:
+                    embed.set_footer(text=f"Страница {state['page']+1} из {len(pages)}")
+                    previous.disabled=state["page"]==0
+                    following.disabled=state["page"]==len(pages)-1
+                await wizard_reply(current,None,confirmation,embed=embed)
+
             async def apply(confirmed):
                 await owner(confirmed)
-                changed=await bot.call("capt_rate_apply",session.guild,session.actor,kill,digest=plan["digest"],
-                    overrides=include,reason="Изменены глобальные ставки",cancel_sheets=bool(plan["sheets"]),damage_rate=hit)
+                if state["done"]:
+                    return
+                state["done"]=True
+                try:
+                    changed=await bot.call("capt_rate_apply",session.guild,session.actor,kill,digest=plan["digest"],
+                        overrides=include,reason="Изменены глобальные ставки",damage_rate=hit)
+                except Exception:
+                    state["done"]=False
+                    raise
+                confirmation.stop()
                 bot.dirty.update(row["event"] for row in changed["events"])
                 await finance_back(bot,confirmed,session.guild,session.actor)
-            notice=f"\nОтменятся неоплаченные ведомости: {len(plan['sheets'])}. Ранее скачанный TXT устареет." if plan["sheets"] else ""
-            await wizard_reply(submitted,None,ConfirmView(session.actor,apply,private_update=True),
-                embed=card("СОХРАНИТЬ СТАВКИ",f"За килл {kill:,} $ · За 500 урона {hit:,} $"+notice))
+
+            async def cancel(current):
+                await owner(current)
+                if state["done"]:
+                    return
+                state["done"]=True
+                confirmation.stop()
+                await finance_back(bot,current,session.guild,session.actor)
+
+            add_button(confirmation,"Подтвердить",apply,discord.ButtonStyle.success)
+            add_button(confirmation,"Отмена",cancel)
+            if len(pages)>1:
+                def turn(step):
+                    async def move(current):
+                        await owner(current)
+                        if not state["done"]:
+                            state["page"]=max(0,min(len(pages)-1,state["page"]+step))
+                            await draw(current)
+                    return move
+                previous=add_button(confirmation,"‹",turn(-1),row=1)
+                following=add_button(confirmation,"›",turn(1),row=1)
+            await draw(submitted)
         await current.response.send_modal(InputForm("Глобальные ставки",(
             ("rate","За килл",str(enabled["capt_rate"]),10),("damage","За 500 урона",str(enabled["capt_damage_rate"]),10)),preview))
     async def back(current):

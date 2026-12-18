@@ -78,7 +78,10 @@ class Server(DiscordDesktopActions):
         return round(latency*1000,2) if math.isfinite(latency) and latency>=0 else None
 
     async def probe(self,_):
-        return web.json_response(pack({"version":VERSION,"protocol":PROTOCOL,"discord":self.state,"gateway_ms":self.gateway_latency()}))
+        guild=self.test_profile.guild_id if self.test_profile else None
+        revision=await asyncio.to_thread(self.store.reset_revision,guild)
+        return web.json_response(pack({"version":VERSION,"protocol":PROTOCOL,"discord":self.state,
+                                       "gateway_ms":self.gateway_latency(),"reset_revision":revision}))
 
     async def health(self, _):
         def health_details():
@@ -105,6 +108,17 @@ class Server(DiscordDesktopActions):
         return web.json_response(pack(dict(protocol=PROTOCOL,version=VERSION,discord=self.state,
             uptime=round(time.monotonic()-self.started),last_backup=backup.get("stamp",0),backup=backup,guilds=guilds,gateway_ms=self.gateway_latency())))
 
+    def read_value(self, method, args, kwargs):
+        if method in ("lineup","registration","event_scope","event_detail"):
+            event=args[0] if args else kwargs.get("event")
+            guild=self.test_profile.guild_id if self.test_profile else None
+            if not self.store.event(event,guild,include_hidden=True):
+                raise ValueError("Мероприятие недоступно.")
+        if method == "event" and self.test_profile:
+            event=args[0] if args else kwargs.get("event")
+            return self.store.event(event,self.test_profile.guild_id,include_hidden=kwargs.get("include_hidden",False))
+        return getattr(self.store,method)(*args,**kwargs)
+
     async def rpc(self, request):
         try:
             version, kind, method, args, kwargs = unpack(await request.json())
@@ -127,6 +141,8 @@ class Server(DiscordDesktopActions):
                 if not self.bot:
                     raise ValueError("Discord ещё подключается.")
                 value = await getattr(self, method)(*args, **kwargs)
+            elif kind == "read":
+                value = await asyncio.to_thread(self.read_value, method, args, kwargs)
             else:
                 value = await asyncio.to_thread(getattr(self.store, method), *args, **kwargs)
             return web.json_response(pack(value))

@@ -54,9 +54,9 @@ class RemoteStore:
         with self.render():
             return getattr(self, method)(*args, **kwargs)
 
-    def invalidate(self):
+    def invalidate(self, *, drop=False):
         self.generation += 1
-        self.cache = {key: (0,entry[1]) for key,entry in self.cache.items()}
+        self.cache = {} if drop else {key: (0,entry[1]) for key,entry in self.cache.items()}
         for future, _ in self.pending.values():
             future.cancel()
         self.pending.clear()
@@ -360,8 +360,11 @@ class RemoteDesktop:
             was_online = self.store.online
             self.store.online = True
             self.remote_failures = self.remote_retry_at = 0
-            if not was_online:
-                self.store.invalidate()
+            revision=status.get("reset_revision")
+            reset_changed=revision is not None and revision != getattr(self,"remote_reset_revision",None)
+            self.remote_reset_revision=revision
+            if reset_changed or not was_online:
+                self.store.invalidate(drop=reset_changed)
             if self.tunnel_started:
                 now = time.monotonic()
                 if self.tunnel_ready is None:
@@ -397,6 +400,7 @@ class RemoteDesktop:
                 self.set_state(status["discord"])
             if not was_online:
                 self.load_inventory(quiet=True)
+            if reset_changed or not was_online:
                 self.refresh()
 
         def failure(message):

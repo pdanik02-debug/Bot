@@ -148,15 +148,17 @@ class RC4Data:
             UNION ALL SELECT 1 FROM bonus_exports WHERE event=?
             UNION ALL SELECT 1 FROM contract_payouts WHERE event=? LIMIT 1""",(event,event,event)).fetchone() is not None
 
-    def settlement_events(self,guild,offset=0,query=""):
+    def settlement_events(self,guild,offset=0,query="",*,archived=False):
         with self.db() as db:
             rows=db.execute("""SELECT e.id,e.title,e.starts FROM events e JOIN finalized_rosters f ON f.event=e.id
                 WHERE e.guild=? AND e.state='completed' AND e.event_type='regular'
-                AND NOT EXISTS(SELECT 1 FROM hidden_events WHERE event=e.id)
+                AND EXISTS(SELECT 1 FROM rc6_archived_events a WHERE a.event=e.id AND a.guild=e.guild)=?
+                AND (? OR NOT EXISTS(SELECT 1 FROM hidden_events WHERE event=e.id))
+                AND NOT EXISTS(SELECT 1 FROM purged_events WHERE event=e.id)
                 AND NOT EXISTS(SELECT 1 FROM rc4_settlements WHERE event=e.id AND state IN ('exported','paid'))
                 AND NOT EXISTS(SELECT 1 FROM bonus_exports WHERE event=e.id)
                 AND NOT EXISTS(SELECT 1 FROM contract_payouts WHERE event=e.id)
-                ORDER BY e.starts DESC,e.id DESC""",(guild,)).fetchall()
+                ORDER BY e.starts DESC,e.id DESC""",(guild,archived,archived)).fetchall()
             matches=[dict(row) for row in rows if query.casefold() in row["title"].casefold()]
             return matches[max(0,offset):max(0,offset)+21]
 
@@ -176,8 +178,15 @@ class RC4Data:
                 settings.get("exclude_roles",())).intersection(json.loads(p["roles"]))
         return title,players
 
-    def settlement_players(self,guild,event):
+    @staticmethod
+    def _check_settlement_context(db,guild,event,archived):
+        stored=db.execute("SELECT 1 FROM rc6_archived_events WHERE guild=? AND event=?",(guild,event)).fetchone()
+        if bool(stored) != archived:
+            raise ValueError("Список мероприятий изменился. Откройте актуальный раздел выплат.")
+
+    def settlement_players(self,guild,event,*,archived=False):
         with self.db() as db:
+            self._check_settlement_context(db,guild,event,archived)
             return self._settlement_players(db,guild,event,True)
 
     @staticmethod
@@ -191,7 +200,7 @@ class RC4Data:
         with self.db() as db:
             return self._settlement_row(db,guild,number)
 
-    def settlement_export(self,guild,actor,event,operation,members,*,mode,profit="",percent=""):
+    def settlement_export(self,guild,actor,event,operation,members,*,mode,profit="",percent="",archived=False):
         from .capt_results import TXT_HEADER
         from .payouts import decimal_input
         if mode not in ("premium","contract") or not isinstance(operation,str) or len(operation)!=32:
@@ -204,6 +213,7 @@ class RC4Data:
                 if previous["event"]!=event:
                     raise ValueError("Ключ операции уже использован.")
                 return self._settlement_row(db,guild,previous["id"])
+            self._check_settlement_context(db,guild,event,archived)
             if self._settlement_blocked(db,event):
                 raise ValueError("Для этого мероприятия уже существует ведомость.")
             title,players=self._settlement_players(db,guild,event)

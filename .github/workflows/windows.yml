@@ -2,7 +2,7 @@ name: Сборка Windows
 
 on:
   push:
-    branches: [main, redesign-4.0-integration, "release/**", feature/4.1-rc5-statistics]
+    branches: [main, redesign-4.0-integration, "release/**", feature/4.1-rc5-statistics, feature/4.1-rc6-reset]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -39,7 +39,7 @@ jobs:
       - name: Собрать EXE
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerHelper --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --collect-data tzdata run.py
       - name: Собрать и проверить Server Manager
-        if: startsWith(github.ref, 'refs/tags/v4.1.') || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics'
+        if: startsWith(github.ref, 'refs/tags/v4.1.') || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset'
         shell: pwsh
         run: |
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --collect-data tzdata run_manager.py
@@ -127,6 +127,26 @@ jobs:
             "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
           )
           Add-Content -Encoding utf8 dist/CRAMER_4_1_RC5_RU.md $report
+      - name: Снять изменённые экраны RC6 при 100, 125 и 150 процентах
+        if: github.ref_name == 'v4.1.0-rc.6' || github.ref_name == 'feature/4.1-rc6-reset'
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          foreach ($case in @(@{ Name='100'; Scale='1.00'; Width=1440; Height=900 },
+                              @{ Name='125'; Scale='1.25'; Width=1152; Height=720 },
+                              @{ Name='150'; Scale='1.50'; Width=960; Height=600 })) {
+            $env:QT_SCALE_FACTOR = $case.Scale
+            python scripts/capture_ui.py "dist/RC6/$($case.Name)" --width $case.Width --height $case.Height --rc6
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Copy-Item docs/CRAMER_4_1_RC6_RU.md,docs/CRAMER_4_1_RC6_UPGRADE_RU.md dist/
+          Copy-Item docs/CRAMER_4_1_RC6_MOCKUPS.html dist/RC6/
+          Compress-Archive -Path dist/RC6/* -DestinationPath dist/CramerHelper-4.1-RC6-Screenshots.zip
+          Get-FileHash -Algorithm SHA256 -Path dist/CramerHelper-4.1-RC6-Screenshots.zip |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
+            Add-Content -Encoding ascii dist/SHA256SUMS.txt
+          Add-Content -Encoding utf8 dist/CRAMER_4_1_RC6_RU.md "`nWindows Runner проверил оба EXE, полный комплект unit-тестов и снял реальные окна Qt при 100%, 125% и 150%. `n$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
       - name: Снять раздел «Состав семьи» в трёх масштабах
         if: github.ref == 'refs/heads/redesign-4.0-integration' || startsWith(github.ref, 'refs/tags/v4.0.0-rc.')
         shell: pwsh
@@ -190,6 +210,9 @@ jobs:
             dist/CRAMER_4_1_RC4_UPGRADE_RU.md
             dist/CramerHelper-RC4-Screenshots.zip
             dist/CramerHelper-RC5-Screenshots.zip
+            dist/CramerHelper-4.1-RC6-Screenshots.zip
+            dist/CRAMER_4_1_RC6_RU.md
+            dist/CRAMER_4_1_RC6_UPGRADE_RU.md
             dist/CRAMER_4_1_RC5_RU.md
             dist/CRAMER_4_1_RC5_UPGRADE_RU.md
             dist/CramerHelper-RC3-Screenshots.zip
@@ -210,7 +233,7 @@ jobs:
           if-no-files-found: error
 
   load:
-    if: (startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.')) || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics'
+    if: (startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.')) || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -230,28 +253,35 @@ jobs:
           git archive HEAD majestic deploy/ubuntu docs/RC6_REPORT.md docs/RC6_VPS_UPGRADE_RU.md scripts/server_backup.py scripts/check_headless_rc5.py | gzip -n > CramerHelper-Ubuntu.tar.gz
           sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
       - name: Подготовить пакет Ubuntu для 4.1
-        if: startsWith(github.ref, 'refs/tags/v4.1.') || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics'
+        if: startsWith(github.ref, 'refs/tags/v4.1.') || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset'
         run: |
-          git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC3_RU.md docs/CRAMER_4_1_RC4_RU.md docs/CRAMER_4_1_RC4_UPGRADE_RU.md docs/CRAMER_4_1_RC5_RU.md docs/CRAMER_4_1_RC5_UPGRADE_RU.md docs/CRAMER_4_1_SERVER_MANAGER_RU.md docs/CRAMER_4_1_REPORT_RU.md docs/RC6_VPS_UPGRADE_RU.md scripts/server_backup.py scripts/check_headless_rc5.py scripts/manager_helper.py | gzip -n > CramerHelper-Ubuntu.tar.gz
+          git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC3_RU.md docs/CRAMER_4_1_RC4_RU.md docs/CRAMER_4_1_RC4_UPGRADE_RU.md docs/CRAMER_4_1_RC5_RU.md docs/CRAMER_4_1_RC5_UPGRADE_RU.md docs/CRAMER_4_1_RC6_RU.md docs/CRAMER_4_1_RC6_UPGRADE_RU.md docs/CRAMER_4_1_SERVER_MANAGER_RU.md docs/CRAMER_4_1_REPORT_RU.md docs/RC6_VPS_UPGRADE_RU.md scripts/server_backup.py scripts/check_headless_rc5.py scripts/manager_helper.py | gzip -n > CramerHelper-Ubuntu.tar.gz
           sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
           PYTHONPATH=. /tmp/cramer-headless/bin/python scripts/benchmark_https.py > latency-results.txt
       - name: Проверить обновление реальной базы RC.2
-        if: startsWith(github.ref, 'refs/tags/v4.1.') || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics'
+        if: startsWith(github.ref, 'refs/tags/v4.1.') || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset'
         run: |
           git fetch --depth=1 origin tag v4.1.0-rc.2
           mkdir -p /tmp/cramer-rc2-source
           git archive v4.1.0-rc.2 majestic | tar -xf - -C /tmp/cramer-rc2-source
           /tmp/cramer-headless/bin/python scripts/check_rc3_upgrade.py /tmp/cramer-rc2-source > rc3-upgrade-results.json
       - name: Проверить RC4 → RC5 и сравнить нагрузку
-        if: startsWith(github.ref, 'refs/tags/v4.1.') || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics'
+        if: startsWith(github.ref, 'refs/tags/v4.1.') || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset'
         run: |
           git fetch --depth=1 origin tag v4.1.0-rc.4
           mkdir -p /tmp/cramer-rc4-source
           git archive v4.1.0-rc.4 majestic scripts/load_test.py | tar -xf - -C /tmp/cramer-rc4-source
           /tmp/cramer-headless/bin/python scripts/check_rc5_upgrade.py /tmp/cramer-rc4-source > rc5-upgrade-results.json
           python /tmp/cramer-rc4-source/scripts/load_test.py > rc4-load-baseline.json
+      - name: Проверить RC5 → RC6 и восстановление RC5
+        if: github.ref_name == 'v4.1.0-rc.6' || github.ref_name == 'feature/4.1-rc6-reset'
+        run: |
+          git fetch --depth=1 origin tag v4.1.0-rc.5
+          mkdir -p /tmp/cramer-rc5-source
+          git archive v4.1.0-rc.5 majestic scripts/server_backup.py | tar -xf - -C /tmp/cramer-rc5-source
+          /tmp/cramer-headless/bin/python scripts/check_41_rc6_upgrade.py /tmp/cramer-rc5-source > rc6-upgrade-results.json
       - name: Проверить systemd staging и зашифрованное восстановление на Ubuntu
-        if: startsWith(github.ref, 'refs/tags/v4.1.') || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics'
+        if: startsWith(github.ref, 'refs/tags/v4.1.') || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset'
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
@@ -279,6 +309,7 @@ jobs:
             manager-ubuntu-results.json
             rc3-upgrade-results.json
             rc5-upgrade-results.json
+            rc6-upgrade-results.json
             rc4-load-baseline.json
 
   release:

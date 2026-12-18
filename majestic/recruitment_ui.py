@@ -169,18 +169,22 @@ class RecruitmentPages:
             from .ui import horizontal
             terminal = ("accepted", "rejected")
             period_rows = [row for row in rows if any(stamp is not None and start <= stamp < end
-                           for stamp in (row["created"], row["decided"], row["interview_at"]))]
+                           for stamp in (row["created"], row["decided"], row["interview_at"])) or row["status"] not in terminal]
             metrics = horizontal(layout)
             for title, states in (("Ожидают", ("pending", "processing")), ("Собеседование", ("interview",)),
                                   ("Принято", ("accepted",)), ("Отказано", ("rejected",))):
                 self.metric_card(metrics, title, sum(row["status"] in states for row in period_rows))
             visible = [row for row in period_rows
                        if (status == ("archive" if row["archived"] else "done" if row["status"] in terminal else "active"))
-                       and any(stamp is not None and start <= stamp < end
-                               for stamp in (row["created"], row["decided"], row["interview_at"]))
                        and query in f"{row['id']} {row['nick']} {row['static']} {row['member']}".casefold()]
             if not visible:
-                layout.addWidget(label("Заявки не найдены.", "muted"))
+                from .ui import frame
+                empty,empty_layout=frame()
+                empty_layout.addWidget(label("Нет заявок","title"))
+                if not rows:
+                    empty_layout.addWidget(label("Новые заявки появятся здесь.","muted"))
+                layout.addWidget(empty)
+                return
             for row in self.recruit_slice(layout, name, visible):
                 avatar = report["profiles"].get(row["member"], {}).get("avatar") or ""
                 card = self.row_card(layout, row["nick"], f"Static ID: {row['static']}\n{application_status(row)}",

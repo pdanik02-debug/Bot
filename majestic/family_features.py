@@ -103,7 +103,7 @@ class FamilyFeatures:
                 (SELECT count(*) FROM finance_lineup f WHERE f.event=e.id) players,
                 EXISTS(SELECT 1 FROM bonus_exports b WHERE b.event=e.id) paid,
                 EXISTS(SELECT 1 FROM finalized_rosters f WHERE f.event=e.id) frozen
-                FROM events e LEFT JOIN discord_profiles p ON p.guild=e.guild AND p.member=e.organizer
+                FROM rc6_visible_events e LEFT JOIN discord_profiles p ON p.guild=e.guild AND p.member=e.organizer
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=e.organizer
                 WHERE e.guild=? AND e.state='completed'
                 AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
@@ -279,9 +279,14 @@ class FamilyFeatures:
                          AND NOT EXISTS(SELECT 1 FROM recruitment_departed d WHERE d.guild=p.guild AND d.member=p.member)""",
                           (guild, member, static)).fetchone():
                 raise ValueError("Этот Static ID уже используется на сервере.")
-            if db.execute("""SELECT 1 FROM recruitment WHERE guild=? AND (member=? AND status IN
-                ('pending','interview','processing') OR static=? AND status IN ('pending','interview','processing','accepted'))""",
-                          (guild,member,static)).fetchone():
+            if db.execute("""SELECT 1 FROM rc6_visible_recruitment r WHERE r.guild=? AND (
+                r.status IN ('pending','interview','processing') AND (r.member=? OR r.static=?) OR
+                r.status='accepted' AND r.static=? AND EXISTS(
+                    SELECT 1 FROM discord_profiles p JOIN settings s USING(guild)
+                    JOIN json_each(p.roles) actual JOIN json_each(s.data,'$.family_roles') family
+                    WHERE p.guild=r.guild AND p.member=r.member AND CAST(actual.key AS INTEGER)=family.value
+                    AND NOT EXISTS(SELECT 1 FROM recruitment_departed d WHERE d.guild=p.guild AND d.member=p.member)))""",
+                          (guild,member,static,static)).fetchone():
                 raise ValueError("Уже есть активная заявка или этот Static ID занят.")
             number=db.execute("""INSERT INTO recruitment(guild,member,static,nick,questions,answers,photo,filename,status,created)
                 VALUES(?,?,?,?,?,?,?,?,'pending',?) RETURNING id""",(guild,member,static,answers["nick"],
@@ -293,20 +298,20 @@ class FamilyFeatures:
     def recruitment_row(self,guild,number):
         with self.db() as db:
             row=db.execute("""SELECT r.*,l.interview_finished,COALESCE(l.archived,0) archived
-                FROM recruitment r LEFT JOIN application_lifecycle l ON l.application=r.id
+                FROM rc6_visible_recruitment r LEFT JOIN application_lifecycle l ON l.application=r.id
                 WHERE r.guild=? AND r.id=? AND COALESCE(l.deleted,0)=0""",(guild,number)).fetchone()
             return dict(row) if row else None
 
     def recruitment_by_message(self, guild, channel, message):
         with self.db() as db:
-            row = db.execute("SELECT * FROM recruitment WHERE guild=? AND channel=? AND message=?",
+            row = db.execute("SELECT * FROM rc6_visible_recruitment WHERE guild=? AND channel=? AND message=?",
                              (guild, channel, message)).fetchone()
             return dict(row) if row else None
 
     def recruitment_rows(self,guild):
         with self.db() as db:
             return db.execute("""SELECT r.id,r.member,r.nick,r.static,r.status,r.actor,r.created,r.decided,r.reason,r.interviewer,r.interview_at,r.answers,
-                                 l.interview_finished,COALESCE(l.archived,0) archived FROM recruitment r
+                                 l.interview_finished,COALESCE(l.archived,0) archived FROM rc6_visible_recruitment r
                                  LEFT JOIN application_lifecycle l ON l.application=r.id
                                  WHERE r.guild=? AND COALESCE(l.deleted,0)=0 ORDER BY r.id DESC""",(guild,)).fetchall()
 
@@ -326,17 +331,19 @@ class FamilyFeatures:
     def recruitment_pending_messages(self):
         with self.db() as db:
             return [(row[0],row[1]) for row in db.execute(
-                "SELECT guild,id FROM recruitment WHERE needs_sync=1 ORDER BY id LIMIT 20")]
+                "SELECT guild,id FROM rc6_visible_recruitment WHERE needs_sync=1 ORDER BY id LIMIT 20")]
 
     def recruitment_message(self,guild,number,channel,message):
         with self.db() as db:
             db.execute("UPDATE recruitment SET channel=?,message=?,needs_sync=0 WHERE guild=? AND id=?",(channel,message,guild,number))
+            if db.execute("SELECT 1 FROM rc6_archived_applications WHERE guild=? AND application=?",(guild,number)).fetchone():
+                self._queue_reset_sync(db,guild,"application",channel,message)
 
     def recruitment_lifecycle(self, guild, number, actor, action):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("""SELECT r.status,l.interview_finished,COALESCE(l.archived,0) archived
-                FROM recruitment r LEFT JOIN application_lifecycle l ON l.application=r.id
+                FROM rc6_visible_recruitment r LEFT JOIN application_lifecycle l ON l.application=r.id
                 WHERE r.guild=? AND r.id=? AND COALESCE(l.deleted,0)=0""", (guild, number)).fetchone()
             if not row:
                 raise ValueError("Заявка недоступна.")
@@ -361,7 +368,7 @@ class FamilyFeatures:
     def recruitment_action(self,guild,number,actor,action,reason="", *, recover=False):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            row=db.execute("SELECT * FROM recruitment WHERE guild=? AND id=?",(guild,number)).fetchone()
+            row=db.execute("SELECT * FROM rc6_visible_recruitment WHERE guild=? AND id=?",(guild,number)).fetchone()
             if not row or row["status"] not in ("pending","interview","processing"):
                 raise ValueError("Заявка уже рассмотрена или отсутствует.")
             now=int(time.time())
@@ -393,7 +400,7 @@ class FamilyFeatures:
         with self.db() as db:
             db.execute("BEGIN")
             rows = db.execute("""SELECT r.id,r.member,r.nick,r.static,r.status,r.actor,r.created,r.decided,r.reason,r.interviewer,
-                                 r.interview_at,l.interview_finished FROM recruitment r LEFT JOIN application_lifecycle l
+                                 r.interview_at,l.interview_finished FROM rc6_visible_recruitment r LEFT JOIN application_lifecycle l
                                  ON l.application=r.id WHERE r.guild=? ORDER BY r.id DESC""", (guild,)).fetchall()
             exclusions={(row["category"],row["subject"],row["member"]) for row in db.execute(
                 """SELECT category,subject,member FROM rc5_stat_exclusions WHERE guild=?

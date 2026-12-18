@@ -32,9 +32,6 @@ class EventView(discord.ui.View):
             buttons=[item for item in buttons if item[0]!="ready"]
         if legacy or modern=="capt":
             buttons.append(("check", "Отметиться", 3, None))
-        if modern=="capt":
-            buttons=[(action,"Готов" if action=="ready" else label,color,emoji)
-                     for action,label,color,emoji in buttons]
         for action, label, color, emoji in buttons:
             button = discord.ui.Button(label=label, style=discord.ButtonStyle(color), emoji=emoji,
                                        custom_id=f"garpi:{event}:{action}", disabled=(action == "check" and not check_available) or (action == "join" and kind == "closed"))
@@ -586,6 +583,8 @@ class FamilyBot(commands.Bot):
                     LOG.info("Карточка события · REST редактирование %.0f мс",(time.perf_counter()-editing)*1000)
                     self.card_updates[number] = digest
                 await self.remove_extra_cards(event, channel)
+                if event["state"] != "active" and not await self.call("event",number,include_hidden=True):
+                    await self.call("message",number,event["message"])
             except discord.NotFound:
                 self.missing_cards.add(event["message"])
                 LOG.info("Исходное сообщение события №%s удалено. История сохранена.",number)
@@ -603,6 +602,8 @@ class FamilyBot(commands.Bot):
             LOG.warning("SQLite временно недоступна. Очередь будет проверена в следующем цикле.")
 
     async def reminder_tick(self):
+        from .reset_discord import reconcile_resets
+        await reconcile_resets(self)
         now = int(time.time())
         self.dirty.update(await self.call("auto_close", now))
         self.dirty.update(await self.call("auto_finish", now))

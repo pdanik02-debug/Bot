@@ -243,7 +243,7 @@ class CaptResults:
 
     def capt_sync_pending(self):
         with self.db() as db:
-            return [event for (event,) in db.execute("SELECT event FROM capt_results WHERE needs_sync=1")]
+            return [event for (event,) in db.execute("SELECT r.event FROM capt_results r JOIN rc6_visible_events e ON e.id=r.event WHERE r.needs_sync=1")]
 
     def capt_synced(self,event,revision):
         with self.db() as db:

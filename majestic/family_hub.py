@@ -83,22 +83,24 @@ async def hub_private(bot,interaction,guild,actor):
                        embed=await hub_embed(bot,interaction.guild))
 
 
-async def refresh_hub(bot,guild, *, force=False):
+async def refresh_hub(bot,guild, *, force=False, repair=False):
     from .channels import configured_text_channel
     from .service_discord import upsert_message
-    settings=await bot.call("settings",guild.id)
-    identifier=settings["channels"].get("dashboard")
-    saved=await bot.call("service_panel",guild.id,"family_hub")
-    if not identifier or not (force or saved):
-        return
+    from .reset_discord import deactivate_message
     async with bot.event_lock(("service",guild.id,"family_hub")):
-        channel=await configured_text_channel(bot,guild,identifier,"дашборда")
-        embed=await hub_embed(bot,guild)
-        content=embed.to_dict()
-        signature=(channel.id,content)
-        if not force and bot.hub_signatures.get(guild.id)==signature:
+        settings=await bot.call("settings",guild.id)
+        identifier=settings["channels"].get("dashboard")
+        saved=await bot.call("service_panel",guild.id,"family_hub")
+        if not identifier or not (force or saved):
             return
-        await upsert_message(bot,channel,embed,hub_view(bot),"cramer:family_hub:panel",
-                             await bot.call("service_panel",guild.id,"family_hub"),
+        channel=await configured_text_channel(bot,guild,identifier,"дашборда")
+        if saved and saved["channel"] != channel.id:
+            await deactivate_message(bot,guild,saved["channel"],saved["message"])
+            saved=None
+        embed=await hub_embed(bot,guild)
+        signature=(channel.id,embed.to_dict())
+        if not (force or repair) and bot.hub_signatures.get(guild.id)==signature:
+            return
+        await upsert_message(bot,channel,embed,hub_view(bot),"cramer:family_hub:panel",saved,
                              lambda number:bot.call("service_panel",guild.id,"family_hub",channel.id,number))
         bot.hub_signatures[guild.id]=signature

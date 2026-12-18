@@ -347,8 +347,6 @@ class Registration:
                 raise ValueError("Сначала запишитесь на мероприятие.")
             method = "ready" if entry["reserved"] else "attendance"
             options=self._registration_options(db,event)
-            if options.get("rc5_event") and row["event_type"]=="capt" and required=="ready":
-                method="ready"
             if options.get("rc4_finish_minutes") in (5,10):
                 if row["event_type"]=="regular":
                     raise ValueError("Запись на МП уже считается явкой.")

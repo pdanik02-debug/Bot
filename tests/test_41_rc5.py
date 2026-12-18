@@ -21,6 +21,7 @@ from majestic.family_hub import hub_embed, hub_view
 from majestic.family_features import QUESTIONS
 from majestic.manager_protocol import ManagerConnection
 from majestic.store import Store
+from scripts.server_backup import restore_bundle
 
 
 class RC5Tests(unittest.TestCase):
@@ -101,23 +102,22 @@ class RC5Tests(unittest.TestCase):
             self.db.statistics_reset_plan(200,"history",event=old)
         plan=self.db.statistics_reset_plan(100,"all")
         receipt=uuid4().hex
-        with self.assertRaisesRegex(ValueError,"СБРОСИТЬ"):
+        with self.assertRaisesRegex(ValueError,"СБРОС"):
             self.db.apply_statistics_reset(100,1,"all",plan["digest"],receipt)
-        with patch.object(self.db,"_verified_backup",side_effect=OSError("unavailable")):
+        with patch("majestic.reset_rc6.bundle",side_effect=OSError("unavailable")):
             with self.assertRaisesRegex(ValueError,"копия"):
-                self.db.apply_statistics_reset(100,1,"all",plan["digest"],receipt,confirmation="СБРОСИТЬ")
+                self.db.prepare_full_reset(100,1,receipt,plan["digest"])
         self.assertTrue(self.db.statistics_periods(100))
-        result=self.db.apply_statistics_reset(100,1,"all",plan["digest"],receipt,confirmation="СБРОСИТЬ")
-        with patch.object(self.db,"_verified_backup",side_effect=AssertionError("second backup")):
-            self.assertEqual(self.db.apply_statistics_reset(100,1,"all",plan["digest"],receipt,
-                                                            confirmation="СБРОСИТЬ"),result)
+        self.db.prepare_full_reset(100,1,receipt,plan["digest"])
+        result=self.db.apply_statistics_reset(100,1,"all",plan["digest"],receipt,confirmation="СБРОС")
+        self.assertEqual(self.db.apply_statistics_reset(100,1,"all",plan["digest"],receipt,confirmation="СБРОС"),result)
         self.assertEqual(self.db.statistics_periods(100),[])
         self.assertEqual(self.db.event(active)["state"],"active")
         self.assertEqual(self.db.directory(100)[0]["static_id"],"2345")
         self.db.signup(active,1,"Первый",[91])
         self.db.transition(active,"completed")
         self.assertEqual(self.db.attendance_summary(100,0,self.now+300)["regular"]["visits"],1)
-        restored=Store(self.path.parent/"backups"/result["backup"])
+        restored=Store(restore_bundle(Path(result["backup"]),self.path.parent/"restored")/"database.sqlite3")
         self.assertTrue(restored.statistics_periods(100))
 
     def test_capture_default_readiness_mark_and_defeat(self):
@@ -128,7 +128,8 @@ class RC5Tests(unittest.TestCase):
         event=self.event("capt",capacity=1)
         self.db.signup(event,1,"A",[91])
         self.db.signup(event,2,"B",[91])
-        self.assertTrue(self.db.ready(event,1,now=self.now))
+        with self.assertRaisesRegex(ValueError,"резерва"):
+            self.db.ready(event,1,now=self.now)
         with self.assertRaises(ValueError):
             self.db.checkin(event,2,now=self.now)
         self.db.ready(event,2,now=self.now)

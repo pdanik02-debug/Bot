@@ -239,7 +239,7 @@ class WorkspaceData:
                   for kind in ("regular","capt")}
         with self.db() as db:
             db.execute("BEGIN")
-            for row in db.execute("""SELECT e.id,e.event_type FROM events e WHERE guild=? AND state='completed'
+            for row in db.execute("""SELECT e.id,e.event_type FROM rc6_visible_events e WHERE guild=? AND state='completed'
                 AND COALESCE(completed_at,starts) BETWEEN ? AND ?
                 AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
                 AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
@@ -279,6 +279,8 @@ class WorkspaceData:
     def event_scope(self, event, *, role=None, member=None, statistics=False):
         from .attendance_scope import scope_totals
         with self.db() as db:
+            if not db.execute("SELECT 1 FROM rc6_visible_events WHERE id=?",(event,)).fetchone():
+                raise ValueError("Мероприятие недоступно.")
             return scope_totals(db, event, role=role, member=member, statistics=statistics)
 
     @staticmethod
@@ -414,7 +416,7 @@ class WorkspaceData:
                     (SELECT count(*) FROM family_participation p LEFT JOIN event_member_roles mr USING(event,member)
                      WHERE p.event=e.id AND p.present AND (:role IS NULL OR EXISTS(
                         SELECT 1 FROM json_each(mr.roles) WHERE value=:role))) present
-                FROM events e JOIN registration_config c ON c.event=e.id
+                FROM rc6_visible_events e JOIN registration_config c ON c.event=e.id
                 LEFT JOIN directory_members d ON d.guild=e.guild AND d.member=e.organizer
                 LEFT JOIN discord_profiles dp ON dp.guild=e.guild AND dp.member=e.organizer
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=e.organizer
@@ -448,7 +450,7 @@ class WorkspaceData:
                     EXISTS(SELECT 1 FROM checkins WHERE event=s.event AND member=s.member AND method='attendance')
                     AND NOT EXISTS(SELECT 1 FROM attendance_removals x WHERE x.event=s.event AND x.member=s.member)
                     AS present
-                FROM signups s JOIN events e ON e.id=s.event
+                FROM signups s JOIN rc6_visible_events e ON e.id=s.event
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=s.member
                 LEFT JOIN discord_profiles dp ON dp.guild=e.guild AND dp.member=s.member
                 LEFT JOIN directory_members d ON d.guild=e.guild AND d.member=s.member
@@ -489,12 +491,12 @@ class WorkspaceData:
     def remove_visit(self, guild, event, member, actor, reason=""):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            current = db.execute("SELECT 1 FROM events WHERE id=? AND guild=? AND event_type='capt'", (event,guild)).fetchone()
+            current = db.execute("SELECT 1 FROM rc6_visible_events WHERE id=? AND guild=? AND event_type='capt'", (event,guild)).fetchone()
             sheet = self._capt_sheet_state(db,event) if current else None
             if sheet in ("approved","exported"):
                 raise ValueError("Капт включён в неоплаченную ведомость. Сначала отмените ведомость.")
             changed = db.execute("""INSERT OR IGNORE INTO attendance_removals
-                SELECT c.event,c.member,?,?,? FROM checkins c JOIN events e ON e.id=c.event
+                SELECT c.event,c.member,?,?,? FROM checkins c JOIN rc6_visible_events e ON e.id=c.event
                 WHERE c.event=? AND c.member=? AND e.guild=? AND c.method='attendance'""",
                 (actor, int(time.time()), reason[:500], event, member, guild)).rowcount
             if not changed:

@@ -111,7 +111,10 @@ from .statistics_admin import StatisticsAdmin
 from .family_hub_data import FamilyHubData
 
 
-class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data, StatisticsAdmin, FamilyHubData):
+from .reset_rc6 import FullStatisticsReset
+
+
+class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data, StatisticsAdmin, FamilyHubData, FullStatisticsReset):
     def __init__(self, path):
         self.path = path
         self.migrate()
@@ -124,6 +127,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
         self.migrate_rc3()
         self.migrate_rc4()
         self.migrate_rc5_statistics()
+        self.migrate_rc6()
 
     @contextmanager
     def db(self):
@@ -236,14 +240,14 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
 
     def event(self, event, guild=None, *, include_hidden=False):
         with self.db() as db:
-            return db.execute("""SELECT * FROM events WHERE id=? AND (? IS NULL OR guild=?)
+            return db.execute("""SELECT * FROM rc6_visible_events events WHERE id=? AND (? IS NULL OR guild=?)
                 AND (? OR NOT EXISTS(SELECT 1 FROM hidden_events WHERE event=events.id))""",
                               (event, guild, guild, include_hidden)).fetchone()
 
     def events(self, guild=None, active=None):
         with self.db() as db:
             return db.execute("""
-                SELECT * FROM events WHERE (? IS NULL OR guild=?)
+                SELECT * FROM rc6_visible_events events WHERE (? IS NULL OR guild=?)
                 AND (? IS NULL OR (state='active')=?)
                 AND NOT EXISTS(SELECT 1 FROM hidden_events WHERE event=events.id) ORDER BY starts,id
             """, (guild, guild, active, active)).fetchall()
@@ -300,6 +304,10 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
     def message(self, event, message):
         with self.db() as db:
             db.execute("UPDATE events SET message=? WHERE id=?", (message, event))
+            archived=db.execute("""SELECT e.guild,e.channel FROM events e JOIN rc6_archived_events a
+                ON a.guild=e.guild AND a.event=e.id WHERE e.id=?""",(event,)).fetchone()
+            if archived and message:
+                self._queue_reset_sync(db,archived["guild"],"event",archived["channel"],message)
 
     def reply(self, event, member, name, status, reason=""):
         if status not in ("yes", "no", "late"):
@@ -355,7 +363,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
                               WHERE c.event=e.id AND c.member=r.member AND c.method='attendance')
                               AND NOT EXISTS(SELECT 1 FROM attendance_removals x WHERE x.event=e.id AND x.member=r.member)
                             ELSE 0 END AS present
-                FROM events e LEFT JOIN roster r ON r.event=e.id
+                FROM rc6_visible_events e LEFT JOIN roster r ON r.event=e.id
                 LEFT JOIN members m ON m.guild=e.guild AND m.member=r.member
                 LEFT JOIN discord_profiles dp ON dp.guild=e.guild AND dp.member=r.member
                 LEFT JOIN replies p ON p.event=e.id AND p.member=r.member

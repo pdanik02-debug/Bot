@@ -1,7 +1,7 @@
 """Owner controls for adjusting the visible statistics ledger."""
 from uuid import uuid4
 
-from PySide6.QtWidgets import QInputDialog, QLineEdit
+from PySide6.QtWidgets import QHBoxLayout, QLineEdit
 
 from .statistics_admin import CATEGORIES
 
@@ -137,13 +137,9 @@ class StatisticsPages:
             part=f"\n{subject}" if subject else ""
             message=(f"{plan['category']}{part}\nЗаписей затронуто: {count}. "
                      "Финансовые ведомости и рабочие настройки сохранятся.")
-            confirmation=""
             if action=="all":
-                confirmation,accepted=QInputDialog.getText(parent or self,"Сбросить всё",
-                    message+"\nПредыдущие периоды исчезнут из отчётов. Для подтверждения введите СБРОСИТЬ.")
-                if not accepted or confirmation!="СБРОСИТЬ":
-                    return
-            elif not self.confirm_dialog("Подтвердить очистку",message):
+                return self.full_reset_dialog(guild,plan,parent)
+            if not self.confirm_dialog("Подтвердить очистку",message):
                 return
             receipt=uuid4().hex
             def done(result):
@@ -152,5 +148,93 @@ class StatisticsPages:
                 self.refresh()
                 self.statusBar().showMessage(f"Статистика обновлена · копия {result['backup']}",10000)
             self.network(lambda worker:worker.statistics_reset(guild,action,receipt=receipt,digest=plan["digest"],
-                         confirmation=confirmation,**scope),done,operation=plan["category"])
+                         **scope),done,operation=plan["category"])
         self.network(lambda worker:worker.statistics_reset(guild,action,**scope),preview,operation="Подготовка очистки")
+
+
+    def full_reset_dialog(self,guild,plan,parent=None):
+        from .ui import frame, label
+
+        dialog,form=self.form_dialog("Полный сброс статистики",size=(760,565))
+        receipt=uuid4().hex
+        form.addRow(label("Полный сброс статистики","title"))
+        form.addRow(label("Старые записи исчезнут из истории и статистики выбранного сервера.","muted"))
+        columns=QHBoxLayout()
+        form.addRow(columns)
+        removed=plan["removed"]
+        preserved=plan["preserved"]
+        for title, rows in (
+            ("Будет очищено", (
+                f"Завершённые и отменённые мероприятия · {removed['events']}",
+                f"Рассмотренные заявки · {removed['applications']}",
+                f"Прошлые периоды · {removed['periods']}",
+                "Явка, результаты, рейтинги и статистика")),
+            ("Будет сохранено", (
+                f"Активные мероприятия · {preserved['events']}",
+                f"Активные заявки · {preserved['applications']}",
+                f"Участники семьи · {preserved['members']}",
+                f"Ведомости и выплаты · {preserved['statements']}",
+                "Настройки, роли, обязательства и аудит")),
+        ):
+            panel,items=frame()
+            items.addWidget(label(title,"title"))
+            for text in rows:
+                items.addWidget(label(text,"muted"))
+            items.addStretch()
+            columns.addWidget(panel,1)
+        status=label("Резервная копия ожидает проверки.","muted")
+        form.addRow(status)
+        phrase=QLineEdit()
+        phrase.setPlaceholderText("СБРОС")
+        phrase.setMaxLength(20)
+        form.addRow("Введите СБРОС",phrase)
+        verified=False
+
+        def prepared(result):
+            nonlocal verified
+            if not dialog.isVisible():
+                return
+            verified=True
+            backup_button.hide()
+            status.setText("Резервная копия БД и вложений проверена.")
+            apply_button.setEnabled(phrase.text()=="СБРОС")
+
+        def failed(error):
+            if dialog.isVisible():
+                status.setText(str(error))
+                backup_button.setEnabled(True)
+                apply_button.setEnabled(verified and phrase.text()=="СБРОС")
+
+        def prepare():
+            backup_button.setEnabled(False)
+            status.setText("Создаём архив и проверяем восстановление…")
+            self.network(lambda worker:worker.statistics_reset(guild,"all",prepare=True,receipt=receipt,
+                         digest=plan["digest"]),prepared,failed,operation="Проверка резервной копии")
+
+        def done(result):
+            dialog.accept()
+            if parent:
+                parent.accept()
+            if hasattr(self.store,"invalidate"):
+                self.store.invalidate(drop=True)
+            self.refresh()
+            self.statusBar().showMessage("Данные очищены, обновление Discord ожидается." if result["discord_pending"]
+                                         else "Статистика сброшена.",12000)
+
+        def apply():
+            apply_button.setEnabled(False)
+            self.network(lambda worker:worker.statistics_reset(guild,"all",receipt=receipt,
+                         digest=plan["digest"],confirmation=phrase.text()),done,failed,operation=plan["category"])
+
+        backup_button=self.button("Проверить резервную копию",prepare)
+        form.addRow(backup_button)
+        buttons=QHBoxLayout()
+        buttons.addStretch()
+        buttons.addWidget(self.button("Отмена",dialog.reject))
+        apply_button=self.button("Сбросить статистику",apply,True)
+        apply_button.setStyleSheet("QPushButton:disabled {background-color:#292934;color:#888894;border-color:#3c3c46;}")
+        apply_button.setEnabled(False)
+        phrase.textChanged.connect(lambda text:apply_button.setEnabled(verified and text=="СБРОС"))
+        buttons.addWidget(apply_button)
+        form.addRow(buttons)
+        dialog.exec()

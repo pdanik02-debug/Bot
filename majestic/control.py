@@ -55,6 +55,7 @@ def add_button(view, label, callback, style=discord.ButtonStyle.secondary, custo
     item = discord.ui.Button(label=label, style=style, custom_id=custom_id, row=row)
     item.callback = callback
     view.add_item(item)
+    return item
 
 
 async def guard(bot, interaction, tier=1):

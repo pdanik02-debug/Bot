@@ -55,7 +55,7 @@ class StatisticsAdmin:
                 UNION ALL SELECT 1 FROM roster r JOIN events e ON e.id=r.event WHERE e.guild=? AND r.member=?""",
                                        (guild,member,guild,member)).fetchone():
             raise ValueError("Игрок не найден в данных сервера.")
-        rows = db.execute("""SELECT id,event_type FROM events e WHERE guild=? AND state='completed'
+        rows = db.execute("""SELECT id,event_type FROM rc6_visible_events e WHERE guild=? AND state='completed'
                 AND (? IS NULL OR id=?) AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
                 ORDER BY id""", (guild,event,event)).fetchall()
         if event and not rows:
@@ -71,11 +71,11 @@ class StatisticsAdmin:
             if kind=="player":
                 continue
             if kind=="recruiters":
-                exclusions.extend((kind,row[0],member or 0) for row in db.execute("""SELECT id FROM recruitment
+                exclusions.extend((kind,row[0],member or 0) for row in db.execute("""SELECT id FROM rc6_visible_recruitment
                     WHERE guild=? AND status IN ('accepted','rejected') AND (? IS NULL OR actor=?)
                     ORDER BY id""",(guild,member,member)))
                 exclusions.extend(("recruiter_interview",row[0],member or 0) for row in db.execute(
-                    """SELECT id FROM recruitment WHERE guild=? AND interview_at IS NOT NULL
+                    """SELECT id FROM rc6_visible_recruitment WHERE guild=? AND interview_at IS NOT NULL
                        AND (? IS NULL OR interviewer=?) ORDER BY id""",(guild,member,member)))
             else:
                 target = member or 0
@@ -92,6 +92,11 @@ class StatisticsAdmin:
 
     def statistics_reset_plan(self, guild, action, *, event=None, member=None, category=None):
         with self.db() as db:
+            if action == "all":
+                db.execute("BEGIN")
+                if event or member or category:
+                    raise ValueError("Полный сброс выполняется для всего сервера.")
+                return self._full_reset_plan(db, guild)[2]
             selected, digest = self._statistics_plan(db,guild,action,event,member,category)
             return {"count":len({(kind in ("recruiters","recruiter_interview"), subject) for kind,subject,_ in selected}),"digest":digest,
                     "category":CATEGORIES.get(action, "Новый период" if action=="period" else "Полный сброс")}
@@ -100,8 +105,10 @@ class StatisticsAdmin:
                                category=None, confirmation=""):
         if not isinstance(receipt,str) or not re.fullmatch("[0-9a-f]{32}",receipt):
             raise ValueError("Обновите окно подтверждения.")
-        if action=="all" and confirmation!="СБРОСИТЬ":
-            raise ValueError("Введите СБРОСИТЬ для подтверждения.")
+        if action == "all":
+            if event or member or category:
+                raise ValueError("Полный сброс выполняется для всего сервера.")
+            return self.apply_full_reset(guild, actor, receipt, digest, confirmation)
         with self.db() as db:
             previous = self._statistics_receipt(db,guild,actor,receipt,digest)
             if previous is not None:
@@ -135,8 +142,6 @@ class StatisticsAdmin:
                                 GROUP BY e.organizer ORDER BY count DESC""",(guild,))]}}
                 db.execute("INSERT INTO rc5_stat_periods(guild,stamp,summary) VALUES(?,?,?)",
                            (guild,stamp,json.dumps(saved,ensure_ascii=False)))
-            if action=="all":
-                db.execute("DELETE FROM rc5_stat_periods WHERE guild=?", (guild,))
             db.executemany("INSERT INTO rc5_stat_exclusions VALUES(?,?,?,?)",
                            ((guild,*row) for row in selected))
             result = {"backup":backup,"count":len({(kind in ("recruiters","recruiter_interview"), subject) for kind,subject,_ in selected})}

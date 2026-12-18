@@ -24,7 +24,7 @@ PAGES = (
 )
 
 
-def capture(folder,width=1280,height=820):
+def capture(folder,width=1280,height=820,*,rc6=False):
     app = QApplication([])
     configure_fonts(app)
     app.setStyle("Fusion")
@@ -90,6 +90,44 @@ def capture(folder,width=1280,height=820):
         modal(window.role_pickers["family"].edit, "18-role-selector.png")
         modal(lambda: window.service_settings("finance"), "19-finance-settings.png")
         modal(lambda: window.service_settings("recruitment"), "20-question-builder.png")
+        if rc6:
+            import asyncio
+            from types import SimpleNamespace
+            from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton
+            store.update_settings(11,channels={"dashboard":220,"audit":220})
+            window._channel_guild = None
+            window.go("Центр настроек")
+            window.go("Каналы и права")
+            app.processEvents()
+            if not window.grab().save(str(folder/"M02-каналы.png")):
+                raise RuntimeError("Не удалось снять настройки каналов RC6")
+            plan=store.statistics_reset_plan(11,"all")
+            modal(lambda:window.full_reset_dialog(11,plan),"M03-сброс-до-проверки.png")
+            async def fake_server(guild, action, **options):
+                return store.prepare_full_reset(guild,1,options["receipt"],options["digest"])
+            original_network=window.network
+            window.network=lambda request,done,*args,**kwargs:done(asyncio.run(request(
+                SimpleNamespace(statistics_reset=fake_server))))
+            def verified():
+                dialog=app.activeModalWidget()
+                buttons={button.text():button for button in dialog.findChildren(QPushButton)}
+                apply=buttons["Сбросить статистику"]
+                assert not apply.isEnabled()
+                buttons["Проверить резервную копию"].click()
+                assert not apply.isEnabled()
+                dialog.findChild(QLineEdit).setText("СБРОС")
+                assert apply.isEnabled()
+            def capture_verified():
+                QTimer.singleShot(20,verified)
+                window.full_reset_dialog(11,plan)
+            modal(capture_verified,"M03-полный-сброс.png")
+            window.network=original_network
+            window.go("Рекрутинг")
+            app.processEvents()
+            if not any(widget.isVisible() and widget.text()=="Нет заявок" for widget in window.findChildren(QLabel)):
+                raise RuntimeError("Отсутствует пустое состояние заявок RC6")
+            if not window.grab().save(str(folder/"M04-рекрутинг.png")):
+                raise RuntimeError("Не удалось снять пустое состояние рекрутинга RC6")
         window.hide()
 
 
@@ -98,5 +136,6 @@ if __name__ == "__main__":
     parser.add_argument("folder",type=Path)
     parser.add_argument("--width",type=int,default=1280)
     parser.add_argument("--height",type=int,default=820)
+    parser.add_argument("--rc6",action="store_true")
     args=parser.parse_args()
-    capture(args.folder,args.width,args.height)
+    capture(args.folder,args.width,args.height,rc6=args.rc6)

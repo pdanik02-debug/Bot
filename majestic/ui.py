@@ -492,6 +492,8 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
         actions=horizontal(body)
         actions.addWidget(self.button("Калькулятор выплат",self.payout_calculator,True))
         actions.addWidget(self.button("История выплат",self.finance_history_dialog))
+        self.finance_obligations_button=self.button("Обязательства до сброса",self.finance_obligations)
+        actions.addWidget(self.finance_obligations_button)
         actions.addStretch()
         controls.addWidget(self.button("Настройки выплат Discord", lambda: self.service_settings("finance")))
         self.finance_search.textChanged.connect(lambda _: self.turn_finance_page(0, reset=True))
@@ -522,11 +524,27 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
         self.finance_counter.setText(f"Страница {self.finance_page+1}")
         self.finance_previous.setEnabled(self.finance_page>0)
         self.finance_next.setEnabled(len(events)>20)
+        self.finance_obligations_button.setVisible(bool(self.store.settlement_events(guild,archived=True)))
         for event in events[:20]:
             self.row_card(self.finance_list,event["title"],f"{self.local_date(event['starts']):%d.%m %H:%M}",None,
                           lambda item=event:self.mp_settlement(guild,item["id"]))
         if not events:
             self.finance_list.addWidget(label("Завершённых мероприятий без ведомости пока нет.","muted"))
+
+    def finance_obligations(self,page=0):
+        guild=self.current_guild()
+        if not guild:
+            return
+        def show(rows):
+            dialog,form=self.form_dialog("Обязательства до сброса",size=(660,480))
+            for item in rows[:20]:
+                form.addRow(self.button(item["title"],lambda number=item["id"]:self.mp_settlement(guild,number,archived=True)))
+            if page:
+                form.addRow(self.button("Предыдущая страница",lambda:(dialog.accept(),self.finance_obligations(page-1))))
+            if len(rows)>20:
+                form.addRow(self.button("Следующая страница",lambda:(dialog.accept(),self.finance_obligations(page+1))))
+            dialog.exec()
+        self.read_for_dialog("settlement_events",(guild,page*20),{"archived":True},show)
 
     def finance_history_dialog(self,page=0):
         guild=self.current_guild()
@@ -570,9 +588,10 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
         form.addRow(self.button("Закрыть",dialog.accept))
         dialog.exec()
 
-    def mp_settlement(self,guild,event,data=None):
+    def mp_settlement(self,guild,event,data=None,*,archived=False):
         if data is None:
-            return self.read_for_dialog("settlement_players",(guild,event),{},lambda rows:self.mp_settlement(guild,event,rows))
+            return self.read_for_dialog("settlement_players",(guild,event),{"archived":archived},
+                                        lambda rows:self.mp_settlement(guild,event,rows,archived=archived))
         from uuid import uuid4
         title,people=data
         dialog,form=self.form_dialog(title,size=(670,540))
@@ -595,7 +614,7 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
             if not path:
                 return
             values={"event":event,"operation":operation,"members":selection,"mode":mode,
-                    "profit":profit.text(),"percent":percent.text()}
+                    "profit":profit.text(),"percent":percent.text(),"archived":archived}
             def saved(row):
                 try:
                     with open(path,"xb") as target:
@@ -1341,11 +1360,13 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
                 self.row_card(target, row["title"], self.event_subtitle(row),
                               score, lambda event=row["id"]: self.event_dialog(event, trash=in_trash), select=picked)
             if page == "История":
+                self.history_selected.intersection_update(row["id"] for row in rows)
                 self.history_select_button.setEnabled(bool(self.history_visible))
                 self.history_delete_button.setEnabled(bool(self.history_selected) and self.owner_access())
                 self.history_clear_button.setEnabled(any(item["state"] != "active" for item in rows) and self.owner_access())
         if not content.count():
-            content.addWidget(label("Нет данных по выбранным условиям.", "muted"))
+            content.addWidget(label("Нет завершённых мероприятий" if page=="История" else
+                                    "Нет данных по выбранным условиям.", "muted"))
         if captures is not None and not captures.count():
             captures.addWidget(label("Активных каптов нет.","muted"))
 
@@ -2395,31 +2416,44 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
         columns = horizontal(body)
         channel_card, channel_box = frame()
         role_card, role_box = frame()
-        columns.addWidget(channel_card, 1)
-        columns.addWidget(role_card, 1)
-        channel_box.addWidget(label("Основные каналы", "title"))
-        role_box.addWidget(label("Роли и доступ", "title"))
+        service_card, service_box = frame()
+        columns.addWidget(service_card,1)
+        columns.addWidget(role_card,1)
+        body.addWidget(channel_card)
+        channel_box.addWidget(label("Основные каналы мероприятий","title"))
+        role_box.addWidget(label("Роли и доступ","title"))
+        service_box.addWidget(label("Каналы сервиса","title"))
         self.channels = {}
         extra = QWidget()
         extra_box = QVBoxLayout(extra)
         extra_box.setContentsMargins(0,0,0,0)
-        for key in ("public", "capt", "control", "voice", "capt_voice", "history", "stats", "dashboard", "audit"):
-            title = {"public": "Канал обычных сборов", "capt": "Канал каптов", "control": "Прежний канал / файлы оформления"}.get(key, CHANNEL_KEYS[key])
-            box = channel_box if key in ("public", "capt", "voice", "capt_voice") else extra_box
-            box.addWidget(label(title))
+        descriptions = {"dashboard":"Постоянная карточка игроков в Discord.",
+                        "audit":"Служебные события и журнал действий."}
+        titles = {"public":"Канал обычных сборов","capt":"Канал каптов","dashboard":"Канал Family Hub",
+                  "control":"Прежний канал / файлы оформления","history":"Канал служебной истории",
+                  "stats":"Канал отдельной панели статистики"}
+        for key in ("dashboard","audit","control","history","stats","public","capt","voice","capt_voice"):
+            box = service_box if key in descriptions else extra_box if key in ("control","history","stats") else channel_box
+            box.addWidget(label(titles.get(key,CHANNEL_KEYS[key])))
             picker = self.channels[key] = self.combo([])
             picker.setEditable(True)
             picker.completer().setFilterMode(Qt.MatchFlag.MatchContains)
             picker.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
             box.addWidget(picker)
-        more = self.button("▸ Дополнительные каналы", lambda: toggle())
+            if key in descriptions:
+                box.addWidget(label(descriptions[key],"muted"))
+        more = self.button("▸ Дополнительные настройки", lambda: toggle())
         def toggle():
             extra.setVisible(extra.isHidden())
-            more.setText(("▸" if extra.isHidden() else "▾") + " Дополнительные каналы")
-        channel_box.addWidget(more)
-        channel_box.addWidget(extra)
+            more.setText(("▸" if extra.isHidden() else "▾") + " Дополнительные настройки")
+        service_box.addWidget(more)
+        service_box.addWidget(extra)
         extra.hide()
-        channel_box.addStretch()
+        actions=horizontal(service_box)
+        actions.addWidget(self.button("Проверить права",self.check_permissions),1)
+        actions.addWidget(self.button("Сохранить",self.save_channels,True),1)
+        service_box.addWidget(self.button("Опубликовать Family Hub",self.publish_family_hub))
+        service_box.addStretch()
         self.role_forms = QFormLayout()
         self.role_forms.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         role_box.addLayout(self.role_forms)
@@ -2435,11 +2469,7 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
         finance_box.addWidget(label("Финансы Discord", "title"))
         finance_box.addWidget(self.button("Настроить финансы Discord", lambda: self.service_settings("finance")))
         finance_box.addWidget(self.button("Опубликовать статистику",self.publish_statistics_panel))
-        finance_box.addWidget(self.button("Опубликовать Family Hub",self.publish_family_hub))
         body.addWidget(finance_card)
-        row = horizontal(body)
-        row.addWidget(self.button("Проверить права", self.check_permissions), 1)
-        row.addWidget(self.button("Сохранить", self.save_channels, True), 1)
         self.channel_note = label("Подключите Discord для загрузки серверов, каналов и ролей.", "muted")
         body.addWidget(self.channel_note)
         recovery = horizontal(body)
