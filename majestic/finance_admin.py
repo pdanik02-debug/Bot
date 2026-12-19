@@ -26,6 +26,21 @@ class FinanceAdministration:
         return db.execute("SELECT 1 FROM rc7_finance_hidden WHERE guild=? AND source=? AND number=?",
                           (guild,source,number)).fetchone() is not None
 
+    def finance_overview(self,guild):
+        with self.db() as db:
+            amounts={"accrued":0,"paid":0,"reserved":0,"unpriced":0}
+            rows=db.execute("SELECT * FROM ("+LEDGER+""") ledger WHERE NOT EXISTS(
+                SELECT 1 FROM rc7_finance_hidden h WHERE h.guild=:guild AND h.source=ledger.source AND h.number=ledger.number)
+                AND state IN ('approved','exported','paid')""",{"guild":guild})
+            for row in rows:
+                if row["amount"] is None:
+                    amounts["unpriced"]+=1
+                    continue
+                amount=row["amount"]
+                amounts["accrued"]+=amount
+                amounts["paid" if row["state"]=="paid" else "reserved"]+=amount
+            return amounts
+
     def _regular_due(self,db,guild,event):
         if self._settlement_blocked(db,event):
             return None

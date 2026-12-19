@@ -49,6 +49,7 @@ class CandidatePhoto(QWidget):
 class RecruitmentPages:
     def setup_recruitment(self):
         from .ui import horizontal
+        from .widgets import PageDateEdit
         body = self.bodies["Рекрутинг"]
         row = horizontal(body)
         self.recruit_period = self.combo([("Этот месяц", 0), ("Прошлый месяц", -1),
@@ -58,7 +59,7 @@ class RecruitmentPages:
         row.addStretch()
         row.addWidget(self.button("Настройки рекрутинга", lambda: self.service_settings("recruitment")))
         dates = horizontal(body)
-        self.recruit_dates = [QDateEdit(QDate.currentDate(), calendarPopup=True) for _ in range(2)]
+        self.recruit_dates = [PageDateEdit(QDate.currentDate(), calendarPopup=True) for _ in range(2)]
         for field, name in zip(self.recruit_dates, ("Начало периода", "Конец периода")):
             field.setAccessibleName(name)
             field.setDisplayFormat("dd.MM.yyyy")
@@ -294,9 +295,9 @@ class RecruitmentPages:
         row = self.store.recruitment_row(guild, number)
         if not row:
             return
-        dialog, outer = self.form_dialog(f"Заявка №{number}", size=(850, 620))
+        dialog, outer = self.form_dialog(f"Заявка · {row['nick']}", size=(800, 630))
         outer.addRow(label(row["nick"], "title"))
-        outer.addRow(label(f"Static ID: {row['static']} · Заявка №{number} · {application_status(row)}", "muted"))
+        outer.addRow(label(f"Static ID: {row['static']} · {application_status(row)}", "muted"))
         split = QWidget()
         columns = QHBoxLayout(split)
         columns.setContentsMargins(0, 0, 0, 0)
@@ -322,7 +323,7 @@ class RecruitmentPages:
                 form.addRow(title, self.button(person["name"], lambda p=person: self.recruiter_profile(guild, p, 0, 2**62,
                                                                                                       applications=False)))
         if row["reason"]:
-            form.addRow("Причина отказа", label(row["reason"]))
+            form.addRow("Причина решения", label(row["reason"]))
         answers = json.loads(row["answers"])
         for item in json.loads(row["questions"]):
             key = item["id"]
@@ -353,20 +354,24 @@ class RecruitmentPages:
         def decide(action):
             reason = ""
             if action == "rejected":
-                reason_dialog, reason_form = self.form_dialog("Причина отказа", size=(500, 270))
                 from PySide6.QtWidgets import QPlainTextEdit
-                field = QPlainTextEdit()
-                reason_form.addRow("Причина", field)
-                accepted = self.accept(reason_dialog, reason_form, ok="Подтвердить отказ")
-                reason = field.toPlainText()
-                if not accepted or not reason.strip():
+                reason_dialog,reason_form=self.form_dialog("Причина отказа",size=(510,285))
+                field=QPlainTextEdit()
+                reason_form.addRow("Причина",field)
+                self.buttons(reason_dialog,reason_form,ok="Подтвердить отказ")
+                while reason_dialog.exec():
+                    reason=field.toPlainText().strip()
+                    if 1<=len(reason)<=1000:
+                        break
+                    self.warn("Укажите причину отказа до 1000 символов.")
+                else:
                     return
             notice = " Запись исключается из списка. Итог решения остаётся в статистике." if action == "delete" else ""
             if self.confirm_dialog("Подтвердите действие", f"{captions[action]} · заявка №{number}?{notice}"):
                 def done(message):
                     dialog.accept()
                     self.refresh()
-                    self.warn(message)
+                    self.statusBar().showMessage(str(message),10000)
                 self.network(lambda worker: worker.review_recruitment(guild, number, action, reason.strip()), done,
                              operation="Решение по заявке")
         footer = QGridLayout()
@@ -374,9 +379,36 @@ class RecruitmentPages:
             button = self.button(captions[action], lambda value=action: decide(value), action == "accepted")
             button.setEnabled(self.status == "Подключён")
             footer.addWidget(button, index//2, index % 2)
+        index = len(actions)
+        if row["status"] in ("pending","interview"):
+            def edit_static():
+                editor,fields=self.form_dialog("Static ID заявки",size=(530,250))
+                field=QLineEdit(row["static"])
+                field.setMaxLength(32)
+                fields.addRow("Static ID",field)
+                self.buttons(editor,fields,ok="Сохранить")
+                if not editor.exec():
+                    return
+                def saved(_):
+                    dialog.accept()
+                    self.refresh()
+                    self.statusBar().showMessage("Static ID сохранён",10000)
+                def reopen(error):
+                    self.warn(error)
+                    self.job_continuation=edit_again
+                def edit_again():
+                    if editor.exec():
+                        save()
+                def save():
+                    self.network(lambda worker:worker.edit_recruitment_static(guild,number,field.text(),row["static"]),
+                                 saved,reopen,operation="Static ID заявки")
+                save()
+            button=self.button("Изменить Static ID",edit_static)
+            button.setEnabled(self.status=="Подключён")
+            footer.addWidget(button,index//2,index%2)
+            index+=1
         if row["channel"] and row["message"]:
             url = QUrl(f"https://discord.com/channels/{guild}/{row['channel']}/{row['message']}")
-            index = len(actions)
             footer.addWidget(self.button("Открыть в Discord", lambda: QDesktopServices.openUrl(url)),
                              index//2, index % 2)
         dialog.layout().addLayout(footer)

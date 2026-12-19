@@ -22,9 +22,10 @@ class StatisticsPages:
         footer.addStretch()
         area.addWidget(label("Перед очисткой проверяется резервная копия. Ведомости, состав и настройки сохраняются.","muted"))
         actions=horizontal(area)
+        actions.addWidget(self.button("Очистить историю выплат",self.finance_cleanup_settings))
         actions.addWidget(self.button("Предыдущие периоды",self.statistics_archive))
-        actions.addWidget(self.button("Старые скрытые мероприятия",self.delete_legacy_history))
         actions.addStretch()
+        area.addWidget(self.button("Старые скрытые мероприятия",self.delete_legacy_history))
 
     def statistics_archive(self):
         from .ui import label
@@ -237,4 +238,87 @@ class StatisticsPages:
         phrase.textChanged.connect(lambda text:apply_button.setEnabled(verified and text=="СБРОС"))
         buttons.addWidget(apply_button)
         form.addRow(buttons)
+        dialog.exec()
+
+    def finance_cleanup_settings(self):
+        from .ui import label
+        guild=self.current_guild()
+        if not guild or not self.owner_access():
+            return self.warn("Очистка выплат доступна владельцу при подключении к серверу.")
+        dialog,form=self.form_dialog("Управление выплатами",size=(610,370))
+        mode=self.combo([("Очистить закрытую историю","closed"),("Полная очистка финансов","full")])
+        form.addRow("Область",mode)
+        form.addRow(label("Закрытая очистка сохраняет долги и резерв. Полная требует отдельного согласия на аннулирование.","muted"))
+        form.addRow(label("Операция относится к выбранному серверу Discord.","muted"))
+        if self.accept(dialog,form,ok="Предпросмотр"):
+            chosen=mode.currentData()
+            self.network(lambda worker:worker.desktop_finance_cleanup(guild,chosen),
+                         lambda plan:self.finance_cleanup_confirmation(guild,chosen,plan),operation="Предпросмотр очистки выплат")
+
+    def finance_cleanup_confirmation(self,guild,mode,plan):
+        from PySide6.QtWidgets import QCheckBox
+        from .ui import label
+        if not plan["count"]:
+            return self.warn("В выбранной области нет выплат для очистки.")
+        dialog,form=self.form_dialog("Подтверждение очистки выплат",size=(660,560))
+        receipt=uuid4().hex
+        names={"closed":"Закрытая история","reserved":"Резерв и экспорт","due":"Обязательства","draft":"Черновики"}
+        for key,caption in names.items():
+            entry=plan["categories"].get(key)
+            if entry:
+                form.addRow(caption,label(f"{entry['count']} записей · {entry['amount']:,} $ · без рассчитанной суммы: {entry['unknown']}"))
+        status=label("Резервная копия ожидает проверки.","muted")
+        form.addRow(status)
+        phrase=QLineEdit(placeholderText="ОЧИСТИТЬ ВЫПЛАТЫ")
+        form.addRow("Введите фразу",phrase)
+        renounce=QCheckBox("Подтверждаю аннулирование указанных обязательств")
+        if mode=="full":
+            form.addRow(renounce)
+        verified=False
+
+        def controls():
+            apply_button.setEnabled(verified and phrase.text()=="ОЧИСТИТЬ ВЫПЛАТЫ"
+                                    and (mode=="closed" or renounce.isChecked()))
+
+        def prepared(result):
+            nonlocal verified
+            if dialog.isVisible():
+                verified=True
+                status.setText("База и вложения восстановлены из проверенной копии. SHA-256: "+result["sha256"])
+                controls()
+
+        def failure(error):
+            if dialog.isVisible():
+                status.setText(str(error))
+                backup.setEnabled(not verified)
+                controls()
+
+        def prepare():
+            backup.setEnabled(False)
+            status.setText("Проверяем восстановление копии…")
+            self.network(lambda worker:worker.desktop_finance_cleanup(guild,mode,prepare=True,
+                         receipt=receipt,digest=plan["digest"]),prepared,failure,operation="Копия выплат")
+
+        def applied(result):
+            dialog.accept()
+            self.refresh()
+            self.statusBar().showMessage(f"История обновлена · исключено записей: {result['count']}",10000)
+
+        def apply():
+            apply_button.setEnabled(False)
+            self.network(lambda worker:worker.desktop_finance_cleanup(guild,mode,receipt=receipt,
+                         digest=plan["digest"],phrase=phrase.text(),renounce=renounce.isChecked()),
+                         applied,failure,operation="Очистка выплат")
+
+        backup=self.button("Проверить резервную копию",prepare)
+        form.addRow(backup)
+        tools=QHBoxLayout()
+        tools.addStretch()
+        tools.addWidget(self.button("Отмена",dialog.reject))
+        apply_button=self.button("Очистить выплаты",apply,True)
+        tools.addWidget(apply_button)
+        form.addRow(tools)
+        phrase.textChanged.connect(controls)
+        renounce.toggled.connect(controls)
+        controls()
         dialog.exec()

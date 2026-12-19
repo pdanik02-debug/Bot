@@ -162,7 +162,7 @@ class RC4Data:
                 AND NOT EXISTS(SELECT 1 FROM contract_payouts WHERE event=e.id)
                 AND NOT EXISTS(SELECT 1 FROM rc7_finance_hidden WHERE guild=e.guild AND source='event_due' AND number=e.id)
                 ORDER BY e.starts DESC,e.id DESC""",(guild,archived,archived)).fetchall()
-            matches=[dict(row) for row in rows if query.casefold() in row["title"].casefold()]
+            matches=[dict(row) for row in rows if query.casefold() in f"{row['title']} {row['id']}".casefold()]
             return matches[max(0,offset):max(0,offset)+21]
 
     def _settlement_players(self,db,guild,event,defaults=False):

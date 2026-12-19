@@ -24,7 +24,7 @@ PAGES = (
 )
 
 
-def capture(folder,width=1280,height=820,*,rc6=False):
+def capture(folder,width=1280,height=820,*,rc6=False,rc8=False):
     app = QApplication([])
     configure_fonts(app)
     app.setStyle("Fusion")
@@ -90,6 +90,22 @@ def capture(folder,width=1280,height=820,*,rc6=False):
         modal(window.role_pickers["family"].edit, "18-role-selector.png")
         modal(lambda: window.service_settings("finance"), "19-finance-settings.png")
         modal(lambda: window.service_settings("recruitment"), "20-question-builder.png")
+        if rc8:
+            from majestic.family_features import QUESTIONS
+            answers={q["id"]:"123456" if q["type"]=="number" else "Кандидат TEST" for q in QUESTIONS}
+            store.recruitment_draft(11,50,QUESTIONS,answers)
+            application=store.recruitment_submit(11,50,b"offline-fixture","candidate.png")
+            window.go("Рекрутинг")
+            app.processEvents()
+            if not window.grab().save(str(folder/"25-recruitment-with-application.png")):
+                raise RuntimeError("Не удалось снять рекрутинг с заявкой")
+            modal(lambda:window.recruit_application(11,application),"26-candidate.png")
+            modal(lambda:window.event_form({"event_type":"regular"}),"27-create-regular.png")
+            modal(lambda:window.event_form({"event_type":"capt","capt_rates":(25000,6000)}),"28-create-capt.png")
+            modal(lambda:window.event_preview(11,{"event_type":"capt","title":"КАПТ · тест","guild":11,
+                "description":"Тестовая карточка","starts":int(time.time())+600,"place":"","role":101,
+                "voice":0,"capacity":20,"roles":[101]},None),"29-discord-preview.png")
+            modal(window.backup_settings,"30-backup.png")
         if rc6:
             import asyncio
             from types import SimpleNamespace
@@ -137,5 +153,6 @@ if __name__ == "__main__":
     parser.add_argument("--width",type=int,default=1280)
     parser.add_argument("--height",type=int,default=820)
     parser.add_argument("--rc6",action="store_true")
+    parser.add_argument("--rc8",action="store_true")
     args=parser.parse_args()
-    capture(args.folder,args.width,args.height,rc6=args.rc6)
+    capture(args.folder,args.width,args.height,rc6=args.rc6,rc8=args.rc8)

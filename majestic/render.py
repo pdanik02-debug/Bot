@@ -117,6 +117,19 @@ def button_specs(kind, style):
         yield key, title, saved.get("style") or color, saved.get("emoji") or None
 
 
+def publication_buttons(kind, style, *, modern=None, capture=False, legacy=False):
+    specs=list(button_specs(kind,style))
+    if capture or modern=="regular":
+        specs=[item for item in specs if item[0]!="ready" and not (kind=="closed" and item[0]=="join")]
+    if capture:
+        manage=[item for item in specs if item[0]=="manage"]
+        return [item for item in specs if item[0]!="manage"]+[
+            ("status","Мой статус",2,None),("roster","Состав",2,None),*manage]
+    if legacy or modern=="capt":
+        specs.append(("check","Отметиться",3,None))
+    return specs
+
+
 def status_text(style, kind):
     return defaults(kind)["status"] if kind in ("completed", "closed") else style.get("status") or defaults(kind)["status"] or None
 

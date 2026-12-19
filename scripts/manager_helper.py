@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -18,6 +19,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 
 # In isolated mode Python removes the script directory. This sibling is installed
 # root-owned alongside the helper, with a fixed absolute directory.
@@ -72,6 +74,21 @@ def arguments(request):
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream,"sha256").hexdigest()
+
+
+def database_generation(database):
+    with closing(sqlite3.connect(database.resolve().as_uri()+"?mode=ro",uri=True)) as connection:
+        tables={name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for generation, table in ((7,"rc7_routes"),(6,"rc6_archived_events"),
+                              (5,"rc5_stat_resets"),(4,"rc4_settlements")):
+        if table in tables:
+            return generation
+    return 3
+
+
+def release_generation(tag):
+    major_minor, _, candidate=tag.partition("-rc.")
+    return min(7,max(3,int(candidate))) if major_minor=="v4.1.0" else 3
 
 
 class GithubRedirect(urllib.request.HTTPRedirectHandler):
@@ -311,11 +328,7 @@ class Manager:
             restored=restore_bundle(path,Path(work)/"restored")
             database=restored/"database.sqlite3"
             schema=validate(database)
-            from contextlib import closing
-            import sqlite3
-            with closing(sqlite3.connect(database.resolve().as_uri()+"?mode=ro",uri=True)) as copy:
-                names={name for (name,) in copy.execute("SELECT name FROM sqlite_master")}
-                generation=6 if "rc6_archived_events" in names else 5 if "rc5_stat_resets" in names else 4 if "rc4_settlements" in names else 3
+            generation=database_generation(database)
         stat=path.stat()
         with tempfile.NamedTemporaryFile(dir=self.backup_dir,mode="w",delete=False) as stream:
             json.dump({"mtime":stat.st_mtime_ns,"bytes":stat.st_size},stream)
@@ -383,18 +396,11 @@ class Manager:
         current_schema=validate(self.database)
         if certified["schema"] != (target["schema"] if mode=="rollback" else current_schema):
             raise KnownError("Выбранная копия несовместима с целевой операцией.")
-        target_generation = (3 if tag.startswith("v4.0.") or tag in ("v4.1.0-rc.1","v4.1.0-rc.2","v4.1.0-rc.3")
-                             else 4 if tag=="v4.1.0-rc.4" else 5 if tag=="v4.1.0-rc.5" else 6)
+        target_generation=release_generation(tag)
         if mode=="rollback" and certified["generation"]>target_generation:
             raise KnownError("Выберите проверенную копию, созданную до обновления на более новую версию.")
-        if mode=="activate" and target_generation<6:
-            import sqlite3
-            from contextlib import closing
-            with closing(sqlite3.connect(self.database.resolve().as_uri()+"?mode=ro",uri=True)) as live:
-                names={name for (name,) in live.execute("SELECT name FROM sqlite_master")}
-                generation=6 if "rc6_archived_events" in names else 5 if "rc5_stat_resets" in names else 4 if "rc4_settlements" in names else 3
-                if generation>target_generation:
-                    raise KnownError("Для старой версии требуется откат с совместимым архивом.")
+        if mode=="activate" and database_generation(self.database)>target_generation:
+            raise KnownError("Для старой версии требуется откат с совместимым архивом.")
         if mode=="activate" and target["schema"]!=current_schema:
             raise KnownError("Смена схемы требует отдельно проверенной процедуры миграции.")
         if (self.workspace/"recovery.json").exists():

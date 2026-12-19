@@ -9,7 +9,7 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer
-from PySide6.QtWidgets import (QApplication, QFileDialog, QFormLayout, QHBoxLayout, QInputDialog,
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QInputDialog,
     QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPushButton, QStackedWidget,
     QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QHeaderView)
 
@@ -17,7 +17,8 @@ from .app import Job, configure_fonts
 from .latency import network_sample
 from .manager_protocol import ManagerConnection
 from .server_api import VERSION
-from .ui import STYLE
+from .ui import STYLE, frame, label
+from .widgets import ChoiceBox
 
 
 class ManagerWindow(QMainWindow):
@@ -26,6 +27,8 @@ class ManagerWindow(QMainWindow):
         self.setWindowTitle("Cramer Server Manager")
         self.resize(1100,720)
         self.settings=QSettings("Cramer","CramerServerManager")
+        if geometry:=self.settings.value("window/geometry"):
+            self.restoreGeometry(geometry)
         self.job=None
         self.buttons=[]
         self.last_plan=None
@@ -56,6 +59,11 @@ class ManagerWindow(QMainWindow):
         bar.addWidget(self.target,1)
         bar.addWidget(self.port)
         bar.addWidget(self.button("Обновить обзор", self.overview, True))
+        self.profiles=ChoiceBox()
+        self.profiles.setAccessibleName("Сохранённые профили SSH")
+        self.profiles.activated.connect(self.select_profile)
+        body.addWidget(self.profiles)
+        self.load_profiles()
         self.stack=QStackedWidget()
         body.addWidget(self.stack,1)
         self.status=QLabel("Введите SSH-адрес и порт. Используется ключ из OpenSSH.",objectName="muted")
@@ -70,6 +78,16 @@ class ManagerWindow(QMainWindow):
             self.pages[name]=column
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         self.nav.setCurrentRow(0)
+        cards=QGridLayout()
+        self.pages["Обзор"].addLayout(cards)
+        self.overview_cards={}
+        for index,(key,title) in enumerate((("ssh","SSH"),("service","Служба"),("version","Версия"),
+                                            ("backup","Последняя копия"))):
+            card,column=frame()
+            column.addWidget(label(title,"muted"))
+            self.overview_cards[key]=label("—","title")
+            column.addWidget(self.overview_cards[key])
+            cards.addWidget(card,index//2,index%2)
         self.overview_table=self.table(self.pages["Обзор"],("Показатель","Значение"))
 
         update=self.pages["Обновления"]
@@ -144,6 +162,21 @@ class ManagerWindow(QMainWindow):
     def invalidate_plan(self):
         self.last_plan=None
 
+    def load_profiles(self):
+        self.profiles.clear()
+        self.profiles.addItem("Сохранённые профили SSH")
+        for entry in self.settings.value("ssh_profiles",[],type=list):
+            if isinstance(entry,list) and len(entry)==2:
+                host,port=entry
+                self.profiles.addItem(f"{host} · порт {port}",(host,port))
+
+    def select_profile(self,index):
+        if profile:=self.profiles.itemData(index):
+            self.target.setText(profile[0])
+            self.port.setText(str(profile[1]))
+            self.invalidate_profile()
+            self.auto_refresh()
+
     def invalidate_release(self,*_):
         self.invalidate_plan()
         for key in ("SHA-256","Staging"):
@@ -173,6 +206,8 @@ class ManagerWindow(QMainWindow):
         self.update_plan.clear()
         self.plan_text.clear()
         self.overview_table.setRowCount(0)
+        for card in self.overview_cards.values():
+            card.setText("—")
 
     def auto_refresh(self):
         if not self.auto_connect or self.job or not self.target.text().strip() or "--smoke-test" in sys.argv:
@@ -199,9 +234,9 @@ class ManagerWindow(QMainWindow):
         return button
 
     def add_buttons(self,column,*operations):
-        row=QHBoxLayout()
-        for name, action in operations:
-            row.addWidget(self.button(name,action))
+        row=QGridLayout()
+        for index,(name, action) in enumerate(operations):
+            row.addWidget(self.button(name,action),index//2,index%2)
         column.addLayout(row)
 
     @staticmethod
@@ -242,11 +277,16 @@ class ManagerWindow(QMainWindow):
         self.settings.setValue("ssh_user",target.split("@",1)[0])
         self.settings.setValue("ssh_host",target.split("@",1)[1])
         self.settings.setValue("tag",self.tag.text().strip())
+        profile=[target,port]
+        previous=self.settings.value("ssh_profiles",[],type=list)
+        self.settings.setValue("ssh_profiles",[profile,*[item for item in previous if item!=profile]][:12])
+        self.load_profiles()
         self.status.setText(f"{name} · выполняется…")
         for button in self.buttons:
             button.setEnabled(False)
         self.target.setEnabled(False)
         self.port.setEnabled(False)
+        self.profiles.setEnabled(False)
         job=self.job=Job(lambda:perform(connection,target,port),name)
         self.done_callback=done
         job.result.connect(self.complete, Qt.ConnectionType.QueuedConnection)
@@ -268,6 +308,7 @@ class ManagerWindow(QMainWindow):
             button.setEnabled(True)
         self.target.setEnabled(True)
         self.port.setEnabled(True)
+        self.profiles.setEnabled(True)
         self.backup_controls()
 
     def closeEvent(self,event):
@@ -275,6 +316,7 @@ class ManagerWindow(QMainWindow):
             self.status.setText("Дождитесь ответа VPS. Закрытие окна не отменяет команду на сервере.")
             event.ignore()
         else:
+            self.settings.setValue("window/geometry",self.saveGeometry())
             event.accept()
 
     def request(self, operation, message, done, **kwargs):
@@ -308,8 +350,16 @@ class ManagerWindow(QMainWindow):
         def show(result):
             self.update_checks["Подключение"]="PASS"
             self.paint_checks()
-            self.rows(self.overview_table,self.overview_rows(result))
+            self.display_overview(result)
         self.request("overview","Обзор",show)
+
+    def display_overview(self,result):
+        backups=result.get("last_backup",[])
+        values={"ssh":self.target.text(),"service":result["systemd"],"version":result["active"],
+                "backup":backups[0]["file"] if backups else "Нет данных"}
+        for key,value in values.items():
+            self.overview_cards[key].setText(value)
+        self.rows(self.overview_table,self.overview_rows(result))
 
     def check_release(self):
         def show(metadata):
@@ -385,7 +435,11 @@ class ManagerWindow(QMainWindow):
             if self.backup_table.item(index,0).text()==filename:
                 self.backup_table.item(index,2).setText(result["restore"])
                 break
-        self.backup_note.setText(f"{filename} · Схема {result['schema']} · Восстановление {result['restore']}")
+        details=f"{filename} · Схема {result['schema']} · Восстановление {result['restore']}"
+        if "bytes" in result and "sha256" in result:
+            details+=f"\nРазмер: {result['bytes']:,} байт\nSHA-256: {result['sha256']}"
+        self.backup_note.setText(details)
+        self.backup_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
     def verify_backup(self):
         selected=self.selected_archive()

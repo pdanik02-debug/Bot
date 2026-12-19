@@ -24,15 +24,19 @@ QUIET = discord.AllowedMentions.none()
 class EventView(discord.ui.View):
     def __init__(self, bot, event, kind="public", style=None, *, check_available=True, legacy=False, modern=None, capture=False):
         super().__init__(timeout=None)
-        from .render import button_specs, defaults
+        from .render import defaults, publication_buttons
         self.bot = bot
         self.event = event
-        buttons = list(button_specs(kind, style or defaults(kind)))
-        if modern=="regular" or capture:
-            buttons=[item for item in buttons if item[0]!="ready" and not (kind=="closed" and item[0]=="join")]
-        if (legacy or modern=="capt") and not capture:
-            buttons.append(("check", "Отметиться", 3, None))
-        for action, label, color, emoji in buttons:
+        for action, label, color, emoji in publication_buttons(kind,style or defaults(kind),
+                                                                modern=modern,capture=capture,legacy=legacy):
+            if action=="status":
+                from .capt_status import add_status_button
+                add_status_button(self,bot,event)
+                continue
+            if action=="roster":
+                from .discord_roster import add_roster_button
+                add_roster_button(self,bot,event)
+                continue
             button = discord.ui.Button(label=label, style=discord.ButtonStyle(color), emoji=emoji,
                                        custom_id=f"garpi:{event}:{action}", disabled=(action == "check" and not check_available) or (action == "join" and kind == "closed"))
 
@@ -131,10 +135,8 @@ class FamilyBot(commands.Bot):
                 if event["state"] == "active":
                     from .discord_roster import add_roster_button
                     view=EventView(self,event["id"],legacy=True,capture=event["event_type"]=="capt")
-                    if event["event_type"]=="capt":
-                        from .capt_status import add_status_button
-                        add_status_button(view,self,event["id"])
-                    add_roster_button(view,self,event["id"])
+                    if event["event_type"]!="capt":
+                        add_roster_button(view,self,event["id"])
                     self.add_view(view,message_id=event["message"])
                     self.dirty.add(event["id"])
                 elif event["event_type"] == "capt" and event["state"] == "completed":
@@ -500,7 +502,7 @@ class FamilyBot(commands.Bot):
                                 f"Урон: {sum(p['damage'] or 0 for p in results.values()):,} · Начислено: "
                                 f"{sum(p['amount'] for p in results.values()):,} $" if capt["approved"] else "\nНачисления появятся после утверждения.")
             view=CaptView(self,event["id"],disabled=not opened)
-        if view:
+        if view and (event["event_type"]!="capt" or event["state"]!="active"):
             if event["event_type"]=="capt":
                 from .capt_status import add_status_button
                 add_status_button(view,self,event["id"])

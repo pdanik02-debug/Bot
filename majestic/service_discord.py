@@ -632,7 +632,14 @@ async def application_preview(bot,interaction,version,page=0):
 
     async def close(current):
         await checked(current)
-        await wizard_reply(current,None,embed=card("АНКЕТА","Черновик сохранён. Продолжите через «Подать заявку»."))
+        async def discard(confirmed):
+            await checked(confirmed)
+            await bot.call("cancel_recruitment_draft",guild,owner,version)
+            from .discord_response import committed
+            committed(confirmed)
+            await wizard_reply(confirmed,None,embed=card("Анкета","Черновик отменён. Новую анкету можно открыть через «Подать заявку»."))
+        await wizard_reply(current,None,ConfirmView(owner,discard,private_update=True),
+                           embed=card("Отменить черновик?","Ответы и фото текущего черновика будут удалены."))
 
     if complete and photo:
         add_button(view,"Отправить заявку",send,discord.ButtonStyle.success)

@@ -23,7 +23,7 @@ window.status.setText("Изолированный стенд · демонстр
 snapshot={"active":"v4.0.0-rc.6","systemd":"active","health":{"api_ms":2.05,"server_ms":0.08,
     "discord":"Подключён","gateway_ms":47.5},"disk_free":4*1024**3,
     "last_backup":[{"file":"20261213T201522.123456Z.tar.gz","bytes":321987}],"switch_enabled":False}
-window.rows(window.overview_table,window.overview_rows(snapshot))
+window.display_overview(snapshot)
 window.rows(window.backup_table,[(snapshot["last_backup"][0]["file"],"314 КиБ","PASS")])
 window.rows(window.diagnosis,window.overview_rows(snapshot)+[("Сетевой RTT ICMP","21.2 мс"),("CPU","0.22"),("RAM","712 МиБ")])
 window.rows(window.log_table,[("13.12.2026 20:15:22",6,"Запуск службы"),("13.12.2026 20:15:25",5,"Текст скрыт")])

@@ -142,6 +142,11 @@ class DesktopActions:
 
         return await process_application(self.bot, guild, number, owner.id, action, reason, authorize=authorize)
 
+    async def edit_recruitment_static(self,guild_id,number,value,expected):
+        guild=self.resolve_guild(guild_id)
+        owner,_=await self.operator(guild,administrator=True)
+        await self.bot.call("edit_recruitment_static",guild.id,number,owner.id,value,expected)
+
     async def change_family_roles(self, guild_id, member_id, baseline, selected):
         guild = self.resolve_guild(guild_id)
         operator, _ = await self.operator(guild, administrator=True)
@@ -440,6 +445,15 @@ class DesktopActions:
         self.bot.stats_refresh_at=0
         return result
 
+    async def desktop_finance_cleanup(self,guild_id,mode,**request):
+        guild=self.resolve_guild(guild_id)
+        operator,_=await self.operator(guild,administrator=True)
+        if not request:
+            return await self.bot.call("finance_cleanup_plan",guild_id,mode)
+        if request.pop("prepare",False):
+            return await self.bot.call("prepare_finance_cleanup",guild_id,operator.id,mode,**request)
+        return await self.bot.call("apply_finance_cleanup",guild_id,operator.id,mode,**request)
+
     async def reset_statistics_period(self,guild_id):
         guild=self.resolve_guild(guild_id)
         operator,_=await self.operator(guild,administrator=True)
@@ -619,6 +633,9 @@ class DesktopActions:
         config = {key: fields[key] for key in ("capacity", "roles", "voice")}
         config["extras"] = {"reserve_limit": fields.get("reserve_limit"),
                             "auto_check_close": settings["auto_check_close"]}
+        capt_rates = fields.get("capt_rates")
+        if capt_rates is not None and (number or event_type != "capt" or tier < 2):
+            raise ValueError("Индивидуальные ставки нового капта доступны руководству.")
         chosen_role = guild.get_role(fields["role"]) if fields["role"] else None
         if fields["role"] and (not chosen_role or chosen_role.is_default() or chosen_role.is_bot_managed()):
             raise ValueError("Выберите доступную роль уведомлений.")
@@ -628,6 +645,9 @@ class DesktopActions:
             if configured and fields["role"] == configured[0]:
                 roles = notification_roles(guild, configured, channel, bot, settings)
                 config["extras"]["notification_roles"] = [role.id for role in roles]
+            if any(not (role := guild.get_role(identifier)) or role.is_default() or role.is_bot_managed()
+                   for identifier in fields["roles"]):
+                raise ValueError("Одна из сохранённых ролей доступа недоступна. Проверьте настройки.")
             if chosen_role and not settings["test"] and not bot.role_mention(channel, chosen_role, True):
                 raise ValueError(f"Канал #{channel.name} · бот не может упомянуть роль «{chosen_role.name}».")
             if not guild.chunked:
@@ -654,12 +674,14 @@ class DesktopActions:
                 config["extras"]["reserve_limit"]=0
             number = await bot.call("create", guild=guild_id, channel=channel.id, organizer=member.id,
                                     role=fields["role"], emergency=False, mandatory=False, members=members,
-                                    member_roles=member_roles, registration=config, event_type=event_type, **data)
-            await bot.call("audit", guild_id, number, member.id, "Создан сбор из Windows")
+                                    member_roles=member_roles, registration=config, event_type=event_type,
+                                    request=fields.get("request"),capt_rates=capt_rates,publish_pending=True,
+                                    audit_label="Создан сбор из Windows", **data)
             try:
                 await publish(bot, number, channel, chosen_role, settings)
             except (discord.HTTPException, OSError):
-                raise ValueError(f"«{data['title']}» сохранён. Публикацию можно повторить командой /опубликовать_сбор.") from None
+                return {"number": number, "pending": True}
+            await bot.call("finish_discord_publish",guild_id,number)
         else:
             async with bot.event_lock(number):
                 event = await bot.call("event", number, guild_id)
@@ -668,7 +690,9 @@ class DesktopActions:
                 if not await bot.call("edit", number, **data):
                     raise ValueError("Сбор уже закрыт.")
                 previous = await bot.call("registration", number)
-                config["extras"] = {key: previous[key] for key in ("intervals", "embed_color", "image", "notification_roles", "at_start") if key in previous} | config["extras"]
+                config["extras"] = {key: previous[key] for key in ("intervals", "embed_color", "image", "at_start") if key in previous} | config["extras"]
+                if fields["role"] and fields["role"] == event["role"]:
+                    config["extras"]["notification_roles"] = previous.get("notification_roles", [])
                 config["extras"]["auto_check_close"] = previous.get("auto_check_close", True)
                 minutes = fields.get("close_before")
                 cutoff = previous["closes"] if minutes is None else fields["starts"] - max(0, minutes)*60

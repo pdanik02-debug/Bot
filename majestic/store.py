@@ -180,7 +180,7 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
 
     def create(self, *, guild, channel, organizer, role, title, description, starts,
                place, kind, mandatory, emergency, members, member_roles=None, registration=None, event_type="regular",
-               request=None, preferences=None, capt_rates=None, publish_pending=False):
+               request=None, preferences=None, capt_rates=None, publish_pending=False, audit_label=None):
         self.validate(title, description, starts, place, kind)
         if event_type not in ("regular", "capt"):
             raise ValueError("Неизвестный тип сбора.")
@@ -231,6 +231,8 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
                            (guild,organizer,event_type,json.dumps(preferences,ensure_ascii=False)))
             if publish_pending:
                 self._discord_enqueue(db,guild,f"event:{event}","event",{"number":event})
+            if audit_label:
+                self._log(db,guild,event,organizer,audit_label)
             return event
 
     @staticmethod

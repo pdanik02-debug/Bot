@@ -89,6 +89,7 @@ def fitted_dialog(parent, title, preferences, key, size=None):
                     item = form.itemAt(row, QFormLayout.ItemRole.LabelRole)
                     if item and isinstance(item.widget(), QLabel):
                         item.widget().setWordWrap(True)
+                        item.widget().setMaximumWidth(220)
             screen = parent.screen().availableGeometry()
             maximum = QSize(max(1,screen.width()-32), max(1,screen.height()-64))
             desired = preferences.value("dialogs/" + key, type=QSize)
@@ -194,7 +195,13 @@ class MultiChoice(QWidget):
         search.setPlaceholderText(f"Поиск · {self.noun}")
         layout.addWidget(search)
         count = QLabel()
+        count.setWordWrap(True)
         layout.addWidget(count)
+        selected_text=QLabel()
+        selected_text.setWordWrap(True)
+        selected_text.setTextFormat(Qt.TextFormat.PlainText)
+        selected_text.setMaximumHeight(row_height*2)
+        layout.addWidget(selected_text)
         items = QListWidget()
         items.setStyleSheet(LIST_STYLE)
         items.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -243,7 +250,13 @@ class MultiChoice(QWidget):
                 item.setHidden(query not in f"{self.names[key]} {self.details.get(key, '')} {key}".casefold())
 
         def update_count():
-            count.setText(f"Выбрано: {len(checked())}")
+            chosen=checked()
+            unavailable=[key for key in chosen if self.names[key].startswith("Недоступно · ID ")]
+            count.setText(f"Выбрано: {len(chosen)}" + (f" · недоступно: {len(unavailable)}" if unavailable else ""))
+            summary=", ".join(self.names[key] for key in chosen)
+            selected_text.setText(selected_text.fontMetrics().elidedText(summary,Qt.TextElideMode.ElideRight,max(100,width-55)))
+            selected_text.setToolTip(summary)
+            selected_text.setVisible(bool(summary))
 
         def clear_all():
             for check in checks.values():
