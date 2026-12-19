@@ -105,6 +105,7 @@ class FamilyIntegrationTests(unittest.TestCase):
             window = GarpiWindow(store, root, smoke=True)
             window.timer.stop()
             window.show()
+            window.resize(680, 520)
             try:
                 window.go("Состав семьи")
                 app.processEvents()

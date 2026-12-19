@@ -1691,12 +1691,13 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
         identity_box.addWidget(label(f"Роли · {roles or player['rank'] or 'Нет данных'}"))
         joined_text = self.local_date(joined).strftime("%d.%m.%Y") if joined else "Нет данных Discord"
         identity_box.addWidget(label(f"Вступление на сервер Discord · {joined_text}", "muted"))
-        actions = horizontal(identity_box)
-        for caption, action in (("Редактировать", self.family_identity_dialog),
-                                ("Изменить роли", self.family_role_dialog), ("История действий", self.family_log_dialog)):
+        actions=QGridLayout()
+        identity_box.addLayout(actions)
+        for index,(caption, action) in enumerate((("Редактировать", self.family_identity_dialog),
+                                ("Изменить роли", self.family_role_dialog), ("История действий", self.family_log_dialog))):
             button = self.button(caption, lambda method=action: method(player))
             button.setEnabled(caption == "История действий" or self.owner_access())
-            actions.addWidget(button)
+            actions.addWidget(button,index//2,index%2)
         content.addWidget(identity)
         metrics = horizontal(content)
         start, end = month_window(self.store.settings(player["guild"])["zone"])
@@ -2546,7 +2547,14 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
         if status := status_text(style, kind):
             box.addWidget(label(status))
         if fields["role"]:
-            box.addWidget(label("@" + roles.get(str(fields["role"]), "Роль уведомлений")))
+            configured=settings.get("capt_notification_roles" if fields["event_type"]=="capt" else "notification_roles",[])
+            if event:
+                identifiers=config.get("notification_roles",[]) if current["role"]==fields["role"] else []
+            else:
+                identifiers=configured if configured and configured[0]==fields["role"] else []
+            identifiers=identifiers or [fields["role"]]
+            box.addWidget(label(" ".join("@"+roles.get(str(identifier),f"Роль Discord · ID {identifier}")
+                                         for identifier in identifiers)))
         box.addWidget(label(embed.title, "title"))
         body = label(display(embed.description or ""))
         body.setTextFormat(Qt.TextFormat.PlainText)

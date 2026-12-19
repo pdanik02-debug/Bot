@@ -9,7 +9,8 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
-from PySide6.QtWidgets import QApplication, QDialog, QFormLayout, QTabWidget
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QDialog, QFormLayout, QLabel, QTabWidget
 
 from majestic.desktop_actions import DesktopActions
 from majestic.family_features import QUESTIONS
@@ -83,6 +84,24 @@ class RC8WindowsTests(unittest.TestCase):
         fields=self.window.event_fields(QFormLayout(dialog),{"guild":11,"channel":22})
         self.assertEqual(fields["channel"].currentData(),22)
         self.assertEqual(fields["channel"].findData(23),-1)
+
+    def test_discord_preview_displays_configured_mentions_and_clears_them(self):
+        self.store.update_settings(11,notification_roles=[44,45])
+        self.window.inventory[11]["roles"]=[(44,"Семья"),(45,"Коллеры")]
+        fields={"event_type":"regular","title":"Сбор","description":"","starts":int(time.time())+60,
+                "place":"","roles":[],"role":44,"voice":0,"capacity":20}
+        views=[]
+        def capture():
+            dialog=self.app.activeModalWidget()
+            if dialog is None:
+                return
+            views.append([item.text() for item in dialog.findChildren(QLabel)])
+            dialog.reject()
+        for role in (44,0):
+            QTimer.singleShot(10,capture)
+            self.window.event_preview(11,fields|{"role":role},None)
+        self.assertIn("@Семья @Коллеры",views[0])
+        self.assertFalse(any(item.startswith("@") for item in views[1]))
 
     def test_cancelling_draft_is_versioned_and_scoped(self):
         _,_,stale=self.store.recruitment_draft(11,20,QUESTIONS,versioned=True)

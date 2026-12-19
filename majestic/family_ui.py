@@ -4,7 +4,7 @@ from math import ceil
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QHeaderView, QLabel, QLineEdit, QTableWidget, QTableWidgetItem,
+    QGridLayout, QHeaderView, QLabel, QLineEdit, QTableWidget, QTableWidgetItem,
     QVBoxLayout,
 )
 
@@ -20,12 +20,14 @@ class FamilyPage:
     def setup_family_page(self):
         from .ui import frame, horizontal, label
         root = self.bodies[FAMILY]
-        tools = horizontal(root)
+        tools = QGridLayout()
+        root.addLayout(tools)
         self.family_heading = label("Участники", "title")
-        tools.addWidget(self.family_heading, 1)
+        tools.addWidget(self.family_heading,0,0,1,3)
         self.family_mode = self.button("Управление участниками", self.toggle_family_management)
-        tools.addWidget(self.family_mode)
-        tools.addWidget(self.button("Обновить", self.refresh_family))
+        tools.addWidget(self.family_mode,1,0)
+        tools.addWidget(self.button("Обновить", self.refresh_family),1,1)
+        tools.setColumnStretch(2,1)
         self.family_sync_note = label("", "muted")
         root.addWidget(self.family_sync_note)
         self.family_metrics = horizontal(root)
