@@ -19,9 +19,9 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from aiohttp import web
 from PIL import Image
 from majestic.bot import FamilyBot
+from majestic.family_features import QUESTIONS
 from majestic.server import Server
 from majestic.server_api import ServerConnection, VERSION
-from majestic.service_discord import photo_format
 from majestic.store import Store
 from scripts.server_backup import bundle, restore_bundle
 
@@ -34,11 +34,15 @@ async def check(root):
     folder.mkdir()
     data = io.BytesIO()
     Image.new("RGB",(16,16),"red").save(data,"PNG")
-    assert photo_format(data.getvalue(),"candidate.png") == "character.png"
+    answers={q["id"]:"123" if q["type"]=="number" else "TEST" for q in QUESTIONS}
+    store.recruitment_draft(100,2,QUESTIONS,answers)
+    application=store.recruitment_submit(100,2)
     (folder/"sample.png").write_bytes(data.getvalue())
     restored = restore_bundle(bundle(path,root/"backups"),root/"recovered")
     assert (restored/"design-images"/"sample.png").read_bytes()==data.getvalue()
-    assert Store(restored/"database.sqlite3").guild_info()[100]["name"]=="TEST"
+    recovered=Store(restored/"database.sqlite3")
+    assert recovered.guild_info()[100]["name"]=="TEST"
+    assert recovered.recruitment_row(100,application)["photo"] is None
     async with FamilyBot(Store(path)) as bot:
         assert "статистика" in {cmd.name for cmd in bot.tree.get_commands()}
     assert not any(name.startswith("PySide6") for name in sys.modules)
@@ -89,7 +93,7 @@ async def check(root):
         schema=database.execute("PRAGMA user_version").fetchone()[0]
     return {"version":VERSION,"schema":schema,"https_requests":200,"parallel_clients":20,"p50_ms":round(statistics.median(latencies),2),
             "p95_ms":round(latencies[189],2),"max_ms":round(latencies[-1],2),
-            "restored_consistent_bundle":True,"valid_photo_without_qt":True,
+            "restored_consistent_bundle":True,"application_without_photo":True,
             "wrong_key_rejected":True,"wrong_tls_hostname_rejected":True,"discord_gateway_connected":False}
 
 

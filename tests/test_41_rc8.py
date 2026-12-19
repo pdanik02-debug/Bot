@@ -120,8 +120,10 @@ class RC8WindowsTests(unittest.TestCase):
             answers={q["id"]:"12" if q["type"]=="number" else "Кандидат" for q in QUESTIONS}
             answers["static"]=identifier
             self.store.recruitment_draft(11,member,QUESTIONS,answers)
-            return self.store.recruitment_submit(11,member,b"photo-bytes","photo.png")
+            return self.store.recruitment_submit(11,member)
         number=submit(20,"101")
+        with self.store.db() as db:
+            db.execute("UPDATE recruitment SET photo=?,filename=? WHERE id=?",(b"photo-bytes","photo.png",number))
         submit(21,"202")
         with self.assertRaises(ValueError):
             self.store.edit_recruitment_static(11,number,1,"0202","101")
@@ -135,7 +137,8 @@ class RC8WindowsTests(unittest.TestCase):
         self.assertEqual(row["photo"],b"photo-bytes")
 
     def test_manager_distinguishes_rc7_database_from_rc6(self):
-        self.assertEqual(database_generation(self.store.path),7)
+        self.assertEqual(database_generation(self.store.path),8)
+        self.assertEqual(release_generation("v4.1.0-rc.9"),8)
         self.assertEqual(release_generation("v4.1.0-rc.6"),6)
         self.assertEqual(release_generation("v4.1.0-rc.8"),7)
 

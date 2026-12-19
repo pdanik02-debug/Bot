@@ -101,6 +101,7 @@ class FamilyBot(commands.Bot):
         self.stats_refresh_at = 0
         self.hub_signatures = {}
         self.stats_labels = {}
+        self.refreshed_recruitment_cards = set()
         self.telegram = None
         self.tree.interaction_check = self.check_app_guild
         register(self)
@@ -273,6 +274,9 @@ class FamilyBot(commands.Bot):
                 await self.sync_rank_members(guild)
                 await self.reconcile_recruitment_membership(guild,guild.members)
             await self.update_member_profiles(guild)
+            if not guild.unavailable and guild.id not in self.refreshed_recruitment_cards:
+                await self.call("queue_text_recruitment_cards",guild.id)
+                self.refreshed_recruitment_cards.add(guild.id)
             from .service_discord import refresh_recruitment_panel
             try:
                 await refresh_recruitment_panel(self,guild)

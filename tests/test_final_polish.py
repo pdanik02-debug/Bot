@@ -68,7 +68,7 @@ class FinalPolishTests(unittest.TestCase):
     def test_interview_completion_and_archive_keep_decision_statistics(self):
         answers = {q["id"]: "321" if q["type"] == "number" else "Кандидат" for q in QUESTIONS}
         self.store.recruitment_draft(100, 13, QUESTIONS, answers)
-        number = self.store.recruitment_submit(100, 13, b"fixture", "photo.png")
+        number = self.store.recruitment_submit(100, 13)
         self.store.recruitment_action(100, number, 1, "interview")
         self.store.recruitment_lifecycle(100, number, 1, "finish_interview")
         with self.assertRaises(ValueError):

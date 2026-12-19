@@ -36,6 +36,7 @@ async def settings_menu(bot,interaction):
 
 async def channels_menu(bot,interaction,scope):
     from .channels import configured_text_channel
+    from .discord_logs import LOG_CHANNELS, log_channel
     from .service_discord import install_panel, private_channel
     await authorize(bot,interaction,scope)
     settings=await bot.call("settings",scope[0])
@@ -45,22 +46,22 @@ async def channels_menu(bot,interaction,scope):
     values={key:existing.get(key,original.get(key,0)) for key,_ in ROUTES}
     async def verify(current):
         await authorize(bot,current,scope)
-        if values["membership_log"] and not bot.intents.members:
-            raise ValueError("Для журнала входов включите Server Members Intent.")
         selected=[value for value in values.values() if value]
         if len(selected)!=len(set(selected)):
             raise ValueError("Выберите отдельные каналы для панели, очереди и журналов.")
         settings=await bot.call("settings",scope[0])
-        config=settings.get("recruitment",{})
+        config=settings.get("recruitment",{})|{key:values[key] for key in ("public","review")}
+        settings=settings|{"recruitment":config}
         access=set(config.get("recruiter_roles",[])+config.get("lead_roles",[])+settings["access"].get("lead",[]))
         for key,caption in ROUTES:
             if not values[key]:
                 continue
+            if key in LOG_CHANNELS:
+                await log_channel(bot,current.guild,key,values,settings)
+                continue
             channel=await configured_text_channel(bot,current.guild,values[key],caption)
-            if key in ("review","recruitment_log"):
+            if key=="review":
                 private_channel(channel,current.guild,access,caption)
-            if key=="review" and not channel.permissions_for(current.guild.me).attach_files:
-                raise ValueError("В очереди заявок боту нужно право прикреплять файлы.")
 
     view=SafeView(timeout=900)
     async def draw(current,note=""):

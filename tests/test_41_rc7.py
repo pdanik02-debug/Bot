@@ -43,7 +43,7 @@ class RC7Tests(unittest.TestCase):
     def application(self,member,guild=101):
         answers={q["id"]:str(member+1000) if q["type"]=="number" else f"Кандидат {member}" for q in QUESTIONS}
         draft=self.store.recruitment_draft(guild,member,QUESTIONS,answers,versioned=True)
-        return self.store.recruitment_submit(guild,member,b"original-png","photo.png",expected=draft[2])
+        return self.store.recruitment_submit(guild,member,expected=draft[2])
 
     def event(self,kind="regular",guild=101,active=False):
         number=self.store.create(guild=guild,channel=102,organizer=7,role=0,title="Событие",description="",starts=self.now+60,
@@ -96,7 +96,7 @@ class RC7Tests(unittest.TestCase):
         pages=answer_pages(answer_fields(qs,ans))
         self.assertGreater(len(pages),1)
         self.assertEqual([value for page in pages for _,value,_ in page],[ans[str(i)] for i in range(12)])
-        with self.assertRaisesRegex(ValueError,"фотографию"):
+        with self.assertRaisesRegex(ValueError,"заполните анкету"):
             self.store.recruitment_submit(101,88)
         number=self.application(88)
         self.assertTrue(self.store.recruitment_status(101,88)["created"])
@@ -104,7 +104,7 @@ class RC7Tests(unittest.TestCase):
         self.assertEqual(self.store.recruitment_voice_state(101,88,"waiting",115),number)
         record=self.store.recruitment_row(101,number)
         self.assertIn("голосовом",application_caption(record)[0])
-        self.assertEqual(record["photo"],b"original-png")
+        self.assertIsNone(record["photo"])
         embed=review_embed(record,115)
         self.assertEqual(embed.title,"Кандидат 88 | 1088")
         self.assertTrue(any(field.value=="<@7>" for field in embed.fields))
@@ -146,7 +146,7 @@ class RC7Tests(unittest.TestCase):
         _,_,version=self.store.recruitment_draft(101,member,QUESTIONS,answers,versioned=True)
         def submit(_):
             try:
-                return self.store.recruitment_submit(101,member,b"synthetic-photo","photo.png",expected=version)
+                return self.store.recruitment_submit(101,member,expected=version)
             except ValueError:
                 return None
         with ThreadPoolExecutor(max_workers=2) as pool:

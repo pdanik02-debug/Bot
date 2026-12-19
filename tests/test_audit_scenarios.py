@@ -123,9 +123,7 @@ class AuditScenarios(unittest.TestCase):
                 bonus.response.send_message.assert_awaited_once()
                 recruiter = await command("рекрутер")
                 recruiter.response.send_message.assert_awaited_once()
-                with patch("majestic.service_discord.review_channel", new=AsyncMock()):
-                    with self.assertRaisesRegex(ValueError, "велика"):
-                        await command("анкета_фото", Obj(size=10**10))
+                self.assertIsNone(bot.tree.get_command("анкета_фото"))
                 self.assertEqual(invoked, {item.name for item in bot.tree.get_commands()})
         asyncio.run(run())
 

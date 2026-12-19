@@ -122,22 +122,25 @@ class RC3Tests(unittest.TestCase):
                 self.assertEqual(sum(p["amount"] for p in self.store.capt_detail(100,event)["players"]),45000)
         asyncio.run(run())
 
-    def test_recruitment_attachment_replacement_version_status_and_duplicate(self):
-        questions=QUESTIONS
-        answers={q["id"]:"43" if q["type"]=="number" else "Test" for q in questions}
-        _,_,first=self.store.recruitment_draft(100,93,questions,answers,versioned=True)
-        second=self.store.recruitment_photo(100,93,expected=first,photo=b"old",filename="character.png")
-        third=self.store.recruitment_photo(100,93,expected=second,photo=b"new",filename="character.jpg")
+    def test_recruitment_versions_and_legacy_draft_attachment_survive_submission(self):
+        answers={q["id"]:"43" if q["type"]=="number" else "Test" for q in QUESTIONS}
+        _,_,first=self.store.recruitment_draft(100,93,QUESTIONS,answers,versioned=True)
+        with self.store.db() as db:
+            db.execute("INSERT INTO rc3_recruitment_photo VALUES(?,?,?,?)",(100,93,b"old bytes","character.png"))
+        _,_,second=self.store.recruitment_draft(100,93,answers={"age":"44"},expected=first,versioned=True)
         self.assertIsNone(self.store.recruitment_status(100,93))
         with self.assertRaises(ValueError):
-            self.store.recruitment_submit(100,93,expected=second)
-        number=self.store.recruitment_submit(100,93,expected=third)
-        self.assertEqual(self.store.recruitment_row(100,number)["photo"],b"new")
+            self.store.recruitment_submit(100,93,expected=first)
+        number=self.store.recruitment_submit(100,93,expected=second)
+        self.assertIsNone(self.store.recruitment_row(100,number)["photo"])
+        with self.store.db() as db:
+            archived=db.execute("SELECT photo,filename FROM rc8_legacy_draft_attachments WHERE draft_key=?",(first[0],)).fetchone()
+            self.assertEqual(tuple(archived),(b"old bytes","character.png"))
         self.assertIsNone(self.store.recruitment_status(999,93))
         self.assertEqual(self.store.recruitment_status(100,93)["status"],"pending")
-        self.store.recruitment_draft(100,93,questions,answers)
+        self.store.recruitment_draft(100,93,QUESTIONS,answers)
         with self.assertRaisesRegex(ValueError,"активная"):
-            self.store.recruitment_submit(100,93,b"new","character.jpg")
+            self.store.recruitment_submit(100,93)
 
     def test_publication_receipt_and_preferences_are_scoped_after_restart(self):
         args=dict(guild=100,channel=110,organizer=92,role=0,title="Сбор",description="",

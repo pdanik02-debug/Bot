@@ -38,6 +38,7 @@ class DiscordDesktopActions(DesktopActions):
             available = not guild.unavailable and guild.me is not None
             item = {"id": guild.id, "name": guild.name, "available": available,
                     "channels": [], "voice": [], "roles": []}
+            item["log_routes"] = await bot.call("discord_routes",guild.id)
             if not available:
                 item["warning"] = f"{guild.name}: данные сервера временно недоступны."
                 return item

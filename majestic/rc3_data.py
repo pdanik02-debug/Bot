@@ -37,22 +37,6 @@ class RC3Data:
                              (guild,member,kind)).fetchone()
             return json.loads(row[0]) if row else {}
 
-    def recruitment_photo(self,guild,member,*,expected,photo=None,filename=None):
-        with self.db() as db:
-            db.execute("BEGIN IMMEDIATE" if photo is not None else "BEGIN")
-            row = db.execute("SELECT * FROM recruitment_drafts WHERE guild=? AND member=?",(guild,member)).fetchone()
-            self._check_draft_version(row,expected)
-            if not row:
-                raise ValueError("Черновик анкеты недоступен.")
-            if photo is not None:
-                if not isinstance(photo,bytes) or not 0<len(photo)<=8*1024**2:
-                    raise ValueError("Фотография должна быть изображением размером до 8 МиБ.")
-                db.execute("INSERT OR REPLACE INTO rc3_recruitment_photo VALUES(?,?,?,?)",(guild,member,photo,filename))
-                db.execute("UPDATE recruitment_drafts SET revision=revision+1 WHERE guild=? AND member=?",(guild,member))
-                return row["draft_key"],row["revision"]+1
-            item=db.execute("SELECT photo,filename FROM rc3_recruitment_photo WHERE guild=? AND member=?",(guild,member)).fetchone()
-            return tuple(item) if item else None
-
     def recruitment_status(self,guild,member):
         with self.db() as db:
             row=db.execute("""SELECT r.id,r.status,r.reason,r.nick,r.static,r.created,r.actor,COALESCE(x.invited_by,r.interviewer) interviewer,

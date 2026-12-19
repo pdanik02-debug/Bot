@@ -322,6 +322,34 @@ class DesktopActions:
                     warnings.append(f"{prefix}: канал виден обычным игрокам.")
         return warnings
 
+    async def validate_log_routes(self,guild,routes):
+        from .discord_logs import LOG_CHANNELS, log_channel
+        if set(routes)!=set(LOG_CHANNELS) or any(type(value) is not int or value<0 for value in routes.values()):
+            raise ValueError("Выберите каналы журналов из списка Discord.")
+        settings=await self.bot.call("settings",guild.id)
+        issues=[]
+        for key,title in LOG_CHANNELS.items():
+            if not routes[key]:
+                continue
+            try:
+                await log_channel(self.bot,guild,key,routes,settings)
+            except ValueError as error:
+                issues.append(f"{title}: {error}")
+        return issues
+
+    async def check_log_routes(self,guild_id,routes):
+        guild=self.resolve_guild(guild_id)
+        await self.operator(guild,administrator=True)
+        return await self.validate_log_routes(guild,routes)
+
+    async def save_log_routes(self,guild_id,expected,routes):
+        guild=self.resolve_guild(guild_id)
+        operator,_=await self.operator(guild,administrator=True)
+        issues=await self.validate_log_routes(guild,routes)
+        if issues:
+            raise ValueError("\n".join(issues))
+        return await self.bot.call("save_discord_routes",guild.id,operator.id,expected,routes)
+
     async def save_rank_priorities(self, guild_id, enabled, roles, *, capt=False):
         guild = self.resolve_guild(guild_id)
         member, _ = await self.operator(guild, administrator=True)
@@ -514,7 +542,7 @@ class DesktopActions:
                 raise ValueError("Для перевода кандидата боту нужны права перемещения и подключения.")
             if not guild.me.guild_permissions.manage_roles or not guild.me.guild_permissions.manage_nicknames:
                 raise ValueError("Боту нужны права управления ролями и никнеймами.")
-        if not channel.permissions_for(guild.me).attach_files:
+        if kind=="finance" and not channel.permissions_for(guild.me).attach_files:
             raise ValueError(f"#{channel.name}: боту необходимо право прикреплять файлы.")
 
     async def publish_control(self, guild_id):

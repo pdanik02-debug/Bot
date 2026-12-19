@@ -6,10 +6,9 @@ from PySide6.QtWidgets import (
     QScrollArea, QTabWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
-from .family_features import PHOTO_QUESTION, QUESTIONS_PER_STEP, validate_questions
+from .family_features import QUESTIONS_PER_STEP, recruitment_questions, validate_questions
 
-ANSWER_TYPES = {"text": "Короткий текст", "long": "Длинный текст", "number": "Число",
-                "image": "Загрузка изображения"}
+ANSWER_TYPES = {"text": "Короткий текст", "long": "Длинный текст", "number": "Число"}
 IDENTITY_KEYS = {"nick", "static"}
 MIME = "application/x-cramer-recruitment-question"
 
@@ -85,7 +84,7 @@ class QuestionBuilder(QWidget):
 
         super().__init__()
         self.window = window
-        self.questions = [dict(question) for question in questions]
+        self.questions = [dict(question) for question in recruitment_questions(questions)]
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         header = QHBoxLayout()
@@ -142,9 +141,8 @@ class QuestionBuilder(QWidget):
         from .ui import clear, frame, label
 
         clear(self.list.cards)
-        self.count.setText(f"Вопросов: {len(self.questions) + 1}")
-        for number, question in enumerate([*self.questions, PHOTO_QUESTION], 1):
-            protected = question["id"] == PHOTO_QUESTION["id"]
+        self.count.setText(f"Вопросов: {len(self.questions)}")
+        for number, question in enumerate(self.questions, 1):
             card, box = frame()
             heading = label(f"{number}. {question['label']}", "title")
             top = QHBoxLayout()
@@ -156,25 +154,22 @@ class QuestionBuilder(QWidget):
             box.addLayout(top)
             meta = label(ANSWER_TYPES[question["type"]], "muted")
             box.addWidget(meta)
-            if protected:
-                box.addWidget(label("Защищённый вопрос · всегда последний", "muted"))
-            else:
-                actions = QHBoxLayout()
-                actions.addWidget(self.window.button("Редактировать", lambda q=question: self.edit(q)), 1)
-                handle = DragHandle()
-                handle.key = question["id"]
-                handle.setText("⠿")
-                handle.setMinimumSize(30, 30)
-                handle.setToolTip("Перетащить вопрос")
-                handle.setAccessibleName(f"Перетащить вопрос {number}")
-                handle.setCursor(Qt.CursorShape.OpenHandCursor)
-                actions.addWidget(handle)
-                remove = self.window.button("Удалить", lambda q=question: self.remove(q))
-                remove.setEnabled(question["id"] not in IDENTITY_KEYS)
-                if not remove.isEnabled():
-                    remove.setToolTip("Ключ используется ботом при обработке заявки")
-                actions.addWidget(remove)
-                box.addLayout(actions)
+            actions = QHBoxLayout()
+            actions.addWidget(self.window.button("Редактировать", lambda q=question: self.edit(q)), 1)
+            handle = DragHandle()
+            handle.key = question["id"]
+            handle.setText("⠿")
+            handle.setMinimumSize(30, 30)
+            handle.setToolTip("Перетащить вопрос")
+            handle.setAccessibleName(f"Перетащить вопрос {number}")
+            handle.setCursor(Qt.CursorShape.OpenHandCursor)
+            actions.addWidget(handle)
+            remove = self.window.button("Удалить", lambda q=question: self.remove(q))
+            remove.setEnabled(question["id"] not in IDENTITY_KEYS)
+            if not remove.isEnabled():
+                remove.setToolTip("Ключ используется ботом при обработке заявки")
+            actions.addWidget(remove)
+            box.addLayout(actions)
             self.list.cards.addWidget(card)
         self.add_question.setEnabled(len(self.questions) < 25)
         self.list.cards.addStretch()
@@ -189,8 +184,6 @@ class QuestionBuilder(QWidget):
     def edit(self, question):
         from .ui import label
 
-        if question and question["id"] == PHOTO_QUESTION["id"]:
-            return
         dialog, form = self.window.form_dialog("Редактировать вопрос" if question else "Добавить вопрос",
                                                key="recruit-question", size=(530, 350))
         values = question or {}
@@ -198,7 +191,7 @@ class QuestionBuilder(QWidget):
         title.setMaxLength(45)
         key = QLineEdit(values.get("id", ""))
         key.setMaxLength(30)
-        kind = self.window.combo([(name, value) for value, name in ANSWER_TYPES.items() if value != "image"])
+        kind = self.window.combo([(name, value) for value, name in ANSWER_TYPES.items()])
         kind.setCurrentIndex(max(0, kind.findData(values.get("type"))))
         hint = QLineEdit(values.get("hint", ""))
         hint.setMaxLength(100)
@@ -257,8 +250,4 @@ class QuestionBuilder(QWidget):
                 field.setPlaceholderText(question.get("hint", ""))
                 content.addWidget(field)
             self.preview.addWidget(card)
-        card, content = frame()
-        content.addWidget(label(PHOTO_QUESTION["label"] + " *", "title"))
-        content.addWidget(label("Последний шаг в Discord · /анкета_фото с изображением PNG, JPG, JPEG или WEBP", "muted"))
-        self.preview.addWidget(card)
         self.preview.addStretch()

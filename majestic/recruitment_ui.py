@@ -5,10 +5,11 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from PySide6.QtCore import QDate, QTimer, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QPainter, QPixmap
-from PySide6.QtWidgets import (QDateEdit, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QDateEdit, QFileDialog, QGridLayout, QInputDialog, QLabel, QLineEdit,
                               QTabWidget, QVBoxLayout, QWidget)
 
+from .family_features import recruitment_questions
 from .compact_stats import CompactTrend, RoundAvatar
 from .recruitment_stats import UNKNOWN, ratio, statistics_csv
 from .workspace import date_bounds, month_window
@@ -29,21 +30,6 @@ def application_status(row):
 
 def rate(value):
     return "Нет данных" if value is None else f"{value:.1%}"
-
-
-class CandidatePhoto(QWidget):
-    def __init__(self, image, height):
-        super().__init__()
-        self.image = image
-        self.setMinimumHeight(height)
-        self.setAccessibleName("Фотография персонажа")
-
-    def paintEvent(self, event):
-        with QPainter(self) as painter:
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            size = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
-            width, height = size.width(), size.height()
-            painter.drawPixmap((self.width()-width)//2, (self.height()-height)//2, width, height, self.image)
 
 
 class RecruitmentPages:
@@ -298,17 +284,7 @@ class RecruitmentPages:
         dialog, outer = self.form_dialog(f"Заявка · {row['nick']}", size=(800, 630))
         outer.addRow(label(row["nick"], "title"))
         outer.addRow(label(f"Static ID: {row['static']} · {application_status(row)}", "muted"))
-        split = QWidget()
-        columns = QHBoxLayout(split)
-        columns.setContentsMargins(0, 0, 0, 0)
-        left = QWidget()
-        form = QFormLayout(left)
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        right = QWidget()
-        photo_column = QVBoxLayout(right)
-        columns.addWidget(left, 1)
-        columns.addWidget(right, 1)
-        outer.addRow(split)
+        form = outer
         for title, value in (("Игровой ник", row["nick"]), ("Static ID", row["static"]), ("Discord ID", row["member"]),
                              ("Дата подачи", row["created"]), ("Назначение собеседования", row["interview_at"]),
                              ("Дата решения", row["decided"])):
@@ -325,23 +301,11 @@ class RecruitmentPages:
         if row["reason"]:
             form.addRow("Причина решения", label(row["reason"]))
         answers = json.loads(row["answers"])
-        for item in json.loads(row["questions"]):
+        for item in recruitment_questions(json.loads(row["questions"])):
             key = item["id"]
             if key in ("nick", "static") and answers.get(key) == row[key]:
                 continue
             form.addRow(item["label"], label(answers.get(key) or "—"))
-        image = QPixmap()
-        photo_column.addWidget(label("Фото персонажа", "title"))
-        if row["photo"] and image.loadFromData(row["photo"]):
-            photo_column.addWidget(CandidatePhoto(image, 230))
-            def zoom():
-                viewer, zoom_form = self.form_dialog("Фотография персонажа", size=(950, 690))
-                zoom_form.addRow(CandidatePhoto(image, 450))
-                viewer.exec()
-            photo_column.addWidget(self.button("Увеличить фото", zoom))
-        else:
-            photo_column.addWidget(label("Фотография недоступна", "muted"))
-        photo_column.addStretch()
         actions = {"pending": ("accepted", "rejected", "interview"),
                    "interview": ("accepted", "rejected") if row["interview_finished"] else
                                 ("accepted", "rejected", "finish_interview", "pending"),

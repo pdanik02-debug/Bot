@@ -7,8 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QBuffer, QTimer, Qt
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QApplication, QLineEdit, QScrollArea, QTableWidget
 
 from majestic.app import configure_fonts
@@ -23,11 +22,6 @@ def capture(folder, width, height):
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     folder.mkdir(parents=True, exist_ok=True)
-    photo = QPixmap(1800, 900)
-    photo.fill(QColor("#572c3b"))
-    stream = QBuffer()
-    stream.open(QBuffer.OpenModeFlag.WriteOnly)
-    assert photo.save(stream, "PNG")
     with tempfile.TemporaryDirectory() as local:
         root = Path(local)
         store = Store(root / "test.sqlite3")
@@ -62,7 +56,7 @@ def capture(folder, width, height):
             answers = {q["id"]: str(700000+member) if q["type"] == "number" else "Ответ тестового кандидата" for q in QUESTIONS}
             answers["nick"] = "Кандидат с длинным ник" if member == 38 else f"Кандидат {member}"
             store.recruitment_draft(guild, member, QUESTIONS, answers)
-            ids.append(store.recruitment_submit(guild, member, bytes(stream.data()), "character.png"))
+            ids.append(store.recruitment_submit(guild, member))
         store.recruitment_action(guild, ids[0], 5, "interview")
         store.recruitment_action(guild, ids[0], 6, "claim")
         store.recruitment_action(guild, ids[0], 6, "accepted")

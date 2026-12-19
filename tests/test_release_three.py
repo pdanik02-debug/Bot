@@ -113,16 +113,16 @@ class ReleaseThreeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "уже изменился"):
             updated.recruitment_draft(100,2,answers={"age":"22"},expected=original,versioned=True)
         with self.assertRaisesRegex(ValueError, "уже изменился"):
-            updated.recruitment_submit(100,2,b"old photo","image.png",expected=original)
-        app = updated.recruitment_submit(100,2,b"latest photo","image.png",expected=changed)
-        self.assertEqual(updated.recruitment_row(100,app)["photo"], b"latest photo")
+            updated.recruitment_submit(100,2,expected=original)
+        app = updated.recruitment_submit(100,2,expected=changed)
+        self.assertIsNone(updated.recruitment_row(100,app)["photo"])
 
-    def test_guide_contains_20_registered_commands_and_shows_live_arguments(self):
+    def test_guide_contains_19_registered_commands_and_shows_live_arguments(self):
         async def run():
             guild = Gateway(self.store, [guild_payload(100,"Test")]).guilds[0]
             async with FamilyBot(self.store) as bot:
                 commands = {item.name:item for item in bot.tree.get_commands()}
-                self.assertEqual(len(commands),20)
+                self.assertEqual(len(commands),19)
                 self.assertEqual(set(commands),set(GUIDE))
                 for name, command in commands.items():
                     self.assertTrue(command.description, name)
@@ -178,7 +178,7 @@ class ReleaseThreeTests(unittest.TestCase):
         self.store.mark_player(event, 2)
         answers = {question["id"]: "42" if question["type"] == "number" else "Candidate" for question in QUESTIONS}
         self.store.recruitment_draft(100, 4, QUESTIONS, answers)
-        app = self.store.recruitment_submit(100, 4, b"fixture", "image.png")
+        app = self.store.recruitment_submit(100, 4)
         with patch("time.time", return_value=first):
             self.store.transition(event,"completed")
             self.store.recruitment_action(100,app,2,"claim")
@@ -191,7 +191,7 @@ class ReleaseThreeTests(unittest.TestCase):
     def test_recruiter_claim_recovery_keeps_single_decision(self):
         answers = {question["id"]: "42" if question["type"] == "number" else "Candidate" for question in QUESTIONS}
         self.store.recruitment_draft(100, 4, QUESTIONS, answers)
-        app = self.store.recruitment_submit(100,4,b"fixture","image.png")
+        app = self.store.recruitment_submit(100,4)
         self.store.recruitment_action(100,app,2,"claim")
         with self.assertRaises(ValueError):
             self.store.recruitment_action(100,app,3,"claim")

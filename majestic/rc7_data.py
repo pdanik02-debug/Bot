@@ -7,6 +7,9 @@ class DiscordRC7Data:
     def migrate_rc7(self):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS rc8_legacy_draft_attachments(
+                guild INTEGER, member INTEGER, draft_key TEXT, photo BLOB NOT NULL, filename TEXT NOT NULL,
+                PRIMARY KEY(guild,member,draft_key)) WITHOUT ROWID""")
             db.execute("""CREATE TABLE IF NOT EXISTS rc7_routes(
                 guild INTEGER PRIMARY KEY, data TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS rc7_membership(
@@ -34,26 +37,44 @@ class DiscordRC7Data:
             row=db.execute("SELECT data FROM rc7_routes WHERE guild=?",(guild,)).fetchone()
             return json.loads(row[0]) if row else {}
 
-    def save_discord_routes(self,guild,actor,expected,routes,review_routes):
+    def save_discord_routes(self,guild,actor,expected,routes,review_routes=None):
         allowed={"membership_log","recruitment_log"}
-        if (set(routes)!=allowed or set(review_routes)!={"public","review"} or
-                any(type(x) is not int or x<0 for x in (*routes.values(),*review_routes.values()))):
+        if (set(routes)!=allowed or review_routes is not None and set(review_routes)!={"public","review"} or
+                any(type(x) is not int or x<0 for x in (*routes.values(),*(review_routes or {}).values()))):
             raise ValueError("Некорректный набор каналов.")
+        selected=[value for value in (*routes.values(),*(review_routes or {}).values()) if value]
+        if len(selected)!=len(set(selected)):
+            raise ValueError("Выберите отдельные каналы для журналов и рекрутинга.")
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             old_x=db.execute("SELECT data FROM rc7_routes WHERE guild=?",(guild,)).fetchone()
             old=db.execute("SELECT data FROM settings WHERE guild=?",(guild,)).fetchone()
             settings=json.loads(old[0]) if old else {}
             recruitment=settings.get("recruitment",{})
-            if [json.loads(old_x[0]) if old_x else {}, {key:recruitment.get(key,0) for key in review_routes}]!=expected:
+            current=json.loads(old_x[0]) if old_x else {}
+            baseline=[current,{key:recruitment.get(key,0) for key in review_routes}] if review_routes is not None else current
+            if baseline!=expected:
                 raise ValueError("Каналы изменились. Откройте настройки заново.")
             db.execute("INSERT OR REPLACE INTO rc7_routes VALUES(?,?)",(guild,json.dumps(routes)))
-            if review_routes["review"] and review_routes["review"]!=recruitment.get("review",0):
-                db.execute("""UPDATE recruitment SET needs_sync=1 WHERE guild=?
-                    AND status IN ('pending','interview','processing')""",(guild,))
-            settings["recruitment"]=recruitment|review_routes
-            db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",(guild,json.dumps(settings)))
-            self._log(db,guild,None,actor,"Discord · сохранены каналы рекрутинга и журналов")
+            for route,kind in (("membership_log","membership"),("recruitment_log","decision")):
+                if not routes[route]:
+                    db.execute("UPDATE rc7_delivery SET done=1 WHERE guild=? AND kind=? AND done=0",(guild,kind))
+            if review_routes is not None:
+                if review_routes["review"] and review_routes["review"]!=recruitment.get("review",0):
+                    db.execute("""UPDATE recruitment SET needs_sync=1 WHERE guild=?
+                        AND status IN ('pending','interview','processing')""",(guild,))
+                settings["recruitment"]=recruitment|review_routes
+                db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",(guild,json.dumps(settings)))
+            self._log(db,guild,None,actor,"Discord · сохранены каналы журналов")
+            return routes
+
+    def recruitment_log_entry(self,guild,number):
+        with self.db() as db:
+            row=db.execute("""SELECT r.id,r.member,r.nick,r.static,r.status,r.actor,r.reason,r.decided,
+                       r.channel,r.message,r.interviewer,x.decision,x.roles AS decision_roles
+                FROM recruitment r JOIN rc7_application_state x ON x.application=r.id
+                WHERE r.guild=? AND r.id=? AND r.decided IS NOT NULL""",(guild,number)).fetchone()
+            return dict(row)|{"decision_roles":json.loads(row["decision_roles"])} if row else None
 
     @staticmethod
     def _discord_enqueue(db,guild,key,kind,payload,stamp=None):
@@ -73,7 +94,7 @@ class DiscordRC7Data:
             routes=db.execute("SELECT data FROM rc7_routes WHERE guild=?",(guild,)).fetchone()
             if routes and json.loads(routes[0]).get("membership_log"):
                 key=f"membership:{member}:{time.time_ns()}"
-                self._discord_enqueue(db,guild,key,"membership",payload|{"joined":joined,"present":present,
+                self._discord_enqueue(db,guild,key,"membership",payload|{"member":member,"joined":joined,"present":present,
                                                                        "stamp_ms":int(time.time()*1000)})
             return True
 

@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 from majestic.family_features import QUESTIONS, calc_bonus
 from majestic.render import event_embed, guild_style
-from majestic.service_discord import photo_format, recipients_page
+from majestic.service_discord import recipients_page
 from majestic.store import Store, registration_defaults
 from majestic.workspace import month_window
 
@@ -77,22 +77,19 @@ class FamilyFeaturesTests(unittest.TestCase):
             self.store.bonus_export(11,number,1,100,50,[],correct=True,expected=1)
         self.assertEqual(calc_bonus(10,"50",2)["each"],2)
 
-    def test_recruitment_photo_duplicate_decision_and_period(self):
+    def test_recruitment_duplicate_decision_and_period_without_attachment(self):
         answers = {q["id"]: ("20" if q["type"]=="number" else "Player") for q in QUESTIONS}
         self.store.update_settings(11,family_roles=[57],recruitment={"recruiter_roles":[56]})
         self.store.update_directory(11,[(7,"Recruiter","","",0,1),(1,"Player","","",0,1)],
                                     profiles=[(7,"Recruiter","","",{56:["Recruiter",""]},"Recruiter","")])
         self.store.recruitment_draft(11,1,QUESTIONS,answers)
-        with self.assertRaisesRegex(ValueError,"фотографию"):
-            self.store.recruitment_submit(11,1,b"","")
-        with self.assertRaises(ValueError):
-            photo_format(b"bad image","fake.png")
-        number = self.store.recruitment_submit(11,1,b"fixture","character.png")
+        number = self.store.recruitment_submit(11,1)
+        self.assertIsNone(self.store.recruitment_row(11,number)["photo"])
         self.store.recruitment_draft(11,2,QUESTIONS,answers | {"static":"020"})
         with self.assertRaisesRegex(ValueError,"Static ID"):
-            self.store.recruitment_submit(11,2,b"fixture","character.png")
+            self.store.recruitment_submit(11,2)
         self.store.recruitment_draft(12,1,QUESTIONS,answers)
-        self.store.recruitment_submit(12,1,b"fixture","character.png")
+        self.store.recruitment_submit(12,1)
         with self.assertRaises(ValueError):
             self.store.recruitment_action(11,number,7,"rejected","")
         self.store.recruitment_action(11,number,7,"interview")

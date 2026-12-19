@@ -24,7 +24,7 @@ class RecruitmentStageTests(unittest.TestCase):
     def application(self, member):
         answers = {q["id"]: str(member) if q["type"] == "number" else "Candidate" for q in QUESTIONS}
         self.store.recruitment_draft(100, member, QUESTIONS, answers)
-        return self.store.recruitment_submit(100, member, b"test", "character.png")
+        return self.store.recruitment_submit(100, member)
 
     def test_identity_attribution_periods_and_unsigned_retention(self):
         self.store.update_directory(100, [(41, "Family", "Семья", "", False, True)], profiles=[

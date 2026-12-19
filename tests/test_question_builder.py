@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 from majestic.bot import FamilyBot
 from majestic.desktop_actions import DesktopActions
-from majestic.family_features import PHOTO_QUESTION, QUESTIONS
+from majestic.family_features import QUESTIONS
 from majestic.service_discord import ServicePanel
 from majestic.store import Store
 from test_audit_scenarios import Interaction
@@ -67,12 +67,8 @@ class QuestionBuilderTests(unittest.TestCase):
             builder.remove(added)
         self.assertNotIn(added, builder.questions)
         self.assertFalse(builder.move("photo", 0))
-        last = builder.list.cards.itemAt(len(builder.questions)).widget()
-        self.assertIn(PHOTO_QUESTION["label"], last.findChild(QLabel).text())
-        self.assertFalse(last.findChildren(QPushButton))
         builder.tabs.setCurrentIndex(1)
-        self.assertTrue(any(PHOTO_QUESTION["label"] in item.text()
-                            for item in builder.tabs.widget(1).findChildren(QLabel)))
+        self.assertFalse(any("фотограф" in item.text().lower() for item in builder.findChildren(QLabel)))
         self.assertEqual(next(q for q in builder.read() if q["id"] == "age")["hint"], "Укажите полных лет")
         builder.close()
         window.close()
@@ -82,7 +78,9 @@ class QuestionBuilderTests(unittest.TestCase):
             guild = Gateway(self.store, [guild_payload(100, "Test")]).guilds[0]
             old_answers = {q["id"]: "42" if q["type"] == "number" else "Existing" for q in QUESTIONS}
             self.store.recruitment_draft(100, 95, QUESTIONS, old_answers)
-            number = self.store.recruitment_submit(100, 95, b"existing fixture", "character.png")
+            number = self.store.recruitment_submit(100,95)
+            with self.store.db() as db:
+                db.execute("UPDATE recruitment SET photo=?,filename=? WHERE id=?",(b"existing fixture","character.png",number))
             self.store.recruitment_draft(100, 96, QUESTIONS, {"nick": "Draft"})
             old_application = self.store.recruitment_row(100, number)
             updated = [dict(q) for q in QUESTIONS if q["id"] != "families"]
@@ -118,39 +116,32 @@ class QuestionBuilderTests(unittest.TestCase):
                         next_step = interaction()
                         await view.children[0].callback(next_step)
                         modal = next_step.response.send_modal.call_args.args[0]
-                self.assertIn("Ожидается фотография",step.response.send_message.call_args.kwargs["embed"].description)
-                self.assertFalse(any(b.label=="Отправить заявку" for b in step.response_view().children))
-                # Encode a fresh valid PNG through Qt for the real attachment decoder.
-                from PySide6.QtGui import QImage
-                image = QImage(8, 8, QImage.Format.Format_RGB32)
-                image.fill(0xff335577)
-                file = Path(self.store.path).with_suffix(".png")
-                self.assertTrue(image.save(str(file)))
-                png = file.read_bytes()
-                photo = SimpleNamespace(size=len(png), filename="avatar.png", read=AsyncMock(return_value=png))
-                channel = SimpleNamespace(id=110, history=lambda **kw: no_messages(),
-                                          send=AsyncMock(return_value=SimpleNamespace(id=777)))
+                preview=step.response.send_message.call_args.kwargs
+                self.assertIn("Готова к отправке",preview["embed"].description)
+                self.assertTrue(preview["ephemeral"])
+                self.assertNotIn("thumbnail",preview["embed"].to_dict())
+                self.assertEqual([button.label for button in preview["view"].children],
+                                 ["Отправить заявку","Изменить анкету","Отмена"])
+                edited=interaction()
+                await preview["view"].children[1].callback(edited)
+                edit_modal=edited.response.send_modal.call_args.args[0]
+                for index,field in zip(edit_modal.step,edit_modal.children):
+                    field._value="44" if updated[index]["id"]=="age" else field.default or ""
+                saved=interaction()
+                await edit_modal.on_submit(saved)
                 async def no_messages():
                     for message in ():
                         yield message
-                upload = interaction()
-                with patch("majestic.service_discord.review_channel", new=AsyncMock(return_value=channel)), patch.object(
-                        type(guild), "filesize_limit", new=8 * 1024 * 1024):
-                    choose = interaction()
-                    await next(b for b in step.response_view().children if b.label=="Прикрепить фото").callback(choose)
-                    upload_modal = choose.response.send_modal.call_args.args[0]
-                    with patch.object(type(upload_modal.image.component), "values", new_callable=lambda: property(lambda _: [photo])):
-                        await upload_modal.on_submit(upload)
-                    self.assertIsNone(reopened.recruitment_row(100,number+1))
-                    preview=upload.followup.send.call_args.kwargs
-                    self.assertIn("Готова к отправке",preview["embed"].description)
-                    send=next(b for b in preview["view"].children if b.label=="Отправить заявку")
-                    await send.callback(interaction())
-                sent = channel.send.call_args.kwargs
-                self.assertEqual(sent["file"].filename, "character.png")
-                self.assertTrue(upload.followup.send.call_args.kwargs["ephemeral"])
-                new = reopened.recruitment_row(100, number + 1)
-                self.assertEqual(json.loads(new["questions"]), updated)
-                self.assertEqual(new["photo"], png)
+                channel=SimpleNamespace(id=110,history=lambda **kw:no_messages(),
+                                        send=AsyncMock(return_value=SimpleNamespace(id=777)))
+                current=saved.response.send_message.call_args.kwargs["view"]
+                with patch("majestic.service_discord.review_channel",new=AsyncMock(return_value=channel)):
+                    await current.children[0].callback(interaction())
+                self.assertNotIn("file",channel.send.call_args.kwargs)
+                self.assertNotIn("thumbnail",channel.send.call_args.kwargs["embed"].to_dict())
+                new=reopened.recruitment_row(100,number+1)
+                self.assertEqual(json.loads(new["questions"]),updated)
+                self.assertEqual(json.loads(new["answers"])["age"],"44")
+                self.assertIsNone(new["photo"])
                 self.assertEqual(new["message"], 777)
         asyncio.run(run())

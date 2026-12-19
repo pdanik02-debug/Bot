@@ -5,7 +5,6 @@ import time
 from decimal import Decimal, InvalidOperation
 
 QUESTIONS_PER_STEP = 5
-PHOTO_QUESTION = {"id": "photo", "label": "Фотография игрового персонажа", "type": "image", "required": True}
 
 QUESTIONS = [
     {"id": key, "label": label, "required": required, "type": kind, "hint": ""}
@@ -31,6 +30,10 @@ def calc_bonus(profit, percent, count):
     fund = Decimal(profit)*percent/100
     each = int(fund/count)
     return {"profit":profit,"percent":str(percent),"fund":str(fund),"each":each,"total":each*count,"rest":profit-each*count}
+
+
+def recruitment_questions(items):
+    return [item for item in items if item.get("id") != "photo" and item.get("type") != "image"]
 
 
 def validate_questions(items):
@@ -237,6 +240,7 @@ class FamilyFeatures:
             if questions is not None or answers is not None:
                 db.execute("BEGIN IMMEDIATE")
             if questions is not None:
+                questions=recruitment_questions(questions)
                 db.execute("""INSERT OR IGNORE INTO recruitment_drafts(guild,member,questions,answers,draft_key)
                     VALUES(?,?,?,'{}',lower(hex(randomblob(16))))""", (guild, member, json.dumps(questions)))
             row = db.execute("SELECT * FROM recruitment_drafts WHERE guild=? AND member=?", (guild, member)).fetchone()
@@ -250,8 +254,16 @@ class FamilyFeatures:
                 revision += 1
                 db.execute("UPDATE recruitment_drafts SET answers=?,revision=? WHERE guild=? AND member=?",
                            (json.dumps(data), revision, guild, member))
-            result = json.loads(row["questions"]), data
+            result = recruitment_questions(json.loads(row["questions"])), data
             return (*result, (row["draft_key"], revision)) if versioned else result
+
+    @staticmethod
+    def _finish_recruitment_draft(db, row):
+        # Old draft attachments have an ON DELETE CASCADE constraint.
+        db.execute("""INSERT OR IGNORE INTO rc8_legacy_draft_attachments
+            SELECT guild, member, ?, photo, filename FROM rc3_recruitment_photo
+            WHERE guild=? AND member=?""", (row["draft_key"],row["guild"],row["member"]))
+        db.execute("DELETE FROM recruitment_drafts WHERE guild=? AND member=?", (row["guild"],row["member"]))
 
     def cancel_recruitment_draft(self,guild,member,expected):
         if expected is None:
@@ -260,26 +272,20 @@ class FamilyFeatures:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT * FROM recruitment_drafts WHERE guild=? AND member=?",(guild,member)).fetchone()
             self._check_draft_version(row,expected)
-            db.execute("DELETE FROM rc3_recruitment_photo WHERE guild=? AND member=?",(guild,member))
-            db.execute("DELETE FROM recruitment_drafts WHERE guild=? AND member=?",(guild,member))
+            self._finish_recruitment_draft(db,row)
             self._log(db,guild,None,member,"Кандидат отменил черновик анкеты")
 
-    def recruitment_submit(self, guild, member, photo=None, filename=None, *, expected=None):
+    def recruitment_submit(self, guild, member, *, expected=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT * FROM recruitment_drafts WHERE guild=? AND member=?",(guild,member)).fetchone()
             self._check_draft_version(row, expected)
-            if photo is None:
-                attachment=db.execute("SELECT photo,filename FROM rc3_recruitment_photo WHERE guild=? AND member=?",
-                                      (guild,member)).fetchone()
-                if attachment:
-                    photo,filename=attachment
-            if not row or not photo:
-                raise ValueError("Сначала заполните анкету и прикрепите фотографию персонажа.")
+            if not row:
+                raise ValueError("Сначала заполните анкету.")
             answers=json.loads(row["answers"])
-            questions = json.loads(row["questions"])
+            questions=recruitment_questions(json.loads(row["questions"]))
             if any(q["id"] not in answers for q in questions):
-                raise ValueError("Сначала пройдите все шаги анкеты, затем прикрепите фотографию.")
+                raise ValueError("Сначала пройдите все шаги анкеты.")
             if any(q["required"] and not answers.get(q["id"]) for q in questions):
                 raise ValueError("Заполните все обязательные вопросы.")
             for question in questions:
@@ -291,10 +297,10 @@ class FamilyFeatures:
                 raise ValueError("Ник и Static ID вместе должны помещаться в 32 символа.")
             static=answers["static"].lstrip("0") or "0"
             self._require_available_recruitment_static(db,guild,member,static)
-            number=db.execute("""INSERT INTO recruitment(guild,member,static,nick,questions,answers,photo,filename,status,created)
-                VALUES(?,?,?,?,?,?,?,?,'pending',?) RETURNING id""",(guild,member,static,answers["nick"],
-                row["questions"],row["answers"],photo,filename,int(time.time()))).fetchone()[0]
-            db.execute("DELETE FROM recruitment_drafts WHERE guild=? AND member=?",(guild,member))
+            number=db.execute("""INSERT INTO recruitment(guild,member,static,nick,questions,answers,status,created)
+                VALUES(?,?,?,?,?,?,'pending',?) RETURNING id""",(guild,member,static,answers["nick"],
+                json.dumps(questions),json.dumps({q["id"]:answers[q["id"]] for q in questions}),int(time.time()))).fetchone()[0]
+            self._finish_recruitment_draft(db,row)
             self._log(db,guild,None,member,f"Подана заявка №{number}")
             return number
 
@@ -375,6 +381,13 @@ class FamilyFeatures:
         with self.db() as db:
             return [(row[0],row[1]) for row in db.execute(
                 "SELECT guild,id FROM rc6_visible_recruitment WHERE needs_sync=1 ORDER BY id LIMIT 20")]
+
+    def queue_text_recruitment_cards(self,guild):
+        with self.db() as db:
+            db.execute("""UPDATE recruitment SET needs_sync=1 WHERE id IN (
+                SELECT r.id FROM rc6_visible_recruitment r LEFT JOIN application_lifecycle l ON l.application=r.id
+                WHERE r.guild=? AND r.message IS NOT NULL AND r.channel IS NOT NULL
+                  AND length(r.photo)>0 AND COALESCE(l.deleted,0)=0)""",(guild,))
 
     def recruitment_message(self,guild,number,channel,message):
         with self.db() as db:

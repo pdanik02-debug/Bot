@@ -48,7 +48,7 @@ async def check(source,folder,source_version):
     old(SEED,database)
     original=json.loads(old(SEED,database,"inspect"))
     routes={}
-    if source_version=="4.1.0-rc.7":
+    if source_version in ("4.1.0-rc.7","4.1.0-rc.8"):
         routes={"membership_log":112,"recruitment_log":113}
         old("""import sys
 from pathlib import Path

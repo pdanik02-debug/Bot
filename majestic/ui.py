@@ -2665,6 +2665,7 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
         return list(widget.selected)
 
     def setup_channels(self):
+        from .discord_logs import LOG_CHANNELS
         body = self.bodies["Каналы и права"]
         self.server_title = label("—", "muted")
         body.addWidget(self.server_title)
@@ -2708,6 +2709,16 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
         actions.addWidget(self.button("Проверить права",self.check_permissions),1)
         actions.addWidget(self.button("Сохранить",self.save_channels,True),1)
         service_box.addWidget(self.button("Опубликовать Family Hub",self.publish_family_hub))
+        self.log_channels={}
+        for key,title in LOG_CHANNELS.items():
+            service_box.addWidget(label(title))
+            picker=self.log_channels[key]=self.combo([])
+            picker.setAccessibleName(title)
+            service_box.addWidget(picker)
+        self.log_route_note=label("Пустой выбор отключает соответствующий журнал.","muted")
+        service_box.addWidget(self.log_route_note)
+        service_box.addWidget(self.button("Проверить права журналов",lambda:self.configure_log_routes(save=False)))
+        service_box.addWidget(self.button("Сохранить каналы логов",lambda:self.configure_log_routes(save=True)))
         service_box.addStretch()
         self.role_forms = QFormLayout()
         self.role_forms.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -2936,6 +2947,7 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
         self._channel_guild = guild
         inventory = self.inventory.get(guild, {})
         settings = self.store.settings(guild)
+        self.fill_log_channels(guild,inventory,same)
         for key, picker in self.channels.items():
             blocker = QSignalBlocker(picker)
             picker.clear()
@@ -2968,6 +2980,57 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
             item.setAccessibleName(title)
             self.role_pickers[key] = item
             self.role_forms.addRow(title, item)
+
+    def fill_log_channels(self,guild,inventory,same):
+        from .discord_logs import LOG_CHANNELS
+        current={key:picker.currentData() or 0 for key,picker in self.log_channels.items()}
+        previous=getattr(self,"log_route_baseline",{})
+        edited=same and any(value!=previous.get(key,0) for key,value in current.items())
+        if not edited:
+            self.log_route_baseline=(inventory.get("log_routes",{}) if isinstance(self.store,RemoteStore) else
+                                     self.store.discord_routes(guild))
+            current=self.log_route_baseline
+        missing=[]
+        groups=inventory.get("channel_groups",{})
+        for key,picker in self.log_channels.items():
+            with QSignalBlocker(picker):
+                picker.clear()
+                picker.addItem("Не используется",0)
+                for identifier,name,*_ in inventory.get("channels",[]):
+                    group=groups.get(identifier)
+                    picker.addItem(f"{group} / #{name}" if group else f"#{name}",identifier)
+                configured=current.get(key,0)
+                if configured and picker.findData(configured)<0:
+                    picker.addItem(f"Недоступный канал · ID {configured}",configured)
+                    picker.model().item(picker.count()-1).setEnabled(False)
+                    missing.append(LOG_CHANNELS[key])
+                picker.setCurrentIndex(picker.findData(configured))
+        self.log_route_note.setText(
+            f"{', '.join(missing)}: канал недоступен. Проверьте права бота или выберите другой канал."
+            if missing else "Пустой выбор отключает соответствующий журнал.")
+
+    def configure_log_routes(self,*,save):
+        guild=self.current_guild()
+        if not guild or not self.inventory.get(guild,{}).get("available") or self.status!="Подключён":
+            self.log_route_note.setText("Подключите бота и выберите доступный Discord-сервер.")
+            return
+        selected={key:picker.currentData() or 0 for key,picker in self.log_channels.items()}
+        def complete(result):
+            if guild!=self.current_guild():
+                return
+            if save:
+                self.log_route_baseline=result
+                self.inventory[guild]["log_routes"]=result
+                self.log_route_note.setText("Каналы логов сохранены.")
+            else:
+                self.log_route_note.setText("\n".join(result) or (
+                    "Права журналов проверены." if any(selected.values()) else "Оба журнала отключены."))
+        def failed(message):
+            if guild==self.current_guild():
+                self.log_route_note.setText(message)
+        expected=dict(self.log_route_baseline)
+        self.network(lambda worker:worker.save_log_routes(guild,expected,selected) if save else
+                     worker.check_log_routes(guild,selected),complete,failed,operation="Каналы журналов Discord")
 
     def channel_values(self):
         if any(item.currentText() != item.itemText(item.currentIndex()) for item in self.channels.values()):

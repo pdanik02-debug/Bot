@@ -148,7 +148,7 @@ class RC5Tests(unittest.TestCase):
     def test_manual_recruitment_acceptance_is_durable(self):
         answers={question["id"]:"5678" if question["type"]=="number" else "Тест" for question in QUESTIONS}
         self.db.recruitment_draft(100,2,QUESTIONS,answers)
-        application=self.db.recruitment_submit(100,2,b"isolated","test.png")
+        application=self.db.recruitment_submit(100,2)
         self.assertEqual(self.db.accept_recruitment_by_membership(200,[2]),[])
         self.assertEqual(self.db.accept_recruitment_by_membership(100,[2]),[application])
         self.assertEqual(Store(self.path).accept_recruitment_by_membership(100,[2]),[])

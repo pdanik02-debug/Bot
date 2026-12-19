@@ -34,6 +34,10 @@ def capture(folder,width=1280,height=820,*,rc6=False,rc8=False):
         directory = Path(local)
         store = Store(directory / "garpi.sqlite3")
         store.update_settings(11, family_roles=[101,102])
+        log_inventory=[]
+        if rc8:
+            store.save_discord_routes(11,1,{},{"membership_log":221,"recruitment_log":222})
+            log_inventory=[(221,"логи-входа",True,[]),(222,"логи-рекрутинга",True,[])]
         store.update_directory(11, [(member, f"Игрок {member}", "Участник", "", member <= 2)
                                     for member in range(1,13)])
         for title, kind, limit, count, offset in (("БАНК · тест", "regular", 20, 12, 3600),
@@ -50,7 +54,7 @@ def capture(folder,width=1280,height=820,*,rc6=False,rc8=False):
         window.show()
         window.resize(width,height)
         window.receive_inventory([{"id": 11, "name": "Тестовый сервер", "available": True,
-                                   "channels": [], "voice": [], "roles": []}])
+                                   "channels": log_inventory, "voice": [], "roles": []}])
         for name, page in PAGES:
             window.go(page)
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -69,7 +73,7 @@ def capture(folder,width=1280,height=820,*,rc6=False,rc8=False):
         store.update_settings(11, family_roles=[101,102], finance={"channel": 220, "roles": [101], "exclude_roles": [103]})
         window._channel_guild = None
         window.receive_inventory([{"id": 11, "name": "Тестовый сервер", "available": True,
-                                   "channels": [(220, "выплаты", True, [])], "voice": [], "roles": roles,
+                                   "channels": [(220, "выплаты", True, []),*log_inventory], "voice": [], "roles": roles,
                                    "channel_groups": {220: "Финансы"}, "role_colors": {101: "#ff5365", 102: "#72dba0"}}])
         window.go("Каналы и права")
 
@@ -94,7 +98,7 @@ def capture(folder,width=1280,height=820,*,rc6=False,rc8=False):
             from majestic.family_features import QUESTIONS
             answers={q["id"]:"123456" if q["type"]=="number" else "Кандидат TEST" for q in QUESTIONS}
             store.recruitment_draft(11,50,QUESTIONS,answers)
-            application=store.recruitment_submit(11,50,b"offline-fixture","candidate.png")
+            application=store.recruitment_submit(11,50)
             window.go("Рекрутинг")
             app.processEvents()
             if not window.grab().save(str(folder/"25-recruitment-with-application.png")):

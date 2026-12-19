@@ -53,7 +53,7 @@ class ReleaseTests(unittest.TestCase):
     def application(self,member):
         answers={q["id"]:str(member+1000) if q["type"]=="number" else "Тест" for q in QUESTIONS}
         self.db.recruitment_draft(101,member,QUESTIONS,answers)
-        return self.db.recruitment_submit(101,member,b"photo","player.png")
+        return self.db.recruitment_submit(101,member)
 
     def prepare(self,guild=101):
         plan=self.db.statistics_reset_plan(guild,"all")

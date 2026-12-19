@@ -79,7 +79,7 @@ def digest(path):
 def database_generation(database):
     with closing(sqlite3.connect(database.resolve().as_uri()+"?mode=ro",uri=True)) as connection:
         tables={name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    for generation, table in ((7,"rc7_routes"),(6,"rc6_archived_events"),
+    for generation, table in ((8,"rc8_legacy_draft_attachments"),(7,"rc7_routes"),(6,"rc6_archived_events"),
                               (5,"rc5_stat_resets"),(4,"rc4_settlements")):
         if table in tables:
             return generation
@@ -88,7 +88,10 @@ def database_generation(database):
 
 def release_generation(tag):
     major_minor, _, candidate=tag.partition("-rc.")
-    return min(7,max(3,int(candidate))) if major_minor=="v4.1.0" else 3
+    if major_minor!="v4.1.0":
+        return 3
+    number=int(candidate)
+    return 8 if number>=9 else min(7,max(3,number))
 
 
 class GithubRedirect(urllib.request.HTTPRedirectHandler):
