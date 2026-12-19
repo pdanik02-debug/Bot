@@ -147,6 +147,12 @@ class DesktopActions:
         owner,_=await self.operator(guild,administrator=True)
         await self.bot.call("edit_recruitment_static",guild.id,number,owner.id,value,expected)
 
+    async def edit_recruitment_identity(self,guild_id,number,nickname,static,expected_nick,expected_static):
+        guild=self.resolve_guild(guild_id)
+        owner,_=await self.operator(guild,administrator=True)
+        await self.bot.call("edit_recruitment_identity",guild.id,number,owner.id,nickname,static,expected_static,
+                            expected_nick=expected_nick)
+
     async def change_family_roles(self, guild_id, member_id, baseline, selected):
         guild = self.resolve_guild(guild_id)
         operator, _ = await self.operator(guild, administrator=True)

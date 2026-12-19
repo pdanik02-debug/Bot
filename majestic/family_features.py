@@ -5,6 +5,7 @@ import time
 from decimal import Decimal, InvalidOperation
 
 QUESTIONS_PER_STEP = 5
+RECRUITMENT_EDITABLE_STATUSES = ("pending", "interview", "accepted")
 
 QUESTIONS = [
     {"id": key, "label": label, "required": required, "type": kind, "hint": ""}
@@ -305,41 +306,61 @@ class FamilyFeatures:
             return number
 
     @staticmethod
-    def _require_available_recruitment_static(db,guild,member,static,exclude=0):
+    def _require_available_recruitment_static(db,guild,member,static,*,editing=False):
+        if not editing and db.execute("""SELECT 1 FROM rc6_visible_recruitment
+                WHERE guild=? AND member=? AND status IN ('pending','interview','processing')""",
+                (guild,member)).fetchone():
+            raise ValueError("У вас уже есть активная заявка.")
         if db.execute("""SELECT 1 FROM discord_profiles p WHERE guild=? AND member<>? AND static_id<>''
                          AND COALESCE(NULLIF(ltrim(static_id,'0'),''),'0')=?
                          AND NOT EXISTS(SELECT 1 FROM recruitment_departed d WHERE d.guild=p.guild AND d.member=p.member)""",
                       (guild, member, static)).fetchone():
-            raise ValueError("Этот Static ID уже используется на сервере.")
-        if db.execute("""SELECT 1 FROM rc6_visible_recruitment r WHERE r.guild=? AND r.id<>? AND (
-                r.status IN ('pending','interview','processing') AND (r.member=? OR r.static=?) OR
-                r.status='accepted' AND r.static=? AND EXISTS(
+            raise ValueError("Этот Static ID уже используется другим участником.")
+        if db.execute("""SELECT 1 FROM rc6_visible_recruitment r WHERE r.guild=? AND r.member<>?
+                AND COALESCE(NULLIF(ltrim(r.static,'0'),''),'0')=? AND (
+                r.status IN ('pending','interview','processing') OR
+                r.status='accepted' AND EXISTS(
                     SELECT 1 FROM discord_profiles p JOIN settings s USING(guild)
                     JOIN json_each(p.roles) actual JOIN json_each(s.data,'$.family_roles') family
                     WHERE p.guild=r.guild AND p.member=r.member AND CAST(actual.key AS INTEGER)=family.value
                     AND NOT EXISTS(SELECT 1 FROM recruitment_departed d WHERE d.guild=p.guild AND d.member=p.member)))""",
-                      (guild,exclude,member,static,static)).fetchone():
-            raise ValueError("Уже есть активная заявка или этот Static ID занят.")
+                      (guild,member,static)).fetchone():
+            raise ValueError("Этот Static ID уже указан в заявке другого участника.")
 
     def edit_recruitment_static(self,guild,number,actor,value,expected):
+        self.edit_recruitment_identity(guild,number,actor,None,value,expected)
+
+    def edit_recruitment_identity(self,guild,number,actor,nickname,value,expected,*,expected_nick=None,self_edit=False):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            row=db.execute("""SELECT member,nick,static,answers FROM rc6_visible_recruitment
-                WHERE guild=? AND id=? AND status IN ('pending','interview')""",(guild,number)).fetchone()
-            if not row or row["static"]!=expected:
+            row=db.execute("""SELECT r.member,r.nick,r.static,r.answers,r.status FROM rc6_visible_recruitment r
+                LEFT JOIN application_lifecycle l ON l.application=r.id
+                WHERE r.guild=? AND r.id=? AND COALESCE(l.deleted,0)=0""",(guild,number)).fetchone()
+            if not row or (self_edit and row["member"]!=actor):
+                raise ValueError("Заявка недоступна.")
+            if row["status"] not in RECRUITMENT_EDITABLE_STATUSES:
+                raise ValueError("Редактирование недоступно для текущего статуса заявки.")
+            if row["static"]!=expected or (expected_nick is not None and row["nick"]!=expected_nick):
                 raise ValueError("Заявка изменилась. Откройте её заново.")
+            if not isinstance(value,str) or (nickname is not None and not isinstance(nickname,str)):
+                raise ValueError("Введите игровой ник и числовой Static ID.")
+            nickname=row["nick"] if nickname is None else nickname.strip()
+            if not nickname or any(character in nickname for character in "|\r\n"):
+                raise ValueError("Введите игровой ник без разделителя |.")
             value=value.strip()
-            if not value.isascii() or not value.isdecimal() or len(f"{row['nick']} | {value}")>32:
+            if not value.isascii() or not value.isdecimal() or len(f"{nickname} | {value}")>32:
                 raise ValueError("Введите Static ID цифрами. Ник и Static ID вместе — до 32 символов.")
             static=value.lstrip("0") or "0"
-            if static==row["static"]:
+            self._require_available_recruitment_static(db,guild,row["member"],static,editing=True)
+            if (nickname,static)==(row["nick"],row["static"]):
                 return
-            self._require_available_recruitment_static(db,guild,row["member"],static,exclude=number)
             answers=json.loads(row["answers"])
-            answers["static"]=static
-            db.execute("UPDATE recruitment SET static=?,answers=?,needs_sync=1 WHERE guild=? AND id=?",
-                       (static,json.dumps(answers,ensure_ascii=False),guild,number))
-            self._log(db,guild,None,actor,f"Заявка №{number} · Static ID {expected} → {static}")
+            answers.update(nick=nickname,static=static)
+            db.execute("""UPDATE recruitment SET nick=?,static=?,answers=?,
+                needs_sync=CASE WHEN status<>'accepted' OR (channel AND message) THEN 1 ELSE needs_sync END
+                WHERE guild=? AND id=?""",(nickname,static,json.dumps(answers,ensure_ascii=False),guild,number))
+            action=(f"Static ID {expected} → {static}" if static!=expected else "Изменён игровой ник")
+            self._log(db,guild,None,actor,f"Заявка №{number} · {action}")
 
     def recruitment_row(self,guild,number):
         with self.db() as db:

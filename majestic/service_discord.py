@@ -11,7 +11,7 @@ from discord import app_commands
 from .bot import QUIET
 from .channels import configured_text_channel
 from .control import SafeModal, SafeView, ConfirmView, add_button, card, reply
-from .family_features import QUESTIONS, QUESTIONS_PER_STEP, recruitment_questions
+from .family_features import RECRUITMENT_EDITABLE_STATUSES, QUESTIONS, QUESTIONS_PER_STEP, recruitment_questions
 
 from .control import wizard_reply
 
@@ -502,12 +502,40 @@ async def application_status(bot,interaction):
                 await wizard_reply(current,None,ConfirmView(member,cancel,private_update=True),
                                    embed=card("Отмена заявки","Отменить отправленную заявку?"))
             add_button(view,"Отменить заявку",confirm_cancel)
+        if latest["status"] in RECRUITMENT_EDITABLE_STATUSES:
+            async def edit(current):
+                await check(current)
+                await current.response.send_modal(ApplicationIdentityForm(bot,guild,member,latest))
+            add_button(view,"Изменить анкету",edit)
     if not latest or latest["status"] in ("accepted","rejected"):
         async def restart(current):
             await check(current)
             await start_application(bot,current)
         add_button(view,"Подать заявку",restart,discord.ButtonStyle.primary)
     await wizard_reply(interaction,None,view,embed=embed)
+
+
+class ApplicationIdentityForm(SafeModal,title="Изменить анкету"):
+    def __init__(self,bot,guild,member,application):
+        super().__init__()
+        self.bot,self.guild,self.member=bot,guild,member
+        self.application=application
+        self.nickname=discord.ui.TextInput(label="Игровой ник",default=application["nick"],max_length=28)
+        self.static=discord.ui.TextInput(label="Static ID",default=application["static"],max_length=32)
+        self.add_item(self.nickname)
+        self.add_item(self.static)
+
+    async def on_submit(self,interaction):
+        if (interaction.guild_id,interaction.user.id)!=(self.guild,self.member):
+            raise ValueError("Откройте собственную анкету.")
+        await self.bot.require_guild(self.guild)
+        from .discord_response import acknowledge, committed
+        await acknowledge(interaction,update=True)
+        row=self.application
+        await self.bot.call("edit_recruitment_identity",self.guild,row["id"],self.member,
+                            self.nickname.value,self.static.value,row["static"],expected_nick=row["nick"],self_edit=True)
+        committed(interaction)
+        await application_status(self.bot,interaction)
 
 
 async def application_preview(bot,interaction,version,page=0):

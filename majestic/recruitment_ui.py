@@ -9,7 +9,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QDateEdit, QFileDialog, QGridLayout, QInputDialog, QLabel, QLineEdit,
                               QTabWidget, QVBoxLayout, QWidget)
 
-from .family_features import recruitment_questions
+from .family_features import RECRUITMENT_EDITABLE_STATUSES, recruitment_questions
 from .compact_stats import CompactTrend, RoundAvatar
 from .recruitment_stats import UNKNOWN, ratio, statistics_csv
 from .workspace import date_bounds, month_window
@@ -344,19 +344,20 @@ class RecruitmentPages:
             button.setEnabled(self.status == "Подключён")
             footer.addWidget(button, index//2, index % 2)
         index = len(actions)
-        if row["status"] in ("pending","interview"):
-            def edit_static():
-                editor,fields=self.form_dialog("Static ID заявки",size=(530,250))
-                field=QLineEdit(row["static"])
-                field.setMaxLength(32)
-                fields.addRow("Static ID",field)
+        if row["status"] in RECRUITMENT_EDITABLE_STATUSES:
+            def edit_identity():
+                editor,fields=self.form_dialog("Изменить анкету",size=(530,280))
+                nickname=QLineEdit(row["nick"],maxLength=28)
+                static=QLineEdit(row["static"],maxLength=32)
+                fields.addRow("Игровой ник",nickname)
+                fields.addRow("Static ID",static)
                 self.buttons(editor,fields,ok="Сохранить")
                 if not editor.exec():
                     return
                 def saved(_):
                     dialog.accept()
                     self.refresh()
-                    self.statusBar().showMessage("Static ID сохранён",10000)
+                    self.statusBar().showMessage("Данные анкеты сохранены",10000)
                 def reopen(error):
                     self.warn(error)
                     self.job_continuation=edit_again
@@ -364,10 +365,11 @@ class RecruitmentPages:
                     if editor.exec():
                         save()
                 def save():
-                    self.network(lambda worker:worker.edit_recruitment_static(guild,number,field.text(),row["static"]),
-                                 saved,reopen,operation="Static ID заявки")
+                    identity=(nickname.text(),static.text(),row["nick"],row["static"])
+                    self.network(lambda worker:worker.edit_recruitment_identity(guild,number,*identity),
+                                 saved,reopen,operation="Редактирование анкеты")
                 save()
-            button=self.button("Изменить Static ID",edit_static)
+            button=self.button("Изменить анкету",edit_identity)
             button.setEnabled(self.status=="Подключён")
             footer.addWidget(button,index//2,index%2)
             index+=1
