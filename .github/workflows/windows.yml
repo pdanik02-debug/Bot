@@ -365,7 +365,8 @@ jobs:
           /tmp/cramer-headless/bin/python scripts/check_41_rc7_upgrade.py "$previous" 4.1.0-rc.9 > rc9-to-rc10-results.json
           npm install --prefix "$RUNNER_TEMP/cramer-visuals" playwright@1.62.1
           NODE_PATH="$RUNNER_TEMP/cramer-visuals/node_modules" /tmp/cramer-headless/bin/python scripts/capture_41_rc10.py discord-visuals
-          sha256sum discord-visuals/CramerHelper-RC10-Discord-Screenshots.zip | sed 's@discord-visuals/@@' > SHA256SUMS-Discord.txt
+          mv discord-visuals/CramerHelper-RC10-Discord-Screenshots.zip .
+          sha256sum CramerHelper-RC10-Discord-Screenshots.zip > SHA256SUMS-Discord.txt
       - name: Проверить systemd staging и зашифрованное восстановление на Ubuntu
         if: startsWith(github.ref, 'refs/tags/v4.1.') || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset'
         env:
@@ -399,7 +400,7 @@ jobs:
             rc8-upgrade-results.json
             rc*-to-rc9-results.json
             rc9-to-rc10-results.json
-            discord-visuals/CramerHelper-RC10-Discord-Screenshots.zip
+            CramerHelper-RC10-Discord-Screenshots.zip
             SHA256SUMS-Discord.txt
             rc4-load-baseline.json
 
