@@ -7,8 +7,14 @@ from .control import SafeView, add_button, card, wizard_reply
 
 
 def events_text(rows):
-    return "\n".join(f"{discord.utils.escape_markdown(row['title'])[:100]} · <t:{row['starts']}:f> · "
-                     f"{row['registered']}/{row['capacity']}" for row in rows) or "Ближайших мероприятий нет."
+    return "\n".join(f"**{discord.utils.escape_markdown(row['title'])[:100]}**\n<t:{row['starts']}:f> • "
+                     + (f"Состав {row['registered']}/{row['capacity']}" if row.get("event_type")=="capt"
+                        else f"Записано {row['registered']}") for row in rows) or "Ближайших мероприятий нет."
+
+
+def kills_text(count):
+    word="убийство" if count%10==1 and count%100!=11 else "убийства" if 2<=count%10<=4 and not 12<=count%100<=14 else "убийств"
+    return f"{count} {word}"
 
 
 async def hub_embed(bot,guild):
@@ -18,21 +24,23 @@ async def hub_embed(bot,guild):
     summary = await bot.call("capt_statistics",guild.id,start,end)
     upcoming = await bot.call("hub_events",guild.id,int(time.time()))
     leaders = await bot.call("family_rating",guild.id,start,end,"kills")
-    online = "Нет данных"
-    if bot.intents.presences and guild.chunked and not guild.unavailable:
-        family = {row["member"] for row in people}
-        online = str(sum(m.id in family and not m.bot and m.status!=discord.Status.offline for m in guild.members))
-    embed = card("FAMILY HUB","Информационный центр семьи")
-    embed.color=discord.Color(0xB92343)
-    for name,value in (("👥 Состав семьи",len(people)),("🟢 В сети Discord",online),
-                       ("🏆 Победы за неделю",summary["win"]),("⚔ Капты за неделю",sum(summary[key] for key in ("win","loss","unknown")))):
-        embed.add_field(name=name,value=str(value))
+    wins,losses=summary["win"],summary["loss"]
+    known=wins+losses
+    embed=discord.Embed(title="CRAMER | FAMILY HUB",description="Информационный центр семьи",colour=0xb51e38)
+    for name,value in (("👥 Состав семьи",len(people)),("⚔️ Капты за неделю",known+summary["unknown"]),
+                       ("🏆 Процент побед",f"{wins/known:.0%}" if known else "—")):
+        embed.add_field(name=name,value=f"**{value}**")
+    blocks=round(10*wins/known) if known else 0
+    results=f"🟢 Победы — {wins}  •  🔴 Поражения — {losses}"
+    if known:
+        results+="\n"+"🟩"*blocks+"🟥"*(10-blocks)
+    embed.add_field(name="Результаты недели",value=results,inline=False)
     embed.add_field(name="📅 Ближайшие мероприятия",value=events_text(upcoming),inline=False)
     medals=("🥇","🥈","🥉")
     embed.add_field(name="🔥 Лучшие игроки недели",value="\n".join(
-        f"{medal} {discord.utils.escape_markdown(row['nickname'])[:80]} · {row['score']} киллов"
+        f"{medal} {discord.utils.escape_markdown(row['nickname'])[:80]} • **{kills_text(row['score'])}**"
         for medal,row in zip(medals,leaders)) or "Пока нет результатов.",inline=False)
-    embed.set_footer(text="Обновляется автоматически")
+    embed.set_footer(text="CRAMER FAMILY • Обновляется автоматически")
     return embed
 
 
@@ -53,20 +61,18 @@ def hub_view(bot, *, persistent=True, context=None):
                 return await profile(bot,interaction,guild,actor,actor,hub=True)
             if name=="top":
                 return await rating(bot,interaction,guild,actor,metric="kills",hub=True)
-            people=await bot.call("directory",guild)
             if name=="paid":
-                if not any(row["member"]==actor for row in people):
-                    raise ValueError("Профиль отсутствует в составе семьи.")
-                regular,capt,manual=await bot.call("personal_paid",guild,actor)
-                result=f"МП · {regular:,} $\nКапты · {capt:,} $\nКалькулятор · {manual:,} $"
-            elif name=="events":
+                from .personal_finance import show_payments
+                return await show_payments(bot,interaction,guild,actor)
+            people=await bot.call("directory",guild)
+            if name=="events":
                 result=events_text(await bot.call("hub_events",guild,int(time.time())))
             else:
                 names=[discord.utils.escape_markdown(row["nickname"] or row["name"])[:65] for row in people[:30]]
                 result=f"Участников: {len(people)}\n"+"\n".join(names)
                 if len(people)>30:
                     result+="\nПервые 30 по алфавиту."
-            title_map={"paid":"МОИ ВЫПЛАТЫ","events":"МЕРОПРИЯТИЯ","family":"СОСТАВ СЕМЬИ"}
+            title_map={"events":"МЕРОПРИЯТИЯ","family":"СОСТАВ СЕМЬИ"}
             back_view=SafeView(timeout=900)
             async def back(current):
                 if (current.guild_id,current.user.id)!=(guild,actor):

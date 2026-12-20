@@ -161,8 +161,9 @@ class RC5Tests(unittest.TestCase):
             async with FamilyBot(self.db) as bot:
                 guild=SimpleNamespace(id=100,name="TEST",chunked=False,unavailable=False)
                 hub=await hub_embed(bot,guild)
-                self.assertEqual(hub.title,"FAMILY HUB")
-                self.assertIn(("🟢 В сети Discord","Нет данных"),[(part.name,part.value) for part in hub.fields])
+                self.assertEqual(hub.title,"CRAMER | FAMILY HUB")
+                self.assertNotIn("В сети",str(hub.to_dict()))
+                self.assertEqual(hub.fields[2].value,"**—**")
                 self.assertEqual(len(hub_view(bot).children),5)
                 self.assertTrue(hub_view(bot).is_persistent())
                 self.assertNotIn("Выплачено",str(hub.to_dict()))

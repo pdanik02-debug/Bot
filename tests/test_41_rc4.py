@@ -29,21 +29,21 @@ class RC4Tests(TestCase):
         for delay in (5,10):
             event=self.event(minutes=delay,capacity=2)
             self.assertEqual(self.db.lineup(event),[])
-            self.assertEqual(self.db.auto_close(self.now+60),[])
-            self.db.signup(event,1,"One",[20],now=self.now+61)
-            self.db.signup(event,2,"Two",[20],now=self.now+62,added_by=4)
+            self.assertEqual(self.db.auto_close(self.now),[])
+            self.db.signup(event,1,"One",[20],now=self.now+1)
+            self.db.signup(event,2,"Two",[20],now=self.now+2,added_by=4)
             self.assertTrue(self.db.lineup(event)[0]["present"])
-            self.assertFalse(self.db.lineup(event)[1]["present"])
+            self.assertTrue(self.db.lineup(event)[1]["present"])
             with self.assertRaisesRegex(ValueError,"свободных"):
-                self.db.signup(event,3,"Three",[20],now=self.now+63)
+                self.db.signup(event,3,"Three",[20],now=self.now+3)
             self.db.leave(event,1)
-            self.db.signup(event,3,"Three",[20],now=self.now+64)
-            with patch("majestic.registration.time.time",return_value=self.now+65):
+            self.db.signup(event,3,"Three",[20],now=self.now+4)
+            with patch("majestic.registration.time.time",return_value=self.now+5):
                 self.db.registration_state(event,4,"quiet")
             self.db=Store(self.db.path)
-            self.assertEqual(self.db.auto_finish(self.now+65+delay*60-1),[])
-            self.assertEqual(self.db.auto_finish(self.now+65+delay*60),[event])
-            self.assertEqual(self.db.event_scope(event)[2],{3})
+            self.assertEqual(self.db.auto_finish(self.now+5+delay*60-1),[])
+            self.assertEqual(self.db.auto_finish(self.now+5+delay*60),[event])
+            self.assertEqual(self.db.event_scope(event)[2],{2,3})
             with self.assertRaises(ValueError):
                 self.db.signup(event,1,"One",[20])
 

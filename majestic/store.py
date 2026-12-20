@@ -131,6 +131,14 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
         self.migrate_rc5_statistics()
         self.migrate_rc6()
         self.migrate_rc7()
+        with self.db() as db:
+            db.execute("""INSERT OR IGNORE INTO checkins(event,member,method,stamp)
+                SELECT e.id,s.member,'attendance',s.registered_at FROM signups s
+                JOIN events e ON e.id=s.event JOIN registration_extras x ON x.event=e.id
+                WHERE e.state='active' AND e.event_type='regular' AND s.reserved=0
+                AND json_extract(x.options,'$.rc4_finish_minutes') IN (5,10)
+                AND EXISTS(SELECT 1 FROM action_log a WHERE a.event=e.id AND a.action='Запись на сбор вручную · '||s.member)
+                AND NOT EXISTS(SELECT 1 FROM attendance_removals a WHERE a.event=e.id AND a.member=s.member)""")
 
     @contextmanager
     def db(self):

@@ -45,10 +45,16 @@ async def check(source,folder,source_version):
     def old(code,*args):
         return subprocess.check_output([sys.executable,"-c",code,*map(str,args)],cwd=source,env=env,text=True)
 
-    old(SEED,database)
-    original=json.loads(old(SEED,database,"inspect"))
+    seed=SEED
+    if source_version=="4.1.0-rc.9":
+        seed=seed.replace('db.recruitment_submit(100,2,b"guest-photo","photo.png")',
+                         'number=db.recruitment_submit(100,2)\n    with db.db() as conn: '
+                         'conn.execute("UPDATE recruitment SET photo=?,filename=? WHERE id=?",'
+                         '(b"guest-photo","photo.png",number))')
+    old(seed,database)
+    original=json.loads(old(seed,database,"inspect"))
     routes={}
-    if source_version in ("4.1.0-rc.7","4.1.0-rc.8"):
+    if source_version in ("4.1.0-rc.7","4.1.0-rc.8","4.1.0-rc.9"):
         routes={"membership_log":112,"recruitment_log":113}
         old("""import sys
 from pathlib import Path
@@ -63,7 +69,7 @@ Store(Path(sys.argv[1])).save_discord_routes(100,1,[{},{"public":0,"review":0}],
     staging=restore_bundle(archive,folder/"staging")
     rollback=restore_bundle(archive,folder/"rollback")
     assert (staging/"attachments"/fixture.name).read_bytes()==fixture.read_bytes()
-    assert json.loads(old(SEED,rollback/"database.sqlite3","inspect"))==original
+    assert json.loads(old(seed,rollback/"database.sqlite3","inspect"))==original
     database=staging/"database.sqlite3"
     for _ in range(2):
         store=Store(database)

@@ -80,8 +80,6 @@ class Registration:
             db.execute("BEGIN IMMEDIATE")
             row = self._active(db, event)
             modern=self._registration_options(db,event).get("rc4_finish_minutes") in (5,10)
-            if modern and row["event_type"]=="regular":
-                closes=None
             if closes is not None and closes > row["starts"]:
                 raise ValueError("Закрытие записи должно быть не позже начала сбора.")
             slots = db.execute("SELECT member FROM signups WHERE event=? AND reserved=0 ORDER BY id",
@@ -243,13 +241,15 @@ class Registration:
             options=self._registration_options(db,event)
             modern=options.get("rc4_finish_minutes") in (5,10)
             regular=modern and row["event_type"]=="regular"
+            if regular and (config["closed"] or now>=min(row["starts"],config["closes"] or row["starts"])):
+                raise ValueError("Регистрация закрыта.")
             allowed = json.loads(config["roles"])
             if (added_by is None or modern) and allowed and not set(allowed).intersection(roles):
                 raise ValueError("Ваши роли не дают права записаться на этот сбор.")
             previous = db.execute("SELECT reserved FROM signups WHERE event=? AND member=?",
                                   (event, member)).fetchone()
             if previous:
-                if regular and added_by is None and not config["closed"]:
+                if regular and not previous["reserved"]:
                     self._record_self_signup(db,event,member,now)
                 self._rebalance(db, row, member)
                 return bool(db.execute("SELECT reserved FROM signups WHERE event=? AND member=?", (event, member)).fetchone()[0])
@@ -300,7 +300,7 @@ class Registration:
             action = "Запись в резерв" if reserved else "Запись на сбор"
             self._log(db, row["guild"], event, added_by or member,
                       f"{action} вручную · {member}" if added_by is not None else action)
-            if regular and added_by is None:
+            if regular:
                 self._record_self_signup(db,event,member,now)
             if added_by is not None:
                 from .attendance_scope import enroll_late
@@ -312,13 +312,18 @@ class Registration:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = self._active(db, event)
+            regular=row["event_type"]=="regular" and self._registration_options(db,event).get("rc4_finish_minutes") in (5,10)
+            if regular and actor is None:
+                config=db.execute("SELECT closed,closes FROM registration_config WHERE event=?",(event,)).fetchone()
+                if config["closed"] or time.time()>=min(row["starts"],config["closes"] or row["starts"]):
+                    raise ValueError("Регистрация закрыта.")
             deleted = db.execute("DELETE FROM signups WHERE event=? AND member=? RETURNING reserved",
                                  (event, member)).fetchone()
             if deleted is not None:
                 db.execute("DELETE FROM event_moderators WHERE event=? AND member=?", (event, member))
                 db.execute("DELETE FROM checkins WHERE event=? AND member=? AND method IN ('ready','self')",
                            (event, member))
-                if row["event_type"]=="regular" and self._registration_options(db,event).get("rc4_finish_minutes") in (5,10):
+                if regular:
                     db.execute("DELETE FROM checkins WHERE event=? AND member=? AND method='attendance'",(event,member))
                 if not deleted["reserved"]:
                     self._rebalance(db, row, actor or member)
@@ -406,7 +411,10 @@ class Registration:
             closing = state != "open"
             config = db.execute("SELECT closed,closes FROM registration_config WHERE event=?", (event,)).fetchone()
             extras = db.execute("SELECT options FROM registration_extras WHERE event=?", (event,)).fetchone()
-            start_cap = row["starts"] if extras and json.loads(extras[0]).get("at_start") else None
+            options=json.loads(extras[0]) if extras else {}
+            start_cap = row["starts"] if options.get("at_start") else None
+            if row["event_type"]=="regular" and options.get("rc4_finish_minutes") in (5,10):
+                start_cap=min(row["starts"],config["closes"] or row["starts"])
             if not closing and start_cap is not None and start_cap <= int(time.time()):
                 raise ValueError("Сбор уже начался.")
             if bool(config["closed"]) == closing and (closing or config["closes"] == start_cap):
@@ -465,19 +473,19 @@ class Registration:
                 AND NOT EXISTS(SELECT 1 FROM guild_registry g WHERE g.guild=e.guild AND g.disabled=1)""",
                                        (now,)).fetchall():
                 freeze_scope(db, event, now)
-            rows = db.execute("""
-                UPDATE registration_config SET closed=1 WHERE closed=0
-                AND event IN (SELECT id FROM events WHERE state='active' AND (starts<=? OR closes<=?)
-                AND (event_type='capt' OR NOT EXISTS(SELECT 1 FROM registration_extras x WHERE x.event=events.id
-                    AND json_extract(x.options,'$.rc4_finish_minutes') IN (5,10)))
-                AND NOT EXISTS(SELECT 1 FROM guild_registry g WHERE g.guild=events.guild AND g.disabled=1))
-                RETURNING event
-            """, (now,now)).fetchall()
-            for (event,) in rows:
-                row = db.execute("SELECT id,guild,event_type FROM events WHERE id=?", (event,)).fetchone()
-                self._schedule_finish(db, row, now)
-                self._log(db, row["guild"], event, None, "Регистрация закрыта по таймеру")
-            return [row[0] for row in rows]
+            rows = db.execute("""SELECT e.id,e.guild,e.event_type,min(e.starts,coalesce(c.closes,e.starts)) deadline,
+                json_extract(x.options,'$.rc4_finish_minutes') finish_minutes
+                FROM registration_config c JOIN events e ON e.id=c.event
+                LEFT JOIN registration_extras x ON x.event=e.id
+                WHERE c.closed=0 AND e.state='active' AND (e.starts<=? OR c.closes<=?)
+                AND NOT EXISTS(SELECT 1 FROM guild_registry g WHERE g.guild=e.guild AND g.disabled=1)
+                ORDER BY e.id""", (now,now)).fetchall()
+            for row in rows:
+                db.execute("UPDATE registration_config SET closed=1 WHERE event=?",(row["id"],))
+                timed_regular=row["event_type"]=="regular" and row["finish_minutes"] in (5,10)
+                self._schedule_finish(db,row,row["deadline"] if timed_regular else now)
+                self._log(db,row["guild"],row["id"],None,"Регистрация закрыта по таймеру")
+            return [row["id"] for row in rows]
 
     def manager(self, event, member):
         with self.db() as db:

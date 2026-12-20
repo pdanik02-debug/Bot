@@ -52,10 +52,13 @@ class FinanceAdministration:
         return title,payable
 
     def _capture_due(self,db,row):
+        return sum(p["amount"] for p in self._capture_due_players(db,row))
+
+    def _capture_due_players(self,db,row):
         details=self._capt_details(db,row)
         if (not details["approved"] or details["outcome"]!="win" or details["legacy_paid"] or details["sheet_state"]
                 or self._finance_hidden(db,row["guild"],"capt_due",row["id"])):
-            return 0
+            return []
         row_config=db.execute("SELECT data FROM settings WHERE guild=?",(row["guild"],)).fetchone()
         config=json.loads(row_config[0]).get("finance",{}) if row_config else {}
         if roles:=set(config.get("capt_exclude_roles",())):
@@ -64,7 +67,7 @@ class FinanceAdministration:
         else:
             excluded=set()
         excluded.update(config.get("capt_exclude_users",()))
-        return sum(p["amount"] for p in details["players"] if p["member"] not in excluded)
+        return [p for p in details["players"] if p["member"] not in excluded and p["amount"]>0]
 
     def discord_regular_dues(self,guild,offset=0,*,archived=False):
         with self.db() as db:

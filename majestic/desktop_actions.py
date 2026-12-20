@@ -697,10 +697,10 @@ class DesktopActions:
             defaults = registration_defaults(settings, fields["starts"])
             config["extras"].update(defaults.pop("extras"))
             config.update(defaults)
-            if "close_before" in fields:
-                minutes = fields["close_before"]
-                config["closes"] = fields["starts"] - max(0, minutes)*60
-            config["closes"]=fields["starts"] if event_type=="capt" else None
+            if event_type=="capt":
+                config["closes"]=fields["starts"]
+            elif fields.get("close_before", -1)>=0:
+                config["closes"]=fields["starts"]-fields["close_before"]*60
             config.update(check_before=5,check_after=0)
             config["extras"].update(rc4_finish_minutes=fields.get("finish_minutes",5),auto_check_close=False,
                                      rc5_event=True,at_start=event_type=="capt")
@@ -729,7 +729,7 @@ class DesktopActions:
                     config["extras"]["notification_roles"] = previous.get("notification_roles", [])
                 config["extras"]["auto_check_close"] = previous.get("auto_check_close", True)
                 minutes = fields.get("close_before")
-                cutoff = previous["closes"] if minutes is None else fields["starts"] - max(0, minutes)*60
+                cutoff = previous["closes"] if minutes is None or minutes<0 else fields["starts"]-minutes*60
                 config.update(check_before=previous["check_before"], check_after=previous["check_after"], closes=cutoff)
                 await bot.call("set_registration", number, member.id, **config, confirm=True)
                 await bot.call("event_options", number, fields["role"], event["emergency"])

@@ -324,7 +324,7 @@ class EventDraft:
                   kind=self.title[:80],event_type=self.kind,emergency=False,mandatory=False)
         config=registration_defaults(settings,self.starts)
         config.update(capacity=self.capacity,voice=self.voice,roles=self.roles,role=(self.notify or [0])[0],
-                      closes=self.starts if self.kind=="capt" else None,check_before=5,check_after=0)
+                      closes=self.starts if self.kind=="capt" else config["closes"],check_before=5,check_after=0)
         config["extras"].update(auto_check_close=False,notification_roles=self.notify,
                                 reserve_limit=self.reserve if self.kind=="capt" else 0,
                                 priority_enabled=self.priority if self.kind=="capt" else False,

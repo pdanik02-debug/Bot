@@ -121,6 +121,8 @@ def publication_buttons(kind, style, *, modern=None, capture=False, legacy=False
     specs=list(button_specs(kind,style))
     if capture or modern=="regular":
         specs=[item for item in specs if item[0]!="ready" and not (kind=="closed" and item[0]=="join")]
+    if modern=="regular" and kind=="closed":
+        specs=[item for item in specs if item[0]!="leave"]
     if capture:
         manage=[item for item in specs if item[0]=="manage"]
         return [item for item in specs if item[0]!="manage"]+[
@@ -169,9 +171,13 @@ def event_embed(event, config, players, style=None):
     }
     for key in style["fields"]:
         label = style["labels"].get(key) or FIELD_NAMES.get(key, "")
+        if simple and key=="roles":
+            label="Доступ для"
         if kind == "completed" and key == "players":
             label = "Итоговый состав"
         if key in ("players", "reserve"):
+            if simple and kind=="completed" and lines:
+                lines.append("")
             ids = main if key == "players" else reserve
             if key == "reserve" and not ids and config.get("reserve_limit") is None:
                 continue
@@ -187,15 +193,17 @@ def event_embed(event, config, players, style=None):
                     kills=f" · Киллы: {player['kills'] if player['kills'] is not None else '—'}" if "kills" in player else ""
                     lines.append(f"{number} {roster_identity(player)} {badges.get(member,'')}{kills}")
                 if len(ids)>12:
-                    lines.append(f"Ещё {len(ids)-12} · кнопка «Состав»")
+                    lines.append(f"Ещё {len(ids)-12} · " + ("/состав" if kind=="completed" and simple else "кнопка «Состав»"))
             else:
                 lines.extend(" ".join(filter(None,(line,f"#{statics[member]}" if member in statics else "",
                                                    badges.get(member,"")[:16])))
                              for line,member in zip(list_lines(ids[:27],style["format"]),ids[:27]))
                 if len(ids)>27:
                     lines.append("Полный список доступен через /состав.")
-        elif values.get(key) and not (key=="free" and kind!="public" and config.get("discord_compact")):
+        elif values.get(key) and not (key=="free" and kind!="public" and (config.get("discord_compact") or simple)):
             lines.append(f"**{label}:** {values[key]}")
+    if simple and kind=="completed":
+        lines.extend(("",f"**Всего участников: {len(main)}**"))
     legend = ("Запись считается явкой." if simple else "✅ Отметился · 🟢 Готов · ⚪ Записан"
               if config.get("rc4_finish_minutes") else "✓ Готов · ○ Ожидается · 👑 Организатор")
     if config.get("rc4_finish_minutes") and event["state"]=="active":
@@ -207,7 +215,8 @@ def event_embed(event, config, players, style=None):
         if config.get("auto_finish_due"):
             lines.append(f"**Завершение:** <t:{config['auto_finish_due']}:t>")
     body = "\n".join(part for part in (out.description, "\n".join(lines).strip()) if part)
-    out.description = body[:4096-len(legend)-1] + "\n" + legend if players else body[:4096] or None
+    show_legend=players and not (simple and kind=="completed")
+    out.description = body[:4096-len(legend)-1] + "\n" + legend if show_legend else body[:4096] or None
     return out
 
 

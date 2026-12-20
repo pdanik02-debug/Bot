@@ -514,7 +514,8 @@ class FamilyBot(commands.Bot):
         embed=event_embed(event,config|{"named_roster":True,"discord_compact":True},players,style)
         if description:
             embed.add_field(name="Капт завершён" if capt["outcome"] else "Результат капта",value=description,inline=False)
-        return {"embed":embed,"view":view,"content":status_text(style,kind)}
+        status="🛑 ЗАВЕРШЁН" if kind=="completed" and event["event_type"]=="regular" and config.get("rc4_finish_minutes") else status_text(style,kind)
+        return {"embed":embed,"view":view,"content":status}
 
     async def embed(self, event):
         return (await self.presentation(event))["embed"]

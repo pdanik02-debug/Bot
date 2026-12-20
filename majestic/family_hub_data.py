@@ -29,3 +29,46 @@ class FamilyHubData:
                     if recipient["member"]==member:
                         calculator+=int(line.split(";",2)[1])
         return regular,captures,calculator
+
+    def personal_finances(self,guild,member):
+        with self.db() as db:
+            db.execute("BEGIN")
+            rows=[]
+            sources=(
+                ("event","rc4_settlements","Мероприятие семьи"),
+                ("capt","capt_sheets","Капты"),
+                ("calculator","manual_payouts","Калькулятор"),
+            )
+            for source,table,title in sources:
+                for row in db.execute(f"""SELECT stamp,state,snapshot FROM {table} s
+                    WHERE guild=? AND state IN ('approved','exported','paid')
+                    AND NOT EXISTS(SELECT 1 FROM rc7_finance_hidden h
+                        WHERE h.guild=s.guild AND h.source=? AND h.number=s.id)""",(guild,source)):
+                    snapshot=json.loads(row["snapshot"])
+                    detail=""
+                    if source=="calculator":
+                        lines=snapshot["text"].splitlines()[1:]
+                        amount=sum(int(line.split(";",2)[1]) for person,line in zip(snapshot["recipients"],lines)
+                                   if person["member"]==member)
+                        detail=snapshot.get("comment","")
+                    else:
+                        entries=snapshot["entries" if source=="capt" else "lines"]
+                        line=next((item for item in entries if item["member"]==member),None)
+                        amount=line["amount"] if line else 0
+                        if source=="capt" and line:
+                            detail=line.get("paid_kills",0)
+                        elif source=="event":
+                            detail=snapshot.get("title","")
+                    if amount>0:
+                        rows.append(dict(title=title,stamp=row["stamp"],amount=amount,
+                                         paid=row["state"]=="paid",detail=detail))
+            for event in db.execute("""SELECT e.* FROM events e JOIN capt_results r ON r.event=e.id
+                JOIN completed_lineup l ON l.event=e.id AND l.member=?
+                WHERE e.guild=? AND e.event_type='capt' AND e.state='completed' AND r.approved IS NOT NULL
+                  AND r.outcome='win' AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
+                  AND NOT EXISTS(SELECT 1 FROM capt_sheet_events c WHERE c.event=e.id AND c.reserved=1)""",(member,guild)):
+                player=next((item for item in self._capture_due_players(db,event) if item["member"]==member),None)
+                if player:
+                    rows.append(dict(title="Капты",stamp=event["completed_at"] or event["starts"],amount=player["amount"],
+                                     paid=False,detail=player["kills"] or ""))
+        return sorted(rows,key=lambda row:row["stamp"],reverse=True)

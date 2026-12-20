@@ -9,7 +9,7 @@ import ssl
 import threading
 import time
 
-VERSION = "4.1.0-rc.9"
+VERSION = "4.1.0-rc.10"
 PROTOCOL = 1
 
 READS = frozenset("""analytics directory event event_cards event_detail event_scope family_history finance_defaults
