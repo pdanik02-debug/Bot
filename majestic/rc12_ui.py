@@ -692,9 +692,10 @@ class RC12Pages:
             replace_table(widget,[])
         for page in ("Ранги","Требования"):
             self.draw_rc12_catalog(page)
+        if getattr(self,"rc12_section",None)=="Автоматизация" and self.rc12_tab in ("Мероприятия","Напоминания"):
+            self.draw_rc12_settings("Автоматизация RC12",self.rc12_section,self.rc12_tab)
 
     def open_rc12_route(self,section,tab=None):
-        from .ui import clear
         if section not in SECTIONS:
             return
         tab=tab or next(iter(SECTIONS[section]))
@@ -704,6 +705,9 @@ class RC12Pages:
                 return
         self.rc12_section,self.rc12_tab=section,tab
         self.apply_rc12_page(target,section,tab)
+        if (self.rc12_section,self.rc12_tab)!=(section,tab):
+            self.refresh()
+            return
         if target=="Рекрутинг":
             index=1 if tab=="Рекрутеры" else 0
             with QSignalBlocker(self.recruit_tabs):
@@ -727,11 +731,37 @@ class RC12Pages:
         if target in ("Ранги","Требования"):
             self.draw_rc12_catalog(target)
         if target in ("Финансовые действия","Полномочия","Автоматизация RC12","Операции с данными","Приложение RC12"):
-            box=self.rc12_views[target]
-            clear(box)
-            content=panel(box,tab)
-            actions(self,content,self.rc12_tab_actions(section,tab))
+            self.draw_rc12_settings(target,section,tab)
         self.refresh()
+
+    def draw_rc12_settings(self,target,section,tab):
+        from .ui import clear
+        box=self.rc12_views[target]
+        clear(box)
+        content=panel(box,tab)
+        if target=="Автоматизация RC12":
+            return self.reminder_settings(content,tab)
+        if target=="Операции с данными" and tab=="Копии":
+            return self.backup_settings(content)
+        if target=="Приложение RC12":
+            from .server_api import VERSION
+            if tab=="Запуск":
+                return self.startup_settings(content)
+            if tab=="Интерфейс":
+                content.addWidget(note("Тема · Графитовая\nЯзык · Русский\nМасштаб · системные настройки Windows"))
+                content.addWidget(self.button("Свернуть / раскрыть меню",self.toggle_rc12_sidebar))
+            elif tab=="Обновления":
+                status=note(f"Установлена версия {VERSION}")
+                content.addWidget(status)
+                def show(message):
+                    from shiboken6 import isValid
+                    if isValid(status):
+                        status.setText(message)
+                content.addWidget(self.button("Проверить обновления",lambda:self.updates(show),True))
+            else:
+                content.addWidget(note(f"Cramer Helper\nВерсия {VERSION}\nWindows · Discord · Ubuntu"))
+            return
+        actions(self,content,self.rc12_tab_actions(section,tab))
 
     def rc12_tab_actions(self,section,tab):
         guide={
@@ -744,24 +774,12 @@ class RC12Pages:
                                           ("Роли публикаций",lambda:dialog_owner(self,"publication"))],
             ("Правила семьи","Обязанности"):[("Настроить коллеров и рекрутеров",lambda:dialog_owner(self,"promotion")),
                                            ("Рабочий состав",lambda:self.open_rc12_route("Персонал","Должности"))],
-            ("Автоматизация","Мероприятия"):[("Регистрация и завершение",lambda:self.reminder_settings())],
-            ("Автоматизация","Напоминания"):[("Интервалы уведомлений и часовой пояс",lambda:self.reminder_settings())],
             ("Управление данными","Корзина"):[("Открыть корзину",self.trash_dialog),("Скрытые мероприятия",self.delete_legacy_history)],
             ("Управление данными","Периоды"):[("Архив периодов",self.statistics_archive),
                                              ("Начать новый период",lambda:self.select_statistics_reset("period"))],
             ("Управление данными","Финансы"):[("План очистки финансов",self.finance_cleanup_settings)],
-            ("Управление данными","Копии"):[("Копирование и восстановление",self.backup_settings)],
-            ("Приложение","Интерфейс"):[("Свернуть / раскрыть меню",self.toggle_rc12_sidebar),("Настройки запуска",self.startup_settings)],
-            ("Приложение","Запуск"):[("Трей и автозапуск",self.startup_settings)],
-            ("Приложение","Обновления"):[("Проверить обновления",self.updates)],
-            ("Приложение","О программе"):[("Версия и сведения",self.rc12_about)],
         }
         return guide[(section,tab)]
-
-    def rc12_about(self):
-        from PySide6.QtWidgets import QMessageBox
-        from .server_api import VERSION
-        QMessageBox.information(self,"О программе",f"Cramer Helper {VERSION}\nDiscord · Windows · Ubuntu")
 
     def toggle_rc12_sidebar(self):
         self.rc12_collapsed=not self.rc12_collapsed
@@ -790,7 +808,18 @@ class RC12Pages:
     def rc12_leave_event(self):
         editor=self.rc12_editor
         if editor and editor["dirty"]():
-            if not self.confirm_dialog("Несохранённый сбор","Закрыть редактор и отбросить изменения?"):
+            from PySide6.QtWidgets import QMessageBox
+            dialog=QMessageBox(QMessageBox.Icon.Question,"Несохранённое мероприятие",
+                               "Сохранить изменения перед выходом из редактора?",parent=self)
+            save=dialog.addButton("Сохранить",QMessageBox.ButtonRole.AcceptRole)
+            discard=dialog.addButton("Отбросить",QMessageBox.ButtonRole.DestructiveRole)
+            stay=dialog.addButton("Остаться",QMessageBox.ButtonRole.RejectRole)
+            dialog.setDefaultButton(stay)
+            dialog.setEscapeButton(stay)
+            dialog.exec()
+            if dialog.clickedButton() is save:
+                editor["save"]()
+            if dialog.clickedButton() is not discard:
                 return False
         if editor:
             editor["timer"].stop()
@@ -965,6 +994,8 @@ class RC12Pages:
                                        f"{details['title']} · {self.local_date(details['starts']):%d.%m.%Y %H:%M}"):
                 return
             def done(result):
+                if self.current_guild()!=guild:
+                    return
                 self.rc12_editor=None
                 self.open_rc12_route("Мероприятия","Капты" if target=="capt" else "Обычные сборы")
                 message="Сохранено"

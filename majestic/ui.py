@@ -1756,6 +1756,13 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         outer.addWidget(area, 1)
         return dialog, form
 
+    def inline_form(self,box):
+        form=QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        box.addLayout(form)
+        return form
+
     @staticmethod
     def buttons(dialog, form, *, ok="Сохранить"):
         bar = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -3766,8 +3773,8 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 self.network(lambda worker: worker.set_system_owner(guild, int(value)),
                              lambda _: self.load_inventory(), self.warn, operation="Назначение владельца")
 
-    def startup_settings(self):
-        dialog, form = self.form_dialog("Запуск")
+    def startup_settings(self,box=None):
+        dialog, form = self.form_dialog("Запуск") if box is None else (None,self.inline_form(box))
         tray = QCheckBox("Сворачивать в трей")
         tray.setChecked(self.in_tray.isChecked())
         auto = QCheckBox("Запускать бота при открытии приложения")
@@ -3779,13 +3786,21 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         reconnect.setChecked(self.preferences.value("reconnect", True, type=bool))
         for widget in (tray, auto, windows, reconnect):
             form.addRow(widget)
-        if self.accept(dialog, form):
+        status=label("","muted")
+
+        def save():
             self.in_tray.setChecked(tray.isChecked())
             for key, enabled in (("tray", tray), ("autostart_bot", auto), ("reconnect", reconnect)):
                 self.preferences.setValue(key, enabled.isChecked())
             if sys.platform == "win32" and not self.test_profile:
                 self.toggle_autostart(windows.isChecked())
             self.settings_status.setText("Настройки запуска сохранены.")
+            status.setText(self.settings_status.text())
+        if box is not None:
+            form.addRow(self.button("Сохранить",save,True))
+            form.addRow(status)
+        elif self.accept(dialog,form):
+            save()
 
     def daily_backup(self):
         if not self.preferences.value("daily_backup", False, type=bool):
@@ -3851,19 +3866,30 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         form.addRow(self.button("Архивировать выбранное",archive,True))
         dialog.exec()
 
-    def backup_settings(self):
+    def backup_settings(self,box=None):
         if getattr(self, "remote_connection", None):
+            if box is not None:
+                box.addWidget(label("Копии серверной базы создаются и проверяются в Cramer Server Manager.","muted"))
+                return
             return self.warn("Резервные копии серверной базы управляются на VPS.")
-        dialog, form = self.form_dialog("Резервное копирование")
+        dialog, form = self.form_dialog("Резервное копирование") if box is None else (None,self.inline_form(box))
         auto = QCheckBox("Создавать одну копию в день при запуске")
         auto.setChecked(self.preferences.value("daily_backup", False, type=bool))
         form.addRow(auto)
         form.addRow(self.button("Сохранить копию", self.backup))
         form.addRow(self.button("Восстановить из копии", self.restore_database))
-        if self.accept(dialog, form):
+        status=label("","muted")
+
+        def save():
             self.preferences.setValue("daily_backup", auto.isChecked())
             self.daily_backup()
             self.settings_status.setText("Параметры резервного копирования сохранены.")
+            status.setText(self.settings_status.text())
+        if box is not None:
+            form.addRow(self.button("Сохранить",save,True))
+            form.addRow(status)
+        elif self.accept(dialog,form):
+            save()
 
     def restore_database(self):
         if getattr(self, "remote_connection", None):
@@ -3891,12 +3917,15 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 self.stop_bot()
             restore_stopped()
 
-    def reminder_settings(self):
+    def reminder_settings(self,box=None,group=None):
         guild = self.current_guild()
         if not guild:
+            if box is not None:
+                box.addWidget(label("Выберите сервер Discord.","muted"))
+                return
             self.warn("Выберите сервер в разделе «Каналы и права».")
             return
-        dialog, form = self.form_dialog("Время и уведомления")
+        dialog, form = self.form_dialog("Время и уведомления") if box is None else (None,self.inline_form(box))
         current = self.store.settings(guild)
         zone = QLineEdit(current["zone"])
         intervals = QLineEdit(", ".join(map(str, current["intervals"])))
@@ -3917,7 +3946,6 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             box.setChecked(current.get("auto_finish_" + kind, False))
             form.addRow(box)
             finish["auto_finish_" + kind] = box
-        form.addRow(label("Через 5 минут после ручного или автоматического закрытия. Повторное открытие отменяет таймер.", "muted"))
         timing = {}
         for key, title in (("registration_close_before", "Закрыть регистрацию за, мин"),):
             spin = PageSpinBox()
@@ -3925,24 +3953,49 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             spin.setValue(current[key])
             timing[key] = spin
             form.addRow(title, spin)
-        form.addRow(label("Отметки доступны до завершения или отмены сбора.", "muted"))
-        if self.accept(dialog, form):
+        if group=="Мероприятия":
+            for widget in (zone,reminders,intervals,test):
+                form.setRowVisible(widget,False)
+            form.addRow(label("Таймер запускается после закрытия записи. Повторное открытие отменяет таймер.","muted"))
+        elif group=="Напоминания":
+            for widget in (automatic,*finish.values(),*timing.values()):
+                form.setRowVisible(widget,False)
+        status=label("","muted")
+
+        def save():
+            if guild!=self.current_guild():
+                status.setText("Выбран другой сервер. Откройте этот раздел заново.")
+                return
             try:
                 ZoneInfo(zone.text().strip())
                 numbers = sorted({int(value) for value in intervals.text().split(",")}, reverse=True)
                 if len(numbers)>20 or any(not 0<=value<=10080 for value in numbers):
                     raise ValueError()
             except (ValueError, KeyError):
-                self.warn("Укажите часовой пояс IANA и до 20 интервалов от 0 до 10080 минут.")
+                error="Укажите часовой пояс IANA и до 20 интервалов от 0 до 10080 минут."
+                status.setText(error) if box is not None else self.warn(error)
                 return
             options = {"zone":zone.text().strip(),"intervals":numbers,"private_reminders_enabled":reminders.isChecked(),
                        "test":test.isChecked(),"auto_registration_close":automatic.isChecked()}
             options.update({key:box.isChecked() for key,box in finish.items()})
             options.update({key:spin.value() for key,spin in timing.items()})
+            if group=="Мероприятия":
+                for key in ("zone","intervals","private_reminders_enabled","test"):
+                    options.pop(key)
+            elif group=="Напоминания":
+                options={key:options[key] for key in ("zone","intervals","private_reminders_enabled","test")}
             def saved(_):
                 self.settings_status.setText("Часовой пояс и напоминания сохранены.")
+                from shiboken6 import isValid
+                if box is not None and guild==self.current_guild() and isValid(status):
+                    status.setText("Настройки автоматизации сохранены.")
                 self.change_period()
             self.store_write(lambda:self.store.update_settings(guild,**options),saved)
+        if box is not None:
+            form.addRow(self.button("Сохранить",save,True))
+            form.addRow(status)
+        elif self.accept(dialog,form):
+            save()
 
     def discord_identity(self):
         guild = self.current_guild()
@@ -3976,7 +4029,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                          self.settings_status.setText, self.warn,
                          operation="Обновление профиля Discord-бота")
 
-    def updates(self):
+    def updates(self,callback=None):
         def version_key(value):
             match=re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?",value)
             if match:
@@ -3992,7 +4045,8 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             except (OSError,ValueError,KeyError):
                 raise ValueError("GitHub недоступен. Откройте страницу релизов из README.") from None
         def show(version):
-            self.settings_status.setText(f"Доступно обновление {version}." if version else "Установлен актуальный выпуск.")
+            message=f"Доступно обновление {version}." if version else "Установлен актуальный выпуск."
+            (callback or self.settings_status.setText)(message)
         self.submit(latest,show)
 
     def setup_logs(self):

@@ -70,7 +70,9 @@ def capture(folder,width,height):
                 window.open_rc12_route(group,tab)
                 grab(group,tab)
         for kind,caption in (("regular","Создать сбор"),("capt","Создать капт")):
-            window.event_form({"event_type":kind})
+            window.event_form({"event_type":kind, "title":"Семейный сбор" if kind=="regular" else "Капт за территорию",
+                               "place":"Офис семьи","description":"Сбор состава у входа.",
+                               "roles":[30],"voice":64,"capacity":30 if kind=="regular" else 20})
             grab("Мероприятия",caption)
         window.rc12_editor=None
         window.hide()
