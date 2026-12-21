@@ -43,7 +43,6 @@ class RecruitmentPages:
                                          ("Вся история", "all"), ("Свой период", "custom")])
         row.addWidget(self.recruit_period)
         row.addStretch()
-        row.addWidget(self.button("Настройки рекрутинга", lambda: self.service_settings("recruitment")))
         dates = horizontal(body)
         self.recruit_dates = [PageDateEdit(QDate.currentDate(), calendarPopup=True) for _ in range(2)]
         for field, name in zip(self.recruit_dates, ("Начало периода", "Конец периода")):
@@ -82,6 +81,7 @@ class RecruitmentPages:
             tabs.addTab(widget, name)
         body.addWidget(tabs)
         self.recruit_tabs = tabs
+        self.recruit_export_rows=[]
         self.recruit_period.currentIndexChanged.connect(self.reset_recruitment_lists)
         self.recruit_search.textChanged.connect(self.reset_recruitment_lists)
         self.recruit_filter.currentIndexChanged.connect(self.reset_recruitment_lists)
@@ -94,7 +94,7 @@ class RecruitmentPages:
         page = self.recruit_tabs.currentWidget()
         if page:
             page.layout().activate()
-            height = page.layout().minimumSize().height() + self.recruit_tabs.tabBar().sizeHint().height() + 12
+            height = page.layout().minimumSize().height() + 12
             self.recruit_tabs.setMinimumHeight(height)
 
     def reset_recruitment_lists(self):
@@ -118,6 +118,7 @@ class RecruitmentPages:
 
     def draw_recruitment(self):
         from .ui import clear, label
+        from .rc12_workspace import Columns
         name = self.recruit_tabs.tabText(self.recruit_tabs.currentIndex())
         layout = self.recruit_lists[name]
         QTimer.singleShot(0, self.fit_recruitment_tab)
@@ -157,37 +158,49 @@ class RecruitmentPages:
             terminal = ("accepted", "rejected")
             period_rows = [row for row in rows if any(stamp is not None and start <= stamp < end
                            for stamp in (row["created"], row["decided"], row["interview_at"])) or row["status"] not in terminal]
-            metrics = horizontal(layout)
+            metrics = QGridLayout()
+            layout.addLayout(metrics)
             for title, states in (("Ожидают", ("pending", "processing")), ("Собеседование", ("interview",)),
                                   ("Принято", ("accepted",)), ("Отказано", ("rejected",))):
-                self.metric_card(metrics, title, sum(row["status"] in states for row in period_rows))
+                index=metrics.count()
+                total=sum(row["status"] in states for row in period_rows)
+                self.metric_card(metrics,title,total,position=(0,index))
             visible = [row for row in period_rows
                        if (status == ("archive" if row["archived"] else "done" if row["status"] in terminal else "active"))
                        and query in f"{row['id']} {row['nick']} {row['static']} {row['member']}".casefold()]
-            if not visible:
-                from .ui import frame
-                empty,empty_layout=frame()
-                empty_layout.addWidget(label("Нет заявок","title"))
-                if not rows:
-                    empty_layout.addWidget(label("Новые заявки появятся здесь.","muted"))
-                layout.addWidget(empty)
+            columns=Columns(layout,breakpoint=870)
+            queue=columns.add({"active":"Очередь заявок","done":"История заявок","archive":"Архив заявок"}[status],3)
+            summary=columns.add("Анкета кандидата",2)
+            preview=label("Выберите заявку.","muted")
+            summary.addWidget(preview)
+            current=self.recruit_slice(queue,name,visible)
+            if not current:
+                queue.addWidget(label("Заявок по выбранным условиям пока нет.","muted"))
                 return
-            for row in self.recruit_slice(layout, name, visible):
-                avatar = report["profiles"].get(row["member"], {}).get("avatar") or ""
-                card = self.row_card(layout, row["nick"], f"Static ID: {row['static']}\n{application_status(row)}",
-                                     "", lambda n=row["id"]: self.recruit_application(guild, n), avatar)
-                if not avatar:
-                    card.findChild(QLabel, "avatar").setText("●")
-                status_color = {"accepted": "#9be1c3", "rejected": "#ff94a8",
-                                "interview": "#f7c586"}.get(row["status"])
-                if status_color:
-                    card.findChild(QLabel, "muted").setStyleSheet(f"color:{status_color}")
+            values=[]
+            for row in current:
+                values.append((row["nick"],row["static"],application_status(row),
+                               self.local_date(row["created"]).strftime("%d.%m.%Y"),
+                               self.button("Открыть",lambda n=row["id"]:self.recruit_application(guild,n))))
+            table=self.detail_table(("Кандидат","Static ID","Статус","Дата",""),values,
+                accessible_name="Очередь заявок",open_row=lambda index:self.recruit_application(guild,current[index]["id"]))
+            queue.addWidget(table)
+            open_candidate=self.button("Открыть анкету",lambda:self.recruit_application(guild,current[table.currentRow()]["id"]))
+            open_candidate.setEnabled(False)
+            summary.addWidget(open_candidate)
+            def show_candidate():
+                index=table.currentRow()
+                open_candidate.setEnabled(index>=0)
+                if index>=0:
+                    row=current[index]
+                    preview.setText(f"{row['nick']}\nStatic ID · {row['static']}\n{application_status(row)}")
+            table.itemSelectionChanged.connect(show_candidate)
             return
 
         people = sorted(report["people"], key=lambda p: (-p["accepted"], -p["decided"], p["name"].casefold(), p["member"]))
         if name == "Рекрутеры":
             people = [p for p in people if people_query in f"{p['name']} {p.get('static') or ''}".casefold()]
-            layout.addWidget(self.button("Экспорт CSV", lambda: self.export_recruiters(people)))
+            self.recruit_export_rows=people
             if not people:
                 layout.addWidget(label("Рекрутеры не найдены.", "muted"))
             for p in self.recruit_slice(layout, name, people):

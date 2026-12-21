@@ -90,6 +90,9 @@ QTabBar::tab { background: #242831; padding: 8px 16px; margin-right: 6px; border
 QTabBar::tab:selected { background: #502B37; color: #F18A9C; }
 QTabBar#routeTabs::tab { margin: 6px 3px; background: transparent; border-radius: 0; }
 QTabBar#routeTabs::tab:selected { border-bottom:2px solid #C52D46; color:#E8EAF0; background:#1C1F26; }
+QTabBar#routeTabs::tab:focus { border-bottom:2px solid #F18A9C; }
+QListWidget#navigation::item:focus, QTableWidget::item:focus { border:1px solid #F18A9C; }
+QCheckBox:focus, QTextEdit:focus, QDateEdit:focus, QDateTimeEdit:focus, QSpinBox:focus { border:1px solid #F18A9C; }
 QToolTip { color: #E8EAF0; background: #262631; border: 1px solid #434353; padding: 5px; }
 """
 
@@ -122,11 +125,12 @@ def horizontal(parent):
 def wrap(page):
     area = QScrollArea()
     area.setWidgetResizable(True)
-    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setObjectName("work-scroll")
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
     body = QWidget()
     box = QVBoxLayout(body)
-    box.setContentsMargins(19, 16, 19, 16)
-    box.setSpacing(11)
+    box.setContentsMargins(22, 8, 22, 18)
+    box.setSpacing(14)
     box.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
     area.setWidget(body)
     page.addWidget(area)
@@ -337,6 +341,19 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self.settings_compact_menu.hide()
         workspace_layout.addWidget(self.settings_compact_menu)
         from PySide6.QtWidgets import QTabBar
+        header=QWidget()
+        self.rc12_header_layout=QHBoxLayout(header)
+        self.rc12_header_layout.setContentsMargins(22,18,22,10)
+        heading_box=QVBoxLayout()
+        heading_box.setSpacing(4)
+        self.rc12_heading=label("Обзор","heading")
+        self.rc12_subtitle=label("","muted")
+        heading_box.addWidget(self.rc12_heading)
+        heading_box.addWidget(self.rc12_subtitle)
+        self.rc12_header_layout.addLayout(heading_box,1)
+        self.rc12_header_actions=QHBoxLayout()
+        self.rc12_header_layout.addLayout(self.rc12_header_actions)
+        workspace_layout.addWidget(header)
         self.rc12_tabbar=QTabBar()
         self.rc12_tabbar.setObjectName("routeTabs")
         self.rc12_tabbar.setAccessibleName("Вкладки выбранного раздела")
@@ -362,32 +379,19 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         footer_layout.setContentsMargins(18,7,18,7)
         self.rc12_footer_status=label("Discord · Остановлен","muted")
         footer_layout.addWidget(self.rc12_footer_status,1)
+        self.rc12_footer_actions=QHBoxLayout()
+        footer_layout.addLayout(self.rc12_footer_actions)
         workspace_layout.addWidget(footer)
         shell.addWidget(workspace, 1)
         self.setCentralWidget(root)
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self.global_search.setFocus)
         self.layouts = {}
         self.bodies = {}
-        self.rc12_page_headings={}
         for page in PAGES:
             pane = QWidget()
             outer = QVBoxLayout(pane)
             outer.setContentsMargins(0, 0, 0, 0)
             box = wrap(outer)
-            titles = {"Главная": "Обзор семьи", "Сборы": "Мероприятия", "Центр настроек": "Настройки", "Настройки": "Автоматизация"}
-            head=label(titles.get(page,page),"heading")
-            self.rc12_page_headings[page]=head
-            box.addWidget(head)
-            subtitles={"Главная":"Состояние системы и быстрые действия",
-                       "Сборы":"Обычные сборы, капты, календарь и история",
-                       "Календарь":"Месяц и мероприятия выбранного дня",
-                       "Состав семьи":"Участники, роли и привязки",
-                       "Рекрутинг":"Заявки, собеседования и работа рекрутеров",
-                       "Финансы":"Обязательства, ведомости и история выплат",
-                       "Статистика":"Явки, коллеры и периоды",
-                       "Центр настроек":"Подключение, каналы, права и данные"}
-            if page in subtitles:
-                box.addWidget(label(subtitles[page],"muted"))
             self.layouts[page] = box
             body = QVBoxLayout()
             body.setSpacing(12)
@@ -415,11 +419,13 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self.rc12_event_index=PAGES.index("Редактор мероприятия")
         self.prepare_rc12_pages()
         self.receive_inventory([])
-        self.templates_body = QGridLayout()
-        self.templates_body.setSpacing(12)
-        self.bodies["Шаблоны"].addWidget(self.button("+ Создать шаблон", lambda: self.template_dialog(), True),
-                                        alignment=Qt.AlignmentFlag.AlignRight)
-        self.bodies["Шаблоны"].addLayout(self.templates_body)
+        from .rc12_workspace import Columns
+        self.template_columns=Columns(self.bodies["Шаблоны"],breakpoint=670)
+        self.template_groups={}
+        for key,title in (("regular","Обычный сбор"),("capt","Капт")):
+            items=QVBoxLayout()
+            self.template_columns.add(title).addLayout(items)
+            self.template_groups[key]=items
         self.tray = QSystemTrayIcon(icon, self)
         tray_menu = QMenu(self)
         tray_menu.addAction("Открыть", self.showNormal)
@@ -516,8 +522,8 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 self.rc12_tabbar.addTab(item)
             self.rc12_tabbar.setCurrentIndex(targets.index(tab) if tab in targets else -1)
             self.rc12_tabbar.setVisible(len(targets)>1 and tab in targets)
-        self.rc12_page_headings[page].setText(section)
         self.stack.setCurrentIndex(PAGES.index(page))
+        self.rc12_route_header(section,tab)
         self.rc12_sidebar_layout()
         self.update_settings_navigation(False)
 
@@ -594,6 +600,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         sidebar.addWidget(self.settings_nav,1)
 
     def setup_finance_page(self):
+        from .rc12_workspace import Columns
         body = self.bodies["Финансы"]
         totals=horizontal(body)
         self.finance_numbers={}
@@ -605,22 +612,22 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             totals.addWidget(card,1)
         self.finance_note=label("","muted")
         body.addWidget(self.finance_note)
-        controls = horizontal(body)
+        columns=Columns(body)
+        list_box=columns.add("Начисления",3)
+        actions=columns.add("Важные действия",2)
         self.finance_search = QLineEdit()
         self.finance_search.setPlaceholderText("Название или ID мероприятия")
-        controls.addWidget(self.finance_search, 1)
-        controls.addWidget(self.button("Дневные выплаты", self.capt_day_dialog, True))
-        actions=horizontal(body)
-        actions.addWidget(self.button("Калькулятор выплат",self.payout_calculator))
-        actions.addWidget(self.button("История выплат",self.finance_history_dialog))
-        self.finance_obligations_button=self.button("Обязательства до сброса",self.finance_obligations)
+        list_box.addWidget(self.finance_search)
+        actions.addWidget(self.button("Ведомости",lambda:self.open_rc12_route("Финансы","Ведомости")))
+        actions.addWidget(self.button("Ставки каптов",lambda:self.open_rc12_route("Финансы","Ставки каптов")))
+        self.finance_obligations_button=self.button("Обязательства до сброса",lambda:self.open_rc12_route("Финансы","Обязательства"))
         actions.addWidget(self.finance_obligations_button)
-        actions.addStretch()
-        controls.addWidget(self.button("Настройки выплат Discord", lambda: self.service_settings("finance")))
+        actions.addWidget(self.button("Настройки выплат Discord",lambda:self.open_rc12_route("Роли и права","Доступ к финансам")))
+        actions.addWidget(self.button("Очистка финансов",lambda:self.open_rc12_route("Управление данными","Финансы")))
         self.finance_search.textChanged.connect(lambda _: self.turn_finance_page(0, reset=True))
         self.finance_list = QVBoxLayout()
-        body.addLayout(self.finance_list)
-        pages = horizontal(body)
+        list_box.addLayout(self.finance_list)
+        pages = horizontal(list_box)
         self.finance_page = 0
         self.finance_previous = self.button("Назад", lambda: self.turn_finance_page(-1))
         self.finance_next = self.button("Далее", lambda: self.turn_finance_page(1))
@@ -652,36 +659,73 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self.finance_previous.setEnabled(self.finance_page>0)
         self.finance_next.setEnabled(len(events)>20)
         self.finance_obligations_button.setVisible(bool(self.store.settlement_events(guild,archived=True)))
-        for event in events[:20]:
-            self.row_card(self.finance_list,event["title"],f"{self.local_date(event['starts']):%d.%m %H:%M} · ID {event['id']}",None,
-                          lambda item=event:self.mp_settlement(guild,item["id"]))
+        if events:
+            visible=events[:20]
+            self.finance_list.addWidget(self.detail_table(("Мероприятие","Дата и время",""),[
+                (event["title"],self.local_date(event["starts"]).strftime("%d.%m.%Y %H:%M"),
+                 self.button("Открыть",lambda number=event["id"]:self.mp_settlement(guild,number))) for event in visible],
+                 accessible_name="Начисления",open_row=lambda i:self.mp_settlement(guild,visible[i]["id"])))
         if not events:
             self.finance_list.addWidget(label("Завершённых мероприятий без ведомости пока нет.","muted"))
 
-    def finance_obligations(self,page=0):
+    def finance_obligations(self,page=0,*,area=None):
+        from .rc12_workspace import form_for, guarded
+        from .rc12_ui import panel
         guild=self.current_guild()
         if not guild:
+            if area is not None:
+                area.layout_box.addWidget(label("Выберите сервер Discord.","muted"))
             return
         def show(rows):
-            dialog,form=self.form_dialog("Обязательства до сброса",size=(660,480))
-            for item in rows[:20]:
-                form.addRow(self.button(item["title"],lambda number=item["id"]:self.mp_settlement(guild,number,archived=True)))
+            if area is None:
+                dialog,form=self.form_dialog("Обязательства до сброса",size=(660,480))
+            else:
+                dialog=None
+                clear(area.layout_box)
+                form=form_for(panel(area.layout_box,"Обязательства"))
+            if not rows:
+                form.addRow(label("Сохранённых обязательств пока нет.","muted"))
+            else:
+                form.addRow(self.detail_table(("Мероприятие","Дата и время"),[
+                    (row["title"],self.local_date(row["starts"]).strftime("%d.%m.%Y %H:%M")) for row in rows[:20]],
+                    accessible_name="Сохранённые обязательства",
+                    open_row=lambda i:self.mp_settlement(guild,rows[i]["id"],archived=True)))
+            def change(step):
+                if dialog is not None:
+                    dialog.accept()
+                self.finance_obligations(page+step,area=area)
             if page:
-                form.addRow(self.button("Предыдущая страница",lambda:(dialog.accept(),self.finance_obligations(page-1))))
+                form.addRow(self.button("Предыдущая страница",lambda:change(-1)))
             if len(rows)>20:
-                form.addRow(self.button("Следующая страница",lambda:(dialog.accept(),self.finance_obligations(page+1))))
-            dialog.exec()
-        self.read_for_dialog("settlement_events",(guild,page*20),{"archived":True},show)
+                form.addRow(self.button("Следующая страница",lambda:change(1)))
+            if dialog is not None:
+                dialog.exec()
+        self.read_for_dialog("settlement_events",(guild,page*20),{"archived":True},guarded(area,show))
 
-    def finance_history_dialog(self,page=0):
+    def finance_history_dialog(self,page=0,*,area=None):
+        from .rc12_workspace import guarded
         guild=self.current_guild()
         if guild:
-            self.read_for_dialog("finance_history",(guild,page),{},lambda rows:self.draw_finance_history(guild,page,rows))
+            self.read_for_dialog("finance_history",(guild,page),{},
+                                 guarded(area,lambda rows:self.draw_finance_history(guild,page,rows,area=area)))
+        elif area is not None:
+            area.layout_box.addWidget(label("Выберите сервер Discord.","muted"))
 
-    def draw_finance_history(self,guild,page,rows):
+    def draw_finance_history(self,guild,page,rows,*,area=None):
         from .finance_rc4 import LABELS
+        from .rc12_workspace import Columns,form_for
         types={"event":"МП","capt":"Капты","calculator":"Калькулятор","bonus":"Премия","contract":"Контракт"}
-        dialog,form=self.form_dialog("История выплат",size=(780,565))
+        if area is None:
+            dialog,form=self.form_dialog("История выплат",size=(780,565))
+        else:
+            dialog=None
+            clear(area.layout_box)
+            columns=Columns(area.layout_box)
+            form=form_for(columns.add("Ведомости",3))
+            next_actions=columns.add("Важные действия",2)
+            next_actions.addWidget(self.button("Ставки каптов",lambda:self.open_rc12_route("Финансы","Ставки каптов")))
+            next_actions.addWidget(self.button("Обязательства",lambda:self.open_rc12_route("Финансы","Обязательства")))
+            next_actions.addWidget(self.button("Очистка финансов",lambda:self.open_rc12_route("Управление данными","Финансы")))
         def open_row(index):
             row=rows[index]
             source,number=row["source"],row["number"]
@@ -693,7 +737,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 self.payout_item(guild,number)
             else:
                 def download(data):
-                    path,_=QFileDialog.getSaveFileName(dialog,"Сохранить TXT","payment.txt","Текст (*.txt)")
+                    path,_=QFileDialog.getSaveFileName(dialog or area,"Сохранить TXT","payment.txt","Текст (*.txt)")
                     if path:
                         try:
                             with open(path,"xb") as target:
@@ -709,11 +753,16 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 accessible_name="История выплат",open_row=open_row))
         else:
             form.addRow(label("Записей пока нет.","muted"))
+        def change(step):
+            if dialog is not None:
+                dialog.accept()
+            self.finance_history_dialog(page+step,area=area)
         for title,delta,enabled in (("Предыдущая",-1,page>0),("Следующая",1,len(rows)>12)):
             if enabled:
-                form.addRow(self.button(title,lambda step=delta:(dialog.accept(),self.finance_history_dialog(page+step))))
-        form.addRow(self.button("Закрыть",dialog.accept))
-        dialog.exec()
+                form.addRow(self.button(title,lambda step=delta:change(step)))
+        if dialog is not None:
+            form.addRow(self.button("Закрыть",dialog.accept))
+            dialog.exec()
 
     def mp_settlement(self,guild,event,data=None,*,archived=False):
         if data is None:
@@ -919,17 +968,18 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
 
     def setup_diagnostics(self):
         from .diagnostics import CHECKS
+        from .rc12_workspace import Columns,form_for
         body = self.bodies["Диагностика"]
+        columns=Columns(body)
+        checks=form_for(columns.add("Проверки",3))
+        help_box=columns.add("Что делать при ошибке",2)
         self.diagnostic_labels = {}
         for name in CHECKS:
-            card, box = frame(horizontal=True)
-            box.addWidget(label(name, "title"), 1)
             status = self.diagnostic_labels[name] = label("Не проверено", "muted")
-            box.addWidget(status, 1)
-            body.addWidget(card)
-        row = horizontal(body)
-        row.addWidget(self.button("Запустить диагностику", self.run_diagnostics, True))
-        row.addWidget(self.button("Экспорт отчёта", self.export_diagnostics))
+            checks.addRow(name,status)
+        for title,section,tab in (("К каналам","Discord","Каналы"),("К ролям","Роли и права","Роли семьи"),
+                                  ("К копиям","Управление данными","Копии")):
+            help_box.addWidget(self.button(title,lambda s=section,t=tab:self.open_rc12_route(s,t)))
 
     def run_diagnostics(self):
         if getattr(self, "remote_connection", None):
@@ -1070,22 +1120,14 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
 
     def setup_home(self):
         body = self.bodies["Главная"]
-        controls = horizontal(self.bodies["Подключения"])
         self.start_button = self.button("Запустить", self.start_bot, True)
         self.stop_button = self.button("Остановить", self.stop_bot)
         self.restart_button = self.button("Перезапустить", self.restart_bot)
-        controls.addStretch()
-        for button in (self.start_button, self.stop_button, self.restart_button):
-            controls.addWidget(button)
         self.controls()
-        header=self.home_controls=horizontal(body)
         self.overview_period=self.combo([("Сегодня",1),("Последние 7 дней",7),("Последние 30 дней",30)])
         self.overview_period.setCurrentIndex(1)
         self.overview_period.currentIndexChanged.connect(lambda:self.refresh())
-        header.addStretch()
-        header.addWidget(self.overview_period)
-        header.addWidget(self.button("+ Создать сбор",self.event_form,True))
-        header.addWidget(self.button("+ Создать капт",lambda:self.event_form({"event_type":"capt"})))
+        self.overview_period.hide()
         self.home_metrics=QGridLayout()
         body.addLayout(self.home_metrics)
         self.home_details = horizontal(body)
@@ -1267,46 +1309,73 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         reply.finished.connect(finish)
 
     def setup_list(self, page):
+        from .rc12_ui import panel,table
         body = self.bodies[page]
-        bar = horizontal(body)
+        metrics=QGridLayout() if page=="Сборы" else None
+        if metrics is not None:
+            body.addLayout(metrics)
+        page_box=panel(body,"Список мероприятий" if page=="Сборы" else "Архив мероприятий") if page!="Коллеры" else body
+        bar = horizontal(page_box)
         search = QLineEdit()
         search.setPlaceholderText("Поиск по нику, статику или имени" if page == "Состав семьи" else "Поиск по названию, нику или статику")
         bar.addWidget(search, 1)
-        if page != "Коллеры":
-            bar.addWidget(self.button("Фильтры", lambda: self.list_filter_dialog(page), True))
+        options = {"search":search,"toolbar":bar,"metrics":metrics}
+        if page!="Коллеры":
+            controls=QGridLayout()
+            page_box.addLayout(controls)
+            status=self.combo([("Все статусы",""),("Запланировано","planned"),("Регистрация открыта","active"),
+                               ("Регистрация закрыта","closed"),("Ожидает результата","result")] if page=="Сборы" else
+                              [("Все статусы",""),("Завершено","completed"),("Отменено","cancelled")])
+            kind=self.combo([("Все типы",""),("Обычные сборы","regular"),("Капты","capt")])
+            organizer=QLineEdit(placeholderText="Организатор")
+            days=self.combo([("За всё время",0),("Сегодня",1),("Последние 7 дней",7),("Последние 30 дней",30)])
+            filters=(("Статус",status),("Тип мероприятия",kind),("Организатор",organizer),("Период",days))
+            for column,(name,widget) in enumerate(filters):
+                widget.setAccessibleName(name)
+                controls.addWidget(widget,column//2,column%2)
+            def read_filters():
+                options.update(status=status.currentData(),event_type=kind.currentData(),organizer=organizer.text().strip(),days=days.currentData())
+                options["page"]=0
+                self.draw_list(page)
+            for picker in (status,kind,days):
+                picker.currentIndexChanged.connect(read_filters)
+            organizer.textChanged.connect(read_filters)
         if page == "История":
             self.history_selected = set()
-            tools = horizontal(body)
+            tools = QGridLayout()
+            page_box.addLayout(tools)
             self.history_select_button = self.button("Выбрать все", self.select_visible_history)
             self.history_delete_button = self.button("Удалить выбранные сборы", lambda: self.history_operation("delete"), True)
             self.history_clear_button = self.button("Очистить историю сборов", self.clear_history_dialog)
-            for button in (self.history_select_button, self.history_delete_button, self.history_clear_button):
-                tools.addWidget(button)
+            for i,button in enumerate((self.history_select_button,self.history_delete_button,self.history_clear_button,
+                                       self.button("Корзина",lambda:self.open_rc12_route("Управление данными","Корзина")))):
+                tools.addWidget(button,i//2,i%2)
         content = QVBoxLayout()
-        options = {"search": search, "body": content, "toolbar": bar}
+        options["body"]=content
         if page == "Коллеры":
             self.caller_filters(body, options)
         if page == "Сборы":
-            from .rc12_ui import table
-            summary=horizontal(body)
-            summary.addWidget(self.button("Создать сбор",self.event_form,True))
-            summary.addWidget(self.button("Создать капт",lambda:self.event_form({"event_type":"capt"})))
-            summary.addStretch()
-            listing=table(("Мероприятие","Место","Тип","Дата и время","Состав","Статус","Организатор"))
-            listing.cellActivated.connect(lambda index,_:self.event_dialog(options["visible"][index]["id"])
-                                          if index<len(options.get("visible",[])) else None)
-            body.addWidget(listing)
+            listing=table(("Мероприятие","Тип","Дата и время","Состав","Статус","Организатор",""))
+            listing.setAccessibleName("Список мероприятий")
+            def open_row(index):
+                visible=options.get("visible",[])
+                if 0<=index<len(visible):
+                    self.event_dialog(visible[index]["id"])
+            listing.cellActivated.connect(lambda index,_:open_row(index))
+            page_box.addWidget(listing)
             options["listing"]=listing
             options["page"]=0
-            tools=horizontal(body)
+            tools=horizontal(page_box)
             options["previous"]=self.button("Назад",lambda:self.turn_rc12_events(-1))
             options["next"]=self.button("Далее",lambda:self.turn_rc12_events(1))
             options["count"]=label("","muted")
             for widget in (options["previous"],options["count"],options["next"]):
                 tools.addWidget(widget)
+            tools.addWidget(self.button("Обновить",self.refresh))
+            tools.addWidget(self.button("Открыть",lambda:open_row(listing.currentRow()),True))
             tools.addStretch()
         else:
-            body.addLayout(content)
+            page_box.addLayout(content)
         self.filters[page] = options
         search.textChanged.connect(lambda: self.turn_rc12_events(0,reset=True) if page=="Сборы" else self.draw_list(page))
 
@@ -1521,13 +1590,18 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             tab=getattr(self,"rc12_tab","Все мероприятия")
             requested={"Обычные сборы":"regular","Капты":"capt"}.get(tab)
             rows=[]
-            for row in self.store.event_cards(guild,history=True):
+            all_rows=self.store.event_cards(guild,history=True)
+            counts=Counter()
+            stamp=datetime.now(self.zone()).timestamp()
+            for row in all_rows:
                 ready=row["event_type"]=="capt" and row["state"]=="completed" and not row["capt_approved"]
                 if row["state"]!="active" and not ready:
                     continue
                 if requested and row["event_type"]!=requested or cfg.get("event_type") and cfg["event_type"]!=row["event_type"]:
                     continue
-                if cfg.get("status") and cfg["status"]!=row["state"]:
+                state="result" if ready else "closed" if row["closed"] else "planned" if row["starts"]>stamp else "active"
+                counts[state]+=1
+                if cfg.get("status") and cfg["status"]!=state:
                     continue
                 if cfg.get("organizer","").casefold() not in row["organizer_name"].casefold():
                     continue
@@ -1535,16 +1609,31 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                     continue
                 if cfg.get("days") and self.local_date(row["starts"]).date()<datetime.now(self.zone()).date()-timedelta(days=cfg["days"]-1):
                     continue
-                rows.append((row,ready))
+                rows.append((row,state))
+            clear(cfg["metrics"])
+            for i,(title,count) in enumerate((("Запланировано",counts["planned"]),("Регистрация",counts["active"]),
+                                                  ("Ждут результата",counts["result"]))):
+                self.metric_card(cfg["metrics"],title,count if guild else "—",position=(0,i))
             page_size=20
             cfg["page"]=min(cfg["page"],max(0,(len(rows)-1)//page_size))
             index=cfg["page"]
             visible=rows[index*page_size:(index+1)*page_size]
-            cfg["visible"]=[row for row,_ in visible]
-            replace_table(cfg["listing"],[(row["title"],row["place"] or "—","Капт" if row["event_type"]=="capt" else "Сбор",
+            if cfg.get("rendered_events")!=visible:
+                cfg["rendered_events"]=visible
+                table=cfg["listing"]
+                current=table.currentRow()
+                previous=cfg.get("visible",[])
+                selected=previous[current]["id"] if 0<=current<len(previous) else None
+                cfg["visible"]=[row for row,_ in visible]
+                statuses={"planned":"Запланировано","active":"Регистрация открыта",
+                          "closed":"Регистрация закрыта","result":"Ожидает результата"}
+                replace_table(table,[(row["title"],"Капт" if row["event_type"]=="capt" else "Сбор",
                 self.local_date(row["starts"]).strftime("%d.%m.%Y %H:%M"),f"{row['registered']}/{row['capacity']}",
-                "Ожидает результата" if ready else "Регистрация закрыта" if row["closed"] else "Регистрация открыта",
-                row["organizer_name"]) for row,ready in visible])
+                statuses[state],row["organizer_name"],"") for row,state in visible])
+                for row_index,(row,_) in enumerate(visible):
+                    table.setCellWidget(row_index,6,self.button("Открыть",lambda event=row["id"]:self.event_dialog(event)))
+                    if row["id"]==selected:
+                        table.selectRow(row_index)
             cfg["previous"].setEnabled(index>0)
             cfg["next"].setEnabled((index+1)*page_size<len(rows))
             cfg["count"].setText(f"Всего {len(rows)} · Страница {index+1}" if rows else "Нет мероприятий по выбранным условиям.")
@@ -1554,6 +1643,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             return
         if page in ("Сборы", "История"):
             in_trash = False
+            records=[]
             if page == "История":
                 self.history_visible = []
             rows = self.store.event_cards(guild, trash=in_trash, history=True)
@@ -1574,6 +1664,8 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                     continue
                 if page == "История":
                     self.history_visible.append(row["id"])
+                    records.append(row)
+                    continue
                 score = (f"{row['present']}/{row['eligible']}" if row["eligible"] else "—") if page == "История" else f"{row['registered']}/{row['capacity']}"
                 picked = None if page != "История" else (
                     row["id"] in self.history_selected,
@@ -1586,6 +1678,17 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 self.history_select_button.setEnabled(bool(self.history_visible))
                 self.history_delete_button.setEnabled(bool(self.history_selected) and self.owner_access())
                 self.history_clear_button.setEnabled(any(item["state"] != "active" for item in rows) and self.owner_access())
+                if records:
+                    cells=[]
+                    for row in records:
+                        select=QCheckBox(checked=row["id"] in self.history_selected)
+                        select.setAccessibleName(f"Выбрать {row['title']}")
+                        select.toggled.connect(lambda value,number=row["id"]:self.history_pick(number,value))
+                        cells.append((select,row["title"],"Капт" if row["event_type"]=="capt" else "Сбор",
+                                      self.local_date(row["starts"]).strftime("%d.%m.%Y %H:%M"),STATES[row["state"]],
+                                      self.button("Открыть",lambda number=row["id"]:self.event_dialog(number))))
+                    content.addWidget(self.detail_table(("Выбор","Мероприятие","Тип","Дата","Статус",""),cells,
+                        accessible_name="Архив мероприятий",open_row=lambda i:self.event_dialog(records[i]["id"])))
         if not content.count():
             content.addWidget(label("Нет завершённых мероприятий" if page=="История" else
                                     "Нет данных по выбранным условиям.", "muted"))
@@ -1638,34 +1741,36 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                      operation="Окончательное удаление мероприятий")
 
     def setup_calendar(self):
-        body = self.bodies["Календарь"]
-        tools = horizontal(body)
-        tools.addWidget(self.button("‹ Назад", lambda: self.move_month(-1)))
+        from .rc12_workspace import Columns
+        columns=Columns(self.bodies["Календарь"],breakpoint=744)
+        calendar_box=columns.add("Календарь",3)
+        day_box=columns.add("",2)
+        tools = horizontal(calendar_box)
+        back=self.button("‹",lambda:self.move_month(-1))
+        back.setAccessibleName("Предыдущий период календаря")
+        tools.addWidget(back)
         tools.addStretch()
         self.month_title = label("", "title")
         tools.addWidget(self.month_title)
         tools.addStretch()
         tools.addWidget(self.button("Сегодня", self.today))
-        tools.addWidget(self.button("Вперёд ›", lambda: self.move_month(1)))
-        filters=horizontal(body)
-        self.calendar_period=self.combo([("Месяц","month"),("7 дней","week")])
+        following=self.button("›",lambda:self.move_month(1))
+        following.setAccessibleName("Следующий период календаря")
+        tools.addWidget(following)
+        filters=horizontal(calendar_box)
+        self.calendar_period=self.combo([("Месяц","month"),("Неделя","week")])
         self.calendar_type=self.combo([("Все мероприятия",None),("Обычные сборы","regular"),("Капты","capt")])
         for picker,name in ((self.calendar_period,"Период календаря"),(self.calendar_type,"Тип мероприятия")):
             picker.setAccessibleName(name)
             filters.addWidget(picker,1)
             picker.currentIndexChanged.connect(self.draw_calendar)
-        calendar_card,calendar_box=frame()
-        calendar_box.addWidget(label("Календарь","title"))
         self.calendar_grid=QGridLayout()
         self.calendar_grid.setSpacing(5)
         calendar_box.addLayout(self.calendar_grid)
-        body.addWidget(calendar_card)
-        day_card,day_box=frame()
         self.calendar_day_title=label("События выбранного дня","title")
         day_box.addWidget(self.calendar_day_title)
         self.calendar_details=QVBoxLayout()
         day_box.addLayout(self.calendar_details)
-        body.addWidget(day_card)
 
     def move_month(self, step):
         if self.calendar_period.currentData()=="week":
@@ -1683,7 +1788,6 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
 
     def choose_day(self, day):
         self.day = day
-        self.month=day.replace(day=1)
         self.month = day.replace(day=1)
         self.draw_calendar()
 
@@ -1734,6 +1838,8 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
     @staticmethod
     def combo(items):
         widget = ChoiceBox()
+        widget.setMinimumContentsLength(7)
+        widget.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         for title, value in items:
             widget.addItem(title, value)
         return widget
@@ -1797,17 +1903,15 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         return True
 
     def show_profile(self, player):
+        self.profile_key = (player["guild"], player["member"])
+        self.profile_data = {key: value for key, value in dict(player).items() if key not in ("role_map", "family_status")}
         if self.stack.currentIndex()==PAGES.index("Состав семьи"):
             self.rc12_section,self.rc12_tab="Состав семьи","Профиль"
             self.apply_rc12_page("Состав семьи",self.rc12_section,self.rc12_tab)
-        self.profile_key = (player["guild"], player["member"])
-        self.profile_data = {key: value for key, value in dict(player).items() if key not in ("role_map", "family_status")}
         self.profile_status = self.status
         content = self.filters["Состав семьи"]["body"]
         clear(content)
         self.set_family_list_visible(False)
-        back = self.button("‹ К составу семьи",lambda:self.open_rc12_route("Состав семьи","Все участники"))
-        content.addWidget(back, alignment=Qt.AlignmentFlag.AlignLeft)
         title = player["nickname"] or player["name"]
         identifier=player["static_id"] or ""
         name_parts=title.rpartition("|")
@@ -1844,8 +1948,9 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             box.addWidget(label(f"Явка · {percentage(item['rate'])} ({item['attended']} из {item['eligible']})"))
             box.addWidget(label(f"Фактических посещений: {item['visits']} · Без снимка: {item['unknown']}","muted"))
             metrics.addWidget(card,1)
-        card, box = frame()
-        box.addWidget(label("История участия", "title"))
+        from .rc12_workspace import Columns
+        history_columns = Columns(content)
+        box = history_columns.add("История участия", 3)
         history = self.store.report(player["guild"], member=player["member"])
         visited = [row for row in history if row["state"] == "completed" and row["present"]]
         for row in visited[:5]:
@@ -1854,13 +1959,10 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         if not visited:
             box.addWidget(label("Засчитанных посещений пока нет.", "muted"))
         box.addWidget(self.button("Вся история", lambda: self.profile_history(player)))
-        content.addWidget(card)
         paid=self.store.personal_paid(player["guild"],player["member"])
-        finance,summary=frame()
-        summary.addWidget(label("Подтверждённые выплаты","title"))
+        summary=history_columns.add("Подтверждённые выплаты", 2)
         for caption,total in zip(("Мероприятия","Капты","Самостоятельные выплаты"),paid):
             summary.addWidget(label(f"{caption} · {total:,} $".replace(","," "),"muted"))
-        content.addWidget(finance)
         if player["synced"]:
             status = "Синхронизировано с Discord" if self.status == "Подключён" else "Последние сохранённые данные Discord"
             content.addWidget(label(status, "muted"))
@@ -1938,8 +2040,11 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         dialog.exec()
 
     def setup_stats(self):
+        from .rc12_ui import panel
+        from .rc12_workspace import Columns
         body = self.bodies["Статистика"]
-        bar = horizontal(body)
+        filter_box=panel(body,"Фильтры")
+        bar = horizontal(filter_box)
         self.period = self.combo([("Сегодня", 0), ("Последние 7 дней", 7), ("Последние 30 дней", 30),
                                   ("Этот месяц", -1), ("Свой период", None), ("Прошлый месяц", -2), ("Вся история", -3)])
         self.period.setCurrentIndex(3)
@@ -1955,7 +2060,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self.stats_member.setMinimumContentsLength(13)
         for widget in (self.period, self.stats_member, self.stats_role):
             bar.addWidget(widget, 1)
-        tools = horizontal(body)
+        tools = horizontal(filter_box)
         self.stats_kind = QLineEdit()
         self.stats_kind.setPlaceholderText("Название сбора")
         self.stats_event_type=self.combo([("Обычные сборы","regular"),("Капты","capt")])
@@ -1966,7 +2071,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self.capt_metrics = QVBoxLayout()
         self.stats_caller = QLineEdit()
         self.stats_caller.setPlaceholderText("Имя коллера")
-        filters=horizontal(body)
+        filters=horizontal(filter_box)
         filters.addWidget(self.stats_kind,1)
         filters.addWidget(self.stats_caller,1)
         filters.addWidget(self.button("Новый период",self.new_statistics_period))
@@ -1974,18 +2079,22 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             tools.addWidget(self.button("Архив TEST",self.test_archive_dialog))
         self.stats_metrics = QVBoxLayout()
         body.addLayout(self.stats_metrics)
-        card, box = frame()
-        box.addWidget(label("Активность по дням · фактические посещения", "title"))
+        columns=Columns(body)
+        box=columns.add("Активность по дням",3)
         self.stats_chart = Bars()
         box.addWidget(self.stats_chart)
         self.stats_chart_empty=label("Пока нет данных","muted")
         box.addWidget(self.stats_chart_empty)
-        body.addWidget(card)
-        body.addLayout(self.capt_metrics)
-        tools = horizontal(body)
+        results_box=columns.add("",2)
+        self.stats_title=label("Посещения участников","title")
+        results_box.addWidget(self.stats_title)
+        self.stats_recent=QVBoxLayout()
+        results_box.addLayout(self.stats_recent)
+        results_box.addLayout(self.capt_metrics)
+        tools = horizontal(results_box)
         tools.addWidget(self.button("Выбрать месяц", self.pick_stats_month))
-        tools.addWidget(self.button("Экспорт CSV", self.export_stats, True))
         tools.addWidget(self.button("Детализация", self.stats_detail))
+        results_box.addWidget(self.button("Периоды и очистка",lambda:self.open_rc12_route("Управление данными","Периоды")))
         tools.addStretch()
         self.stats_error = label("", "muted")
         body.addWidget(self.stats_error)
@@ -2094,6 +2203,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             self.stats_member.blockSignals(False)
         clear(self.stats_metrics)
         clear(self.capt_metrics)
+        clear(self.stats_recent)
         try:
             rows, people, first, last = self.stats_data()
         except ValueError as exc:
@@ -2126,6 +2236,16 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self.stats_chart.set_data([(day.strftime("%d.%m"), day_counts[day]) for day in days] if rows else [], counts=True)
         self.stats_chart.setVisible(bool(rows))
         self.stats_chart_empty.setVisible(not rows)
+        self.stats_title.setText("Результаты каптов" if self.stats_event_type.currentData()=="capt" else "Посещения участников")
+        if rows:
+            labels={p["member"]:p["nickname"] or p["name"] for p in self.store.directory(guild)}
+            visits=Counter(item["member"] for item in people)
+            if visits:
+                self.stats_recent.addWidget(self.detail_table(("Участник","Посещения"),
+                    [(labels.get(member,f"Discord ID {member}"),count) for member,count in visits.most_common(10)],
+                    accessible_name="Посещения участников"))
+        else:
+            self.stats_recent.addWidget(label("За выбранный период нет завершённых мероприятий.","muted"))
         if self.stats_event_type.currentIndex() and guild and rows:
             begin, end = date_bounds(first,last,self.zone().key)
             info = self.store.capt_statistics(guild,begin,end,events=[row["id"] for row in rows],
@@ -2391,7 +2511,10 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             form.addRow(table)
         dialog.exec()
 
-    def event_fields(self, form, data):
+    def event_fields(self, form, data, *, access=None, timers=None, rates=None):
+        access=access if access is not None else form
+        timers=timers if timers is not None else form
+        rates=rates if rates is not None else form
         values = {}
         for key, title, limit in (("title", "Название", 150), ("place", "Место", 250)):
             item = QLineEdit(data.get(key, ""))
@@ -2419,7 +2542,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         choices = inventory.get("roles", [])
         selected_roles = data.get("roles", settings.get("family_roles", []))
         values["roles"] = self.role_picker(choices, selected_roles, guild=guild)
-        form.addRow("Кто может участвовать", values["roles"])
+        access.addRow("Кто может участвовать", values["roles"])
         event_type = self.combo([("Обычный сбор", "regular"), ("Капт", "capt")])
         event_type.setCurrentIndex(max(0,event_type.findData(data.get("event_type","regular"))))
         event_type.setEnabled(not data.get("id") and "event_type" not in data)
@@ -2434,13 +2557,13 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         cutoff.setValue(data.get("close_before", minutes))
         values["close_before"] = cutoff
         if data.get("id") and not data.get("rc4_finish_minutes"):
-            form.addRow("Закрыть регистрацию до начала, мин", cutoff)
+            timers.addRow("Закрыть регистрацию до начала, мин", cutoff)
         else:
             cutoff.hide()
             finish=self.combo([("5 минут",5),("10 минут",10)])
             finish.setCurrentIndex(int(data.get("rc4_finish_minutes",5)==10))
             values["finish_minutes"]=finish
-            form.addRow("Завершение после закрытия",finish)
+            timers.addRow("Завершение после закрытия",finish)
         def reserve_visibility():
             field=values["reserve_limit"]
             field.setVisible(event_type.currentData()=="capt")
@@ -2452,7 +2575,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         if not data.get("id"):
             individual = QCheckBox("Индивидуальные ставки")
             individual.setChecked(data.get("capt_rates") is not None)
-            form.addRow("Выплаты за капт", individual)
+            rates.addRow("Выплаты за капт", individual)
             values["capt_custom_rates"] = individual
             globals_ = settings["capt_rate"], settings["capt_damage_rate"]
             for key, title, amount in zip(("capt_kill_rate", "capt_damage_rate"),
@@ -2460,13 +2583,13 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 rate = PageSpinBox()
                 rate.setRange(0, 1_000_000_000)
                 rate.setValue(amount)
-                form.addRow(title, rate)
+                rates.addRow(title, rate)
                 values[key] = rate
             def rate_visibility():
                 capt = event_type.currentData() == "capt"
-                form.setRowVisible(individual, capt)
+                rates.setRowVisible(individual, capt)
                 for key in ("capt_kill_rate", "capt_damage_rate"):
-                    form.setRowVisible(values[key], capt and individual.isChecked())
+                    rates.setRowVisible(values[key], capt and individual.isChecked())
             def reset_rates(checked):
                 if not checked:
                     values["capt_kill_rate"].setValue(globals_[0])
@@ -2490,7 +2613,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 selected.append((fallback, f"Недоступный выбор · ID {fallback}"))
             item = self.combo([("Не выбран", 0), *((name, value) for value,name in selected)])
             item.setCurrentIndex(max(0, item.findData(fallback)))
-            form.addRow(title, item)
+            access.addRow(title, item)
             values[key] = item
             if key=="channel":
                 item.setEnabled(not data.get("id"))
@@ -2629,6 +2752,9 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         return bool(dialog.exec())
 
     def closeEvent(self,event):
+        if not self.rc12_leave_form():
+            event.ignore()
+            return
         if self.rc12_editor and not self.rc12_leave_event():
             event.ignore()
             return
@@ -2640,28 +2766,19 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         if hasattr(self,"settings_nav"):
             self.update_settings_navigation(False)
             self.rc12_sidebar_layout()
-            from PySide6.QtWidgets import QBoxLayout
-            direction=QBoxLayout.Direction.TopToBottom if self.width()-self.main_sidebar.width()<640 else QBoxLayout.Direction.LeftToRight
-            if hasattr(self,"rc12_publication_split"):
-                self.rc12_publication_split.setDirection(direction)
-            editor=self.rc12_editor
-            if editor:
-                editor["columns"].setDirection(direction)
         self.layout_settings_cards()
-        if hasattr(self,"home_controls"):
+        if hasattr(self,"home_details"):
             from PySide6.QtWidgets import QBoxLayout
             direction=QBoxLayout.Direction.TopToBottom if self.width()-self.main_sidebar.width()<560 else QBoxLayout.Direction.LeftToRight
-            for box in (self.home_controls,self.home_details,self.home_bottom):
+            for box in (self.home_details,self.home_bottom):
                 box.setDirection(direction)
-        if hasattr(self,"home_controls") and self.stack.currentIndex()==PAGES.index("Главная"):
+            self.rc12_header_layout.setDirection(QBoxLayout.Direction.TopToBottom if self.width()<910 else
+                                                 QBoxLayout.Direction.LeftToRight)
+        if hasattr(self,"home_details") and self.stack.currentIndex()==PAGES.index("Главная"):
             if (event.oldSize().width()<1000)!=(event.size().width()<1000):
                 self.draw_home()
         if hasattr(self,"design_mode"):
             self.layout_design_preview()
-        if hasattr(self, "templates_body") and self.stack.currentIndex() == PAGES.index("Шаблоны"):
-            count = self.template_columns()
-            if count != getattr(self, "rendered_template_columns", None):
-                self.draw_templates()
 
     def layout_settings_cards(self):
         from PySide6.QtWidgets import QBoxLayout
@@ -2673,30 +2790,32 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             if columns:=getattr(self,name,None):
                 columns.setDirection(direction)
 
-    def template_columns(self):
-        return 3 if self.width() >= 1180 else 2 if self.width() >= 875 else 1
+    @property
+    def rendered_template_columns(self):
+        from PySide6.QtWidgets import QBoxLayout
+        return 2 if self.template_columns.columns.direction() == QBoxLayout.Direction.LeftToRight else 1
 
     @cache_render
     def draw_templates(self):
-        clear(self.templates_body)
         guild = self.current_guild()
-        columns = self.template_columns()
-        self.rendered_template_columns = columns
-        for index, (name, data) in enumerate(self.store.templates(guild or 0).items()):
+        for layout in self.template_groups.values():
+            clear(layout)
+        for name,data in self.store.templates(guild or 0).items():
             card, box = frame()
             box.addWidget(label(f"◇  {name}", "title"))
             box.addWidget(label(f"Мест: {data.get('capacity',30)} · Место: {data.get('place','—')}", "muted"))
             buttons = horizontal(box)
             for text, callback in (
-                ("Изменить", lambda n=name,v=data: self.template_dialog(n, v)),
+                ("Редактировать", lambda n=name,v=data: self.template_dialog(n, v)),
                 ("Копировать", lambda n=name,v=data: self.template_dialog(None, dict(v)|{"title": f"{n} — копия"})),
                 ("Удалить", lambda n=name: self.delete_template(n)),
             ):
                 buttons.addWidget(self.button(text, callback))
-            box.addWidget(self.button("Использовать", lambda config=dict(data): self.event_form(config), True))
-            self.templates_body.addWidget(card, index // columns, index % columns)
-        for i in range(3):
-            self.templates_body.setColumnStretch(i, int(i < columns))
+            buttons.addWidget(self.button("Использовать", lambda config=dict(data): self.event_form(config), True))
+            self.template_groups.get(data.get("event_type"),self.template_groups["regular"]).addWidget(card)
+        for layout in self.template_groups.values():
+            if not layout.count():
+                layout.addWidget(label("Шаблонов пока нет.","muted"))
 
     def template_dialog(self, name=None, data=None):
         if not (guild := self.current_guild()):
@@ -2731,60 +2850,65 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
 
     def setup_channels(self):
         from .discord_logs import LOG_CHANNELS
+        from .rc12_workspace import Columns,form_for
         body = self.bodies["Каналы и права"]
-        self.server_title = label("—", "muted")
-        body.addWidget(self.server_title)
+        self.server_title = label("—", "muted",)
+        self.server_title.hide()
         cards={}
+        self.rc12_channel_extras={}
         for name in ("Каналы","Голосовые","Панели","Журналы","Роли семьи","Приоритеты"):
-            card,box=frame()
+            card=QWidget()
+            root=QVBoxLayout(card)
+            root.setContentsMargins(0,0,0,0)
             body.addWidget(card)
-            box.addWidget(label(name,"title"))
-            cards[name]=card,box
-        self.rc12_route_controls={name:card for name,(card,_) in cards.items()}
+            columns=Columns(root)
+            titles={"Каналы":("Мероприятия","Рекрутинг и служебные каналы"),
+                    "Голосовые":("Мероприятия","Собеседования"),
+                    "Панели":("Family Hub","Другие панели"),
+                    "Журналы":("Служебный аудит","Журналы сервиса"),
+                    "Роли семьи":("Основные роли","Доступ руководства"),
+                    "Приоритеты":("Обычные сборы","Капты")}
+            left,right=(columns.add(title) for title in titles[name])
+            cards[name]=card,left,right
+            self.rc12_channel_extras[name]=right
+        self.rc12_route_controls={name:card for name,(card,_,_) in cards.items()}
+        self.rc12_channel_bodies={name:root for name,card in self.rc12_route_controls.items()
+                                  if (root:=card.layout()) is not None}
         self.channels={}
         groups={"public":"Каналы","capt":"Каналы","history":"Каналы","control":"Каналы","stats":"Панели",
                 "dashboard":"Панели","audit":"Журналы","voice":"Голосовые","capt_voice":"Голосовые"}
         headings={"control":"Служебный канал и файлы оформления","dashboard":"Канал Family Hub"}
-        def routing_actions(box):
-            bar=horizontal(box)
-            bar.addWidget(self.button("Проверить права",self.check_permissions),1)
-            bar.addWidget(self.button("Сохранить",self.save_channels,True),1)
         for key in groups:
-            box=cards[groups[key]][1]
+            box=cards[groups[key]][2 if key=="stats" else 1]
             box.addWidget(label(headings.get(key,CHANNEL_KEYS[key])))
             picker=self.channels[key]=self.combo([])
             picker.setEditable(True)
             picker.completer().setFilterMode(Qt.MatchFlag.MatchContains)
             picker.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
             box.addWidget(picker)
-        for name in ("Каналы","Голосовые","Панели","Журналы","Роли семьи"):
-            routing_actions(cards[name][1])
-        cards["Каналы"][1].addWidget(self.button("Доступные каналы публикаций",lambda:self.service_publication_settings()))
-        cards["Каналы"][1].addWidget(self.button("Каналы заявок и очередей",lambda:self.service_queue_routes()))
+        self.rc12_priority_columns=cards["Приоритеты"][1:]
         service_box=cards["Журналы"][1]
         self.log_channels={}
+        legacy=QWidget()
+        legacy.setVisible(False)
+        body.addWidget(legacy)
+        legacy_box=QVBoxLayout(legacy)
+        legacy.hide()
         for key,title in LOG_CHANNELS.items():
-            service_box.addWidget(label(title))
             picker=self.log_channels[key]=self.combo([])
             picker.setAccessibleName(title)
-            service_box.addWidget(picker)
+            legacy_box.addWidget(picker)
         self.log_route_note=label("Пустой выбор отключает соответствующий журнал.","muted")
-        service_box.addWidget(self.log_route_note)
-        service_box.addWidget(self.button("Проверить права журналов",lambda:self.configure_log_routes(save=False)))
-        service_box.addWidget(self.button("Сохранить каналы логов",lambda:self.configure_log_routes(save=True)))
-        service_box.addWidget(self.button("Журналы персонала и публикаций",lambda:self.open_log_settings_rc12()))
+        legacy_box.addWidget(self.log_route_note)
+        service_box.addWidget(self.button("Открыть журнал",lambda:self.open_rc12_route("Диагностика","Действия семьи")))
         panel_box=cards["Панели"][1]
-        panel_box.addWidget(self.button("Family Hub",lambda:self.open_rc12_route("Discord","Family Hub")))
-        panel_box.addWidget(self.button("Опубликовать отдельную статистику",self.publish_statistics_panel))
-        role_box=cards["Роли семьи"][1]
-        self.role_forms=QFormLayout()
-        self.role_forms.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        role_box.addLayout(self.role_forms)
+        panel_box.addWidget(self.button("Макет и настройки",lambda:self.open_rc12_route("Discord","Family Hub")))
+        panel_box.addWidget(self.button("Опубликовать / обновить",self.publish_family_hub))
+        cards["Панели"][2].addWidget(self.button("Опубликовать статистику",self.publish_statistics_panel))
+        cards["Панели"][2].addWidget(self.button("Анкета и панель",lambda:self.open_rc12_route("Рекрутинг","Анкета и панель")))
+        self.role_forms=form_for(cards["Роли семьи"][1])
+        self.access_forms=form_for(cards["Роли семьи"][2])
         self.role_pickers={}
-        role_box.addWidget(self.button("Выдача ролей рекрутинга",lambda:self.service_settings("recruitment")))
-        rank_box=cards["Приоритеты"][1]
-        rank_box.addWidget(self.button("Приоритеты обычных сборов",self.rank_priorities))
-        rank_box.addWidget(self.button("Приоритеты каптов",lambda:self.rank_priorities(capt=True)))
         self.channel_note = label("Подключите Discord для загрузки серверов, каналов и ролей.", "muted")
         body.addWidget(self.channel_note)
         recovery = horizontal(body)
@@ -2795,9 +2919,13 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             item.hide()
         recovery.addStretch()
 
-    def rank_priorities(self, *, capt=False):
+    def rank_priorities(self, *, capt=False, area=None):
+        from .rc12_workspace import form_for,guarded
         guild = self.current_guild()
         if not guild:
+            if area is not None:
+                area.layout_box.addWidget(label("Выберите Discord-сервер.","muted"))
+                return
             self.warn("Выберите сервер Discord.")
             return
         inventory = self.inventory.get(guild, {})
@@ -2806,8 +2934,12 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         current = self.store.settings(guild)
         prefix = "capt_priorities" if capt else "rank_priorities"
         ordered = list(current.get(prefix, []))
-        dialog, form = self.form_dialog("Приоритеты каптов" if capt else "Приоритеты обычных сборов", key="rank-priorities", size=(650, 570))
-        form.addRow("Сервер", label(self.server.currentText()))
+        dialog=None
+        if area is None:
+            dialog,form=self.form_dialog("Приоритеты каптов" if capt else "Приоритеты обычных сборов",key="rank-priorities",size=(650,570))
+            form.addRow("Сервер",label(self.server.currentText()))
+        else:
+            form=form_for(area.layout_box)
         enabled = QCheckBox("Использовать приоритеты рангов")
         enabled.setChecked(current.get(prefix + "_enabled", False))
         form.addRow(enabled)
@@ -2849,9 +2981,13 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 ordered.append(role)
                 redraw(len(ordered)-1)
 
-        for text, callback in (("Добавить роль", add), ("Выше", lambda: move(-1)),
-                               ("Ниже", lambda: move(1)), ("Удалить из списка", remove)):
-            form.addRow(self.button(text, callback))
+        tools=QHBoxLayout()
+        for text, callback in (("Добавить роль",add),("↑" if area else "Выше",lambda:move(-1)),
+                              ("↓" if area else "Ниже",lambda:move(1)),("×" if area else "Удалить из списка",remove)):
+            control=self.button(text,callback)
+            control.setAccessibleName({"↑":"Переместить роль выше","↓":"Переместить роль ниже","×":"Удалить роль"}.get(text,text))
+            tools.addWidget(control)
+        form.addRow(tools)
 
         def reload_roles():
             def loaded(items):
@@ -2865,16 +3001,31 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 for role, name in roles.items():
                     picker.addItem(name, role)
                 redraw(listing.currentRow())
-            self.network(lambda worker: worker.inventory(), loaded, self.warn,
+            self.network(lambda worker: worker.inventory(), guarded(area,loaded), self.warn,
                          operation="Обновление ролей приоритета")
         form.addRow(self.button("Обновить роли", reload_roles))
         form.addRow(label("Остальные роли имеют обычный приоритет.", "muted"))
         redraw()
-        if self.accept(dialog, form, ok="Сохранить"):
+        initial=enabled.isChecked(),list(ordered)
+        status=label("","muted")
+        def save():
+            applied=enabled.isChecked(),list(ordered)
             options = {"capt": True} if capt else {}
-            self.network(lambda worker: worker.save_rank_priorities(guild, enabled.isChecked(), ordered, **options),
-                         lambda _: self.channel_feedback("Приоритеты рангов сохранены."), self.warn,
+            def saved(_):
+                nonlocal initial
+                initial=applied
+                status.setText("Приоритеты сохранены.")
+                self.channel_feedback("Приоритеты рангов сохранены.")
+            self.network(lambda worker: worker.save_rank_priorities(guild,*applied,**options),
+                         guarded(area,saved), self.warn,
                          operation="Сохранение приоритетов рангов")
+        if dialog is not None:
+            if self.accept(dialog,form,ok="Сохранить"):
+                save()
+        else:
+            form.addRow(status)
+            form.addRow(self.button("Сохранить приоритеты",save,True))
+            area.guard(lambda:(enabled.isChecked(),ordered)!=initial,save)
 
     def copy_channel_details(self):
         technical = self.read_log()
@@ -2970,6 +3121,10 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                               failed=bool(warnings), retry=bool(warnings))
 
     def select_server(self, *_):
+        if self.selected!=self.server.currentData() and not self.rc12_leave_form():
+            with QSignalBlocker(self.server):
+                self.server.setCurrentIndex(self.server.findData(self.selected))
+            return
         if self.rc12_editor and self.selected != self.server.currentData():
             if not self.rc12_leave_event():
                 with QSignalBlocker(self.server):
@@ -2995,6 +3150,10 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self.fill_channels()
         self.fill_design_servers()
         self.change_period()
+        if previous!=self.selected and hasattr(self,"rc12_section"):
+            target=SECTIONS[self.rc12_section].get(self.rc12_tab)
+            if target in self.rc12_work_pages or target=="Каналы и права":
+                self.rc12_reload_area()
         self.refresh()
 
     def fill_channels(self):
@@ -3005,6 +3164,8 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self._channel_guild = guild
         inventory = self.inventory.get(guild, {})
         settings = self.store.settings(guild)
+        self.rc12_saved_channels=dict(settings["channels"])
+        self.rc12_saved_roles={}
         self.fill_log_channels(guild,inventory,same)
         for key, picker in self.channels.items():
             blocker = QSignalBlocker(picker)
@@ -3025,19 +3186,21 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                               if unavailable else "Введите название канала или категории для поиска.")
             picker.setCurrentIndex(max(0, picker.findData(configured)))
             del blocker
-        while self.role_forms.rowCount():
-            self.role_forms.removeRow(0)
+        for form in (self.role_forms,self.access_forms):
+            while form.rowCount():
+                form.removeRow(0)
         for key, title in ROLE_KEYS.items():
             settings_keys = {"family": "family_roles", "notify": "notification_roles", "capt_notify": "capt_notification_roles", "statistics": "statistics_roles"}
             selected = settings.get(settings_keys[key], []) if key in settings_keys else settings["access"].get(key, [])
             if key == "caller" and settings["organizer_role"]:
                 selected = [*selected, settings["organizer_role"]]
+            self.rc12_saved_roles[key]=sorted(set(selected)-{guild})
             selected = [role for role in draft_roles.get(key, selected) if role != guild]
             options = [(role,name) for role,name in inventory.get("roles", []) if role != guild]
             item = self.role_picker(options, selected, guild=guild)
             item.setAccessibleName(title)
             self.role_pickers[key] = item
-            self.role_forms.addRow(title, item)
+            (self.role_forms if key in settings_keys else self.access_forms).addRow(title,item)
 
     def fill_log_channels(self,guild,inventory,same):
         from .discord_logs import LOG_CHANNELS
@@ -3154,6 +3317,8 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             if counts is not None:
                 message += f" Синхронизация завершена. Загружено участников: {counts[0]}. Загружено коллеров: {counts[1]}."
             warnings = result["warnings"]
+            self.rc12_saved_channels=values
+            self.rc12_saved_roles={key:sorted(set(entries)) for key,entries in roles.items()}
             self.channel_feedback("\n".join([message, *warnings]), failed=bool(warnings), retry=bool(warnings))
             if continuation:
                 self.job_continuation = continuation
@@ -3664,26 +3829,26 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                          lambda _: QMessageBox.information(self, SERVICE, "Тестовая карточка отправлена."))
 
     def setup_connections(self):
+        from .rc12_workspace import Columns
         body = self.bodies["Подключения"]
         tabs = QTabWidget()
-        links = horizontal(body)
-        links.addWidget(self.button("Пригласить бота", self.invite_bot))
-        links.addWidget(self.button("Отключить / восстановить сервер", self.toggle_current_guild))
+        columns=Columns(body)
+        discord_box=columns.add("Discord",3)
+        telegram_box=columns.add("Telegram",2)
         self.connection_status = {}
         self.connection_summaries = {}
-        for platform, text in (("Discord", "Проверить соединение и права"),
-                               ("Telegram", "Необязательное подключение через BotFather"),
-                               ("Диагностика", "Проверить Gateway Intents и доступ к каналам")):
-            card, box = frame(True)
-            copy = QVBoxLayout()
-            copy.addWidget(label(platform, "title"))
+        for platform,text,box in (("Discord","Проверить соединение и права",discord_box),
+                                  ("Telegram","Необязательное подключение через BotFather",telegram_box)):
             summary = label(text, "muted")
             self.connection_summaries[platform] = summary
-            copy.addWidget(summary)
-            box.addLayout(copy, 1)
-            box.addWidget(self.button("Настроить", lambda platform=platform: self.connection_dialog(platform)))
-            card.setMinimumHeight(116)
-            body.addWidget(card)
+            box.addWidget(summary)
+        discord_box.addWidget(self.button("Ввести / заменить токен",lambda:self.configure_token("discord")))
+        controls=QGridLayout()
+        for index,button in enumerate((self.start_button,self.stop_button,self.restart_button,
+                                       self.button("Отключить / восстановить сервер",self.toggle_current_guild))):
+            controls.addWidget(button,index//2,index%2)
+        discord_box.addLayout(controls)
+        telegram_box.addWidget(self.button("Настроить Telegram",lambda:self.connection_dialog("Telegram")))
         self.connection_tabs = tabs
         self.connection_popup = fitted_dialog(self, "Подключения", self.preferences, "connections", (680,380))
         QVBoxLayout(self.connection_popup).addWidget(tabs)
@@ -3776,7 +3941,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 self.network(lambda worker: worker.set_system_owner(guild, int(value)),
                              lambda _: self.load_inventory(), self.warn, operation="Назначение владельца")
 
-    def startup_settings(self,box=None):
+    def startup_settings(self,box=None,*,area=None):
         dialog, form = self.form_dialog("Запуск") if box is None else (None,self.inline_form(box))
         tray = QCheckBox("Сворачивать в трей")
         tray.setChecked(self.in_tray.isChecked())
@@ -3790,8 +3955,12 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         for widget in (tray, auto, windows, reconnect):
             form.addRow(widget)
         status=label("","muted")
+        def values():
+            return tuple(option.isChecked() for option in (tray,auto,windows,reconnect))
+        baseline=values()
 
         def save():
+            nonlocal baseline
             self.in_tray.setChecked(tray.isChecked())
             for key, enabled in (("tray", tray), ("autostart_bot", auto), ("reconnect", reconnect)):
                 self.preferences.setValue(key, enabled.isChecked())
@@ -3799,6 +3968,9 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 self.toggle_autostart(windows.isChecked())
             self.settings_status.setText("Настройки запуска сохранены.")
             status.setText(self.settings_status.text())
+            baseline=values()
+        if area:
+            area.guard(lambda:values()!=baseline,save)
         if box is not None:
             form.addRow(self.button("Сохранить",save,True))
             form.addRow(status)
@@ -3869,7 +4041,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         form.addRow(self.button("Архивировать выбранное",archive,True))
         dialog.exec()
 
-    def backup_settings(self,box=None):
+    def backup_settings(self,box=None,*,area=None):
         if getattr(self, "remote_connection", None):
             if box is not None:
                 box.addWidget(label("Копии серверной базы создаются и проверяются в Cramer Server Manager.","muted"))
@@ -3882,12 +4054,17 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         form.addRow(self.button("Сохранить копию", self.backup))
         form.addRow(self.button("Восстановить из копии", self.restore_database))
         status=label("","muted")
+        original=auto.isChecked()
 
         def save():
+            nonlocal original
             self.preferences.setValue("daily_backup", auto.isChecked())
             self.daily_backup()
             self.settings_status.setText("Параметры резервного копирования сохранены.")
             status.setText(self.settings_status.text())
+            original=auto.isChecked()
+        if area:
+            area.guard(lambda:auto.isChecked()!=original,save)
         if box is not None:
             form.addRow(self.button("Сохранить",save,True))
             form.addRow(status)
@@ -3920,7 +4097,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 self.stop_bot()
             restore_stopped()
 
-    def reminder_settings(self,box=None,group=None):
+    def reminder_settings(self,box=None,group=None,*,area=None):
         guild = self.current_guild()
         if not guild:
             if box is not None:
@@ -3945,10 +4122,10 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         form.addRow(automatic)
         finish = {}
         for kind, caption in (("regular", "Автозавершение сборов"), ("capt", "Автозавершение каптов")):
-            box = QCheckBox(caption)
-            box.setChecked(current.get("auto_finish_" + kind, False))
-            form.addRow(box)
-            finish["auto_finish_" + kind] = box
+            option = QCheckBox(caption)
+            option.setChecked(current.get("auto_finish_" + kind, False))
+            form.addRow(option)
+            finish["auto_finish_" + kind] = option
         timing = {}
         for key, title in (("registration_close_before", "Закрыть регистрацию за, мин"),):
             spin = PageSpinBox()
@@ -3964,6 +4141,10 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             for widget in (automatic,*finish.values(),*timing.values()):
                 form.setRowVisible(widget,False)
         status=label("","muted")
+        def values():
+            return (zone.text(),intervals.text(),reminders.isChecked(),test.isChecked(),automatic.isChecked(),
+                    *(option.isChecked() for option in finish.values()),*(spin.value() for spin in timing.values()))
+        baseline=values()
 
         def save():
             if guild!=self.current_guild():
@@ -3987,28 +4168,44 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                     options.pop(key)
             elif group=="Напоминания":
                 options={key:options[key] for key in ("zone","intervals","private_reminders_enabled","test")}
+            submitted=values()
             def saved(_):
+                nonlocal baseline
                 self.settings_status.setText("Часовой пояс и напоминания сохранены.")
                 from shiboken6 import isValid
-                if box is not None and guild==self.current_guild() and isValid(status):
+                baseline=submitted
+                if box is not None and guild==self.current_guild() and isValid(status) and (area is None or area.active):
                     status.setText("Настройки автоматизации сохранены.")
                 self.change_period()
             self.store_write(lambda:self.store.update_settings(guild,**options),saved)
+        if area:
+            area.guard(lambda:values()!=baseline,save)
         if box is not None:
             form.addRow(self.button("Сохранить",save,True))
             form.addRow(status)
         elif self.accept(dialog,form):
             save()
 
-    def discord_identity(self):
+    def discord_identity(self,*,area=None):
+        from .rc12_workspace import Columns,form_for,guarded
         guild = self.current_guild()
         if not guild:
+            if area is not None:
+                area.layout_box.addWidget(label("Выберите сервер Discord.","muted"))
+                return
             self.warn("Выберите сервер Discord.")
             return
-        dialog, form = self.form_dialog("Профиль Discord-бота")
+        dialog=None
+        if area is None:
+            dialog,form=self.form_dialog("Профиль Discord-бота")
+        else:
+            columns=Columns(area.layout_box)
+            form=form_for(columns.add("Профиль",3))
+            preview=columns.add("Предпросмотр",2)
         avatar = QLineEdit()
         avatar.setReadOnly(True)
-        name = QLineEdit("Cramer")
+        inventory=self.inventory.get(guild,{})
+        name = QLineEdit(inventory.get("bot_name",""),placeholderText="Имя Discord-бота")
         name.setMaxLength(32)
         form.addRow("Имя Discord-бота", name)
         form.addRow("Файл аватара", avatar)
@@ -4018,9 +4215,31 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 avatar.setText(path)
         form.addRow(self.button("Выбрать изображение", choose))
         form.addRow(label("Имя и аватар изменятся для этого бота на всех подключённых серверах.", "muted"))
-        if self.accept(dialog, form):
+        status=label("","muted")
+        if area is not None:
+            thumbnail=label("","avatar")
+            thumbnail.setFixedSize(54,54)
+            thumbnail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.show_avatar(thumbnail,inventory.get("bot_avatar",""))
+            preview.addWidget(thumbnail)
+            display=label(name.text() or "Имя пока недоступно","title")
+            preview.addWidget(display)
+            preview.addWidget(label("Бот", "muted"))
+            preview.addWidget(status)
+            name.textChanged.connect(lambda value:display.setText(value or "Имя пока недоступно"))
+            def preview_avatar(value):
+                pix=QPixmap(value)
+                if not pix.isNull():
+                    thumbnail.setPixmap(pix.scaled(54,54,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
+            avatar.textChanged.connect(preview_avatar)
+        initial=(name.text(),avatar.text())
+
+        def save():
             try:
-                data = Path(avatar.text()).read_bytes() if avatar.text() else None
+                path=Path(avatar.text()) if avatar.text() else None
+                if path and path.stat().st_size>8*1024**2:
+                    return self.warn("Выберите изображение до 8 МБ.")
+                data=path.read_bytes() if path else None
             except OSError:
                 self.warn("Не удалось прочитать файл аватара.")
                 return
@@ -4028,9 +4247,22 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             if len(username) < 2:
                 self.warn("Имя Discord должно содержать от 2 до 32 символов.")
                 return
+            if area is not None and not self.confirm_dialog("Сохранить профиль бота","Применить имя и аватар на всех серверах этого бота?"):
+                return
+            def saved(message):
+                nonlocal initial
+                self.settings_status.setText(message)
+                status.setText(message)
+                initial=(name.text(),avatar.text())
             self.network(lambda worker: worker.update_bot_identity(guild, username, data),
-                         self.settings_status.setText, self.warn,
+                         guarded(area,saved), self.warn,
                          operation="Обновление профиля Discord-бота")
+        if area is None:
+            if self.accept(dialog,form):
+                save()
+        else:
+            area.guard(lambda:(name.text(),avatar.text())!=initial,save)
+            self.rc12_footer(("Отменить",self.rc12_reload_area,False),("Сохранить настройки",save,True))
 
     def updates(self,callback=None):
         def version_key(value):
@@ -4053,6 +4285,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self.submit(latest,show)
 
     def setup_logs(self):
+        from .rc12_ui import panel
         body = self.bodies["Журнал действий"]
         tools = horizontal(body)
         self.log_search = QLineEdit()
@@ -4060,10 +4293,9 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self.log_level = self.combo([("Все уровни", ""), ("Ошибки", "ERROR"), ("Предупреждения", "WARNING"), ("Сведения", "INFO")])
         tools.addWidget(self.log_search, 1)
         tools.addWidget(self.log_level)
-        tools.addWidget(self.button("Экспорт", self.export_logs, True))
         self.log_filter_bar = QWidget()
         self.log_filter_bar.setObjectName("logFilterBar")
-        log_filters = QHBoxLayout(self.log_filter_bar)
+        log_filters = QGridLayout(self.log_filter_bar)
         log_filters.setContentsMargins(0,0,0,0)
         self.log_action = self.combo([("Все действия", ""), ("Создание", "Создан"), ("Редактирование", "Измен"),
                                       ("Регистрация", "Запись"), ("Выход", "Выход"), ("Отметки", "Отметка"),
@@ -4075,19 +4307,21 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self.log_date_enabled = QCheckBox("Дата")
         self.log_date.setEnabled(False)
         self.log_date_enabled.toggled.connect(self.log_date.setEnabled)
-        for widget in (self.log_action, self.log_event, self.log_date_enabled, self.log_date):
-            log_filters.addWidget(widget)
+        for index,widget in enumerate((self.log_action, self.log_event,self.log_date_enabled,self.log_date)):
+            log_filters.addWidget(widget,index//2,index%2)
         body.addWidget(self.log_filter_bar)
         self.log_tabs = QTabWidget()
         self.log_widgets = []
         for title in ("Действия семьи", "Технический журнал"):
             pane = QWidget()
             outer = QVBoxLayout(pane)
-            content = wrap(outer)
+            content = panel(outer,title)
             content.setSpacing(8)
-            self.log_widgets.append(content)
+            listing=QVBoxLayout()
+            content.addLayout(listing)
+            self.log_widgets.append(listing)
             self.log_tabs.addTab(pane, title)
-        self.log_tabs.setMinimumHeight(515)
+        self.log_tabs.tabBar().hide()
         body.addWidget(self.log_tabs)
         self.log_search.textChanged.connect(self.draw_logs)
         self.log_tabs.currentChanged.connect(self.draw_logs)
@@ -4149,18 +4383,37 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self.log_filter_bar.setVisible(not technical)
         content = self.log_widgets[self.log_tabs.currentIndex()]
         clear(content)
-        for text, stamp, player, event, avatar in self.log_entries():
-            card = self.row_card(content, text, stamp, "",
-                                 (lambda player=player: self.open_audit_player(player)) if player else None, avatar)
+        entries=self.log_entries()
+        if not entries:
+            content.addWidget(label("Записей нет","muted"))
+            return
+        values=[]
+        for text,stamp,player,event,_ in entries:
+            if technical:
+                parsed=re.match(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:,\d+)?) (\w+) (.*)$",text)
+                values.append(parsed.groups() if parsed else ("—","—",text))
+            else:
+                actor,_,action=text.partition(" · ")
+                values.append((stamp,actor,action))
+        def details(index):
+            text,stamp,player,event,_=entries[index]
+            dialog,form=self.form_dialog("Подробности записи",size=(650,390))
+            form.addRow(label(text))
+            if stamp:
+                form.addRow(label(stamp,"muted"))
+            if player:
+                form.addRow(self.button("Личное дело",lambda:(dialog.accept(),self.open_audit_player(player))))
             if event:
-                tone = "#ff5365" if any(key in text.casefold() for key in ("отмен", "удал", "выход")) else "#4ee38a"
-                point = label("●")
-                point.setStyleSheet(f"color:{tone}")
-                card.layout().insertWidget(0, point)
-                card.layout().addWidget(self.button("Сбор", lambda event=event: self.open_audit_event(event)))
-        if not content.count():
-            content.addWidget(label("Записей нет", "muted"))
-        content.addStretch()
+                form.addRow(self.button("Мероприятие",lambda:(dialog.accept(),self.open_audit_event(event))))
+            dialog.exec()
+        view=self.detail_table(("Время","Уровень","Запись") if technical else ("Время","Участник","Действие"),
+                               values,accessible_name="Технический журнал" if technical else "Действия семьи",open_row=details)
+        content.addWidget(view)
+        tools=horizontal(content)
+        tools.addWidget(self.button("Детали" if technical else "Открыть",
+                                   lambda:details(view.currentRow()) if view.currentRow()>=0 else None))
+        tools.addWidget(self.button("Скопировать подробности",
+            lambda:QApplication.clipboard().setText(" ".join(entries[view.currentRow()][:2])) if view.currentRow()>=0 else None))
 
     def export_logs(self):
         path, _ = QFileDialog.getSaveFileName(self, "Экспорт журнала", "cramer-log.csv", "CSV (*.csv)")

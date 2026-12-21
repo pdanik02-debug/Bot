@@ -70,8 +70,12 @@ class DiscordDesktopActions(DesktopActions, RC12Actions):
             configured_owner = await bot.call("owner_id")
             local_owner = bool(application and application.owner
                                and application.owner.id == (configured_owner or application.owner.id))
+            account=getattr(bot,"user",None)
             item.update(owner_access=local_owner,channels=text, voice=voice, channel_groups=groups,
                         organizer_name=owner.display_name if owner else "",
+                        organizer_id=owner.id if owner else 0,
+                        bot_name=getattr(account,"name",""),
+                        bot_avatar=getattr(getattr(account,"display_avatar",None),"url",""),
                         member_joined={member.id: int(member.joined_at.timestamp())
                                        for member in guild.members if member.joined_at},
                         assignable_roles=[role.id for role in guild.roles if role.is_assignable()],

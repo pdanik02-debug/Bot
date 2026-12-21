@@ -1,6 +1,7 @@
 """Qt panels for RC12 publication, personnel and the rank editor."""
 import copy
 import json
+import re
 from pathlib import Path
 from uuid import uuid4
 
@@ -10,8 +11,9 @@ from PySide6.QtWidgets import (QCheckBox,QComboBox,QFileDialog,QFormLayout,QGrid
     QLabel,QLineEdit,QListWidget,QListWidgetItem,QPushButton,QSizePolicy,QTableWidget,QTableWidgetItem,QTextEdit,
     QVBoxLayout,QWidget)
 
-from .rank_catalog import METRICS, OPS, PERIODS, rank_title
-from .rc12_navigation import SECTIONS, INDEX
+from .rank_catalog import METRICS, OPS, PERIODS, normalize_rule, rank_title
+from .rc12_navigation import HEADINGS, SECTIONS
+from .rc12_workspace import Columns, WorkArea, form_for, guarded
 from .widgets import MultiChoice, PageSpinBox
 
 
@@ -41,10 +43,12 @@ def selected(picker):
 
 def replace_table(table, rows):
     table.setRowCount(len(rows))
+    table.setMinimumHeight(34+max(2,min(7,len(rows)))*39)
     for row, values in enumerate(rows):
         for column,value in enumerate(values):
             item=QTableWidgetItem(str(value if value is not None else "—"))
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            item.setToolTip(item.text())
             table.setItem(row,column,item)
 
 
@@ -53,10 +57,11 @@ def table(headers):
     view.setHorizontalHeaderLabels(headers)
     view.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
     view.verticalHeader().hide()
-    view.setMinimumHeight(240)
+    view.setMinimumHeight(112)
     view.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Expanding)
     view.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
     view.setAlternatingRowColors(True)
+    view.verticalHeader().setDefaultSectionSize(39)
     return view
 
 
@@ -110,12 +115,16 @@ class RC12Pages:
         self.rc12_drafts={}
         self.rc12_editor=None
         self.rc12_status={}
+        self.rc12_form_guards=[]
+        self.rc12_workspace_generation=0
         self.setup_rc12_publication()
         self.setup_rc12_personnel()
         self.setup_rc12_ranks()
         body=self.bodies["Family Hub"]
-        box=panel(body,"Панель Discord")
-        summary=note("Загрузите сохранённую панель с сервера.")
+        columns=Columns(body)
+        box=columns.add("Состав панели",3)
+        side=columns.add("Проверка от лица участника",2)
+        summary=note("Загрузите предпросмотр сохранённой панели.")
         self.rc12_hub_summary=summary
         self.rc12_hub_data=None
         hub_view=selector(self,[("Публичная карточка","public"),("Ранги и требования","ranks"),
@@ -123,27 +132,29 @@ class RC12Pages:
         box.addWidget(hub_view)
         box.addWidget(summary)
         hub_view.currentIndexChanged.connect(lambda:self.draw_rc12_hub(hub_view.currentData()))
+        side.addWidget(note("Откройте панель в Discord с ролью участника, чтобы проверить личные разделы."))
+        open_panel=self.button("Открыть опубликованную панель",self.rc12_open_hub)
+        open_panel.setEnabled(False)
+        self.rc12_hub_open=open_panel
+        side.addWidget(open_panel)
+        source=panel(side,"Источник данных")
+        hub_info=note("Панель использует данные выбранного сервера и сохранённые привязки.")
+        source.addWidget(hub_info)
+        self.rc12_hub_info=hub_info
         def show_hub(data):
             self.rc12_hub_data=data
+            location=data.get("panel") or {}
+            open_panel.setEnabled(bool(location.get("channel") and location.get("message")))
+            channel=location.get("channel")
+            hub_info.setText(f"Опубликованная панель · канал {channel}" if channel else
+                             "Панель ещё не опубликована на выбранном сервере.")
             self.draw_rc12_hub(hub_view.currentData())
-        actions(self,box,[("Загрузить предпросмотр",lambda:self.rc12_request("rc12-hub",
-                    lambda worker,g:worker.rc12_hub_preview(g),show_hub,summary)),
-            ("Опубликовать / обновить",self.publish_family_hub),
-            ("Назначить канал",lambda:self.open_rc12_route("Discord","Панели"))])
+        self.rc12_load_hub=lambda:self.rc12_request("rc12-hub",lambda worker,g:worker.rc12_hub_preview(g),show_hub,summary)
+        source.addWidget(self.button("Опубликовать / обновить",self.publish_family_hub))
 
-        build={
-            "Анкета и панель":[("Анкета, панель и предпросмотр",lambda:self.service_settings("recruitment")),
-                               ("Сохранённые заявки",lambda:self.open_rc12_route("Рекрутинг","Заявки"))],
-            "Профиль бота":[("Имя и аватар Discord",self.discord_identity),("Подключение",lambda:self.go("Подключения"))],
-            "Доступ к финансам":[("Права финансовых операций",lambda:self.service_settings("finance")),
-                                  ("Финансовые ведомости",lambda:self.open_rc12_route("Финансы","Ведомости"))],
-            "Дисциплина и апелляции":[("Настроить шаблоны, сроки и права",lambda:dialog_owner(self,"discipline")),
-                                     ("Открыть рабочую очередь",lambda:self.open_rc12_route("Персонал","Взыскания"))],
-        }
-        for page,methods in build.items():
-            actions(self,panel(self.bodies[page],page),methods)
-        for page in ("Финансовые действия","Полномочия","Автоматизация RC12","Операции с данными","Приложение RC12"):
-            self.rc12_views[page]=self.bodies[page]
+        self.rc12_work_pages=frozenset(("Финансовые действия","Полномочия","Автоматизация RC12",
+            "Операции с данными","Приложение RC12","Анкета и панель","Профиль бота",
+            "Доступ к финансам","Дисциплина и апелляции"))
 
     def rc12_request(self,capability,invoke,done,status=None):
         guild=self.current_guild()
@@ -172,6 +183,7 @@ class RC12Pages:
         if not data:
             return
         status=self.rc12_hub_summary
+        status.setStyleSheet("")
         if mode=="public":
             embed_preview(status,data["embed"])
         elif mode=="ranks":
@@ -185,18 +197,25 @@ class RC12Pages:
             status.setText("Мой профиль · Повышение · Моя статистика · Мои выплаты · Мои взыскания\n"
                 "Discord формирует эти разделы для открывшего их участника по данным выбранного сервера.")
 
+    def rc12_open_hub(self):
+        location=(self.rc12_hub_data or {}).get("panel") or {}
+        if location.get("channel") and location.get("message"):
+            QDesktopServices.openUrl(QUrl(f"https://discord.com/channels/{self.current_guild()}/{location['channel']}/{location['message']}"))
+
     def setup_rc12_publication(self):
-        from .ui import frame,horizontal
+        from .ui import clear,horizontal
         body=self.bodies["Создать сообщение"]
-        split=horizontal(body)
-        left,fields=frame()
-        right,preview=frame()
-        split.addWidget(left,3)
-        split.addWidget(right,2)
-        self.rc12_publication_split=split
-        form=QFormLayout()
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        fields.addLayout(form)
+        columns=Columns(body)
+        fields=columns.add("",3)
+        preview_column=columns.add("",2)
+        destination=form_for(panel(fields,"Назначение"))
+        content=panel(fields,"Содержание")
+        form=form_for(content)
+        rights=panel(fields,"Права публикации")
+        status=note("Загрузите каналы для выбранного сервера.")
+        rights.addWidget(status)
+        rights.addWidget(self.button("Настроить",lambda:self.open_rc12_route("Discord","Каналы")))
+        preview=panel(preview_column,"Предпросмотр")
         channel=selector(self,[("Загрузите доступные каналы",0)],0)
         kind=self.combo([("Обычное сообщение","text"),("Оформленная карточка","embed")])
         title=QLineEdit(maxLength=256)
@@ -205,17 +224,20 @@ class RC12Pages:
         color=QLineEdit("C52D46",maxLength=7)
         media=note("Не выбрано")
         mentions=MultiChoice([],title="Уведомления при публикации",noun="роли")
-        for name,widget in (("Канал публикации",channel),("Тип сообщения",kind),("Заголовок",title),
+        destination.addRow("Канал Discord",channel)
+        destination.addRow("Тип сообщения",kind)
+        for name,widget in (("Заголовок",title),
                              ("Текст",message),("Цвет HEX",color),("Изображение",media),("Уведомить",mentions)):
             form.addRow(name,widget)
         self.rc12_compose.update(channel=channel,kind=kind,title=title,message=message,color=color,mentions=mentions,media=media)
-        status=note("Загрузите каналы для выбранного сервера.")
         self.rc12_compose["status"]=status
-        caption=note("Предпросмотр Discord")
+        caption=note("Канал назначения")
         caption.setObjectName("title")
         preview.addWidget(caption)
         result=note("Введите сообщение и выберите канал.")
         preview.addWidget(result)
+        check=panel(preview_column,"Проверка перед отправкой")
+        check.addWidget(note("Проверьте назначение и содержимое. Отправка начнётся только после подтверждения."))
         self.rc12_compose.update(caption=caption,preview=result)
         preview.addStretch()
 
@@ -278,6 +300,7 @@ class RC12Pages:
                 if payload["embed"]:
                     embed_preview(result,payload["embed"])
                 else:
+                    result.setStyleSheet("")
                     result.setText(payload["content"])
                 caption.setText(f"Предпросмотр · #{payload['name']}")
                 digest=payload["digest"]
@@ -305,36 +328,46 @@ class RC12Pages:
         management=QHBoxLayout()
         for text,callback in (("Обновить каналы",load),("Изображение",attach),("Убрать изображение",detach)):
             management.addWidget(self.button(text,callback))
-        fields.addLayout(management)
-        fields.addWidget(status)
-        controls=QHBoxLayout()
-        controls.addStretch()
-        controls.addWidget(self.button("Предпросмотр",submit))
-        controls.addWidget(self.button("Опубликовать",lambda:submit(True),True))
-        fields.addLayout(controls)
-        box=panel(self.bodies["История публикаций"],"История публикаций Discord")
+        content.addLayout(management)
+        self.rc12_publication_preview=submit
+        self.rc12_publication_load=load
+        columns=Columns(self.bodies["История публикаций"])
+        box=columns.add("Сообщения",3)
+        details=columns.add("Публикация",2)
+        side=QVBoxLayout()
+        details.addLayout(side)
         query=QLineEdit(placeholderText="Заголовок или текст")
         box.addWidget(query)
         history=table(("Сообщение","Канал","Дата","Статус"))
         box.addWidget(history)
         caption_history=note("Откройте историю выбранного сервера.")
         box.addWidget(caption_history)
-        state={"page":0,"rows":[]}
+        state={"page":0,"rows":[],"editor":None,"selection":-1}
         self.rc12_publications_history=state
         self.rc12_publications_history_widgets=(history,query,caption_history)
         def load_history(step=0,refresh=False):
+            if not close_editor():
+                return
             page=0 if refresh else max(0,state["page"]+step)
             def loaded(rows):
                 state.update(page=page,rows=rows[:8])
-                replace_table(history,[(item["content"]["title"] or item["content"]["text"][:60],item["channel"],
-                    self.local_date(item["stamp"]).strftime("%d.%m.%Y %H:%M"),
-                    {"published":"Опубликовано","missing":"Удалён в Discord","deleted":"Удалено","sending":"Ожидает сверки",
-                     "changing":"Правка","deleting":"Удаление","draft":"Черновик"}.get(item["state"],item["state"])) for item in rows[:8]])
+                with QSignalBlocker(history):
+                    history.clearSelection()
+                    history.setCurrentCell(-1,-1)
+                    replace_table(history,[(item["content"]["title"] or item["content"]["text"][:60],item["channel"],
+                        self.local_date(item["stamp"]).strftime("%d.%m.%Y %H:%M"),
+                        {"published":"Опубликовано","missing":"Удалён в Discord","deleted":"Удалено","sending":"Ожидает сверки",
+                         "changing":"Правка","deleting":"Удаление","draft":"Черновик"}.get(item["state"],item["state"])) for item in rows[:8]])
                 caption_history.setText(f"Страница {page+1}" if rows else "Публикаций не найдено.")
                 extra.setEnabled(len(rows)>8)
                 prev.setEnabled(page>0)
+                show_record()
+            search=query.text().strip()
+            generation=self.rc12_workspace_generation
             self.rc12_request("rc12-publications",lambda worker,g:worker.rc12_publication(g,"history",
-                              dict(query=query.text().strip(),offset=page*8)),loaded,caption_history)
+                              dict(query=search,offset=page*8)),
+                              lambda rows:loaded(rows) if self.rc12_workspace_generation==generation and close_editor() else None,
+                              caption_history)
         row=horizontal(box)
         prev=self.button("Назад",lambda:load_history(-1))
         extra=self.button("Далее",lambda:load_history(1))
@@ -344,44 +377,91 @@ class RC12Pages:
         row.addWidget(prev)
         row.addWidget(extra)
         query.returnPressed.connect(lambda:load_history(refresh=True))
-        def choose(action):
+
+        def select_record():
             position=history.currentRow()
-            if position<0:
-                return caption_history.setText("Выберите публикацию.")
-            record=state["rows"][position]
-            guild=self.current_guild()
+            return state["rows"][position] if 0<=position<len(state["rows"]) else None
+
+        def change(action,record,area=None,data=None):
             source=dict(id=record["id"],revision=record["revision"])
-            if action=="delete":
-                if not self.confirm_dialog("Удалить публикацию","Удалить исходное сообщение Discord?"):
-                    return
-            elif action=="edit":
-                dialog,editor=self.form_dialog("Редактировать публикацию")
-                data=record["content"]
-                heading=QLineEdit(data["title"],maxLength=256)
-                text=QTextEdit(data["text"])
-                if data["kind"]=="embed":
-                    editor.addRow("Заголовок",heading)
-                editor.addRow("Текст",text)
-                if not self.accept(dialog,editor):
-                    return
-                source["content"]=data|{"title":heading.text(),"text":text.toPlainText()}
-            else:
-                if record["message"]:
-                    QDesktopServices.openUrl(QUrl(f"https://discord.com/channels/{self.current_guild()}/{record['channel']}/{record['message']}"))
+            if action=="delete" and not self.confirm_dialog("Удалить публикацию","Удалить исходное сообщение Discord?"):
                 return
-            if self.current_guild()!=guild:
-                return
+            if data is not None:
+                source["content"]=data
             def done(saved):
+                if area is not None:
+                    area.changed=None
                 prefix={"published":"Изменения сохранены.","deleted":"Сообщение удалено.","missing":"Исходное сообщение отсутствует."}
                 caption_history.setText(prefix.get(saved["state"],"Изменение сохранено для сверки Discord."))
                 load_history()
-            self.rc12_request("rc12-publications",lambda worker,g:worker.rc12_publication(g,action,source),done,caption_history)
-        actions(self,box,[("Открыть в Discord",lambda:choose("open")),("Редактировать",lambda:choose("edit")),
-                          ("Удалить",lambda:choose("delete"))])
+            self.rc12_request("rc12-publications",lambda worker,g:worker.rc12_publication(g,action,source),
+                              guarded(area,done),caption_history)
+
+        def close_editor():
+            area=state["editor"]
+            if area is not None and area.active and area.changed and area.changed():
+                if not self.rc12_leave_form():
+                    return False
+            if area is not None:
+                area.disposed=True
+                state["editor"]=None
+            return True
+
+        def show_record():
+            if not close_editor():
+                with QSignalBlocker(history):
+                    history.selectRow(state["selection"])
+                return
+            state["selection"]=history.currentRow()
+            clear(side)
+            record=select_record()
+            if record is None:
+                side.addWidget(note("Выберите сообщение из списка."))
+                return
+            data=record["content"]
+            side.addWidget(note(data["title"] or "Обычное сообщение"))
+            side.addWidget(note(data["text"]))
+            side.addWidget(note(f"Канал · ID {record['channel']}"))
+            if record["message"]:
+                url=f"https://discord.com/channels/{self.current_guild()}/{record['channel']}/{record['message']}"
+                side.addWidget(self.button("Открыть в Discord",lambda:QDesktopServices.openUrl(QUrl(url))))
+            if record["state"]=="published":
+                side.addWidget(self.button("Редактировать",lambda:edit(record)))
+                side.addWidget(self.button("Удалить",lambda:change("delete",record)))
+
+        def edit(record):
+            clear(side)
+            area=WorkArea(self,side)
+            state["editor"]=area
+            editor=form_for(area.layout_box)
+            data=record["content"]
+            heading=QLineEdit(data["title"],maxLength=256)
+            message_edit=QTextEdit(data["text"])
+            if data["kind"]=="embed":
+                editor.addRow("Заголовок",heading)
+            editor.addRow("Текст",message_edit)
+            def save():
+                change("edit",record,area,data|{"title":heading.text(),"text":message_edit.toPlainText()})
+            area.guard(lambda:(heading.text(),message_edit.toPlainText())!=(data["title"],data["text"]),save)
+            area.layout_box.addWidget(self.button("Сохранить правку",save,True))
+            def cancel():
+                area.changed=None
+                show_record()
+            area.layout_box.addWidget(self.button("Отменить",cancel))
+
+        history.currentCellChanged.connect(lambda *_:show_record())
+        self.rc12_publication_history_load=load_history
+        self.rc12_publication_history_record=show_record
 
     def setup_rc12_personnel(self):
         from .ui import horizontal
-        box=panel(self.bodies["Персонал"],"Рабочая очередь")
+        columns=Columns(self.bodies["Персонал"],breakpoint=790)
+        box=columns.add("",3)
+        queue_title=QLabel("Заявки на повышение",objectName="title")
+        box.addWidget(queue_title)
+        details=columns.add("Действия и настройки",2)
+        selection=note("Выберите запись, чтобы увидеть сведения и ссылку на карточку Discord.")
+        details.addWidget(selection)
         status=note("Загрузите записи выбранного сервера.")
         box.addWidget(status)
         listing=table(("Участник","Решение","Дата","Подробности"))
@@ -389,6 +469,30 @@ class RC12Pages:
         controls=horizontal(box)
         state={"rows":[],"next":None,"before":None,"back":[]}
         self.rc12_personnel=state
+        def select_record():
+            position=listing.currentRow()
+            if not 0<=position<len(state["rows"]):
+                selection.setText("Выберите запись, чтобы увидеть сведения и ссылку на карточку Discord.")
+                open_discord.setEnabled(False)
+                return
+            data=state["rows"][position]
+            selection.setText("\n".join(str(value) for value in (
+                data.get("nickname") or data.get("name") or f"Discord ID {data.get('member','—')}",
+                data.get("state") or data.get("duty"),data.get("reason"),data.get("note"),data.get("decision")) if value))
+            open_discord.setEnabled(bool(data.get("channel") and data.get("message")))
+
+        def open_source():
+            index=listing.currentRow()
+            if 0<=index<len(state["rows"]):
+                item=state["rows"][index]
+                if item.get("channel") and item.get("message"):
+                    QDesktopServices.openUrl(QUrl(f"https://discord.com/channels/{self.current_guild()}/{item['channel']}/{item['message']}"))
+
+        open_discord=self.button("Открыть в Discord",open_source)
+        open_discord.setEnabled(False)
+        details.addWidget(open_discord)
+        details.addWidget(self.button("Показать маршрут",lambda:self.open_rc12_route("Discord","Каналы")))
+        listing.itemSelectionChanged.connect(select_record)
         def open_record():
             position=listing.currentRow()
             if position<0:
@@ -413,7 +517,11 @@ class RC12Pages:
         labels={"Повышения":"promotions","Должности":"duties","Взыскания":"sanctions",
                 "Передача ресурсов":"transfer","Апелляции":"appeal"}
         def load(before=None,history=()):
-            mode=labels[self.rc12_tab]
+            name=self.rc12_tab
+            mode=labels[name]
+            queue_title.setText({"Повышения":"Заявки на повышение","Должности":"Коллеры и рекрутеры",
+                                 "Взыскания":"Действующие взыскания","Передача ресурсов":"Проверка ресурсов",
+                                 "Апелляции":"Апелляции"}[name])
             def done(rows):
                 if self.rc12_tab not in labels or labels[self.rc12_tab]!=mode:
                     return
@@ -428,6 +536,7 @@ class RC12Pages:
                                           item.get("reason") or item.get("note") or "—") for item in state["rows"]])
                 next_button.setEnabled(state["next"] is not None)
                 prev_button.setEnabled(bool(history))
+                select_record()
             self.rc12_request("rc12-personnel",lambda worker,g:worker.rc12_personnel(g,mode,before),done,status)
         controls.addWidget(self.button("Обновить очередь",load,True))
         prev_button=self.button("Назад",lambda:load(state["back"][-1],state["back"][:-1]))
@@ -435,37 +544,62 @@ class RC12Pages:
         for control in (prev_button,next_button):
             control.setEnabled(False)
             controls.addWidget(control)
-        controls.addWidget(self.button("Карточка",open_record))
+        controls.addWidget(self.button("Подробнее",open_record))
         listing.doubleClicked.connect(lambda _:open_record())
         self.rc12_personnel_refresh=load
 
     def setup_rc12_ranks(self):
+        self.rc12_rank_previews={}
         for page in ("Ранги","Требования"):
-            box=panel(self.bodies[page],page)
-            view=table(("Ранг","Роль","Назначение","Требования") if page=="Ранги" else
+            is_rank=page=="Ранги"
+            columns=Columns(self.bodies[page],breakpoint=810)
+            box=columns.add("Ранги семьи" if is_rank else "",3)
+            side=columns.add("Привязки и права" if is_rank else "Предпросмотр в Family Hub",2)
+            view=table(("№","Ранг","Discord-роль","Назначение","Участники") if is_rank else
                        ("Название","Тип","Условие","Проверка","Включено"))
+            if is_rank:
+                view.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.ResizeToContents)
             status=note("Загрузите каталог выбранного Discord-сервера.")
             picker=self.combo([])
-            if page=="Требования":
-                box.addWidget(picker)
+            if not is_rank:
+                form_for(box).addRow("Целевой ранг",picker)
             box.addWidget(view)
-            box.addWidget(status)
+            side.addWidget(status)
+            summary=self.rc12_rank_previews[page]=note()
+            side.addWidget(summary)
+            side.addWidget(self.button("Полномочия руководства",lambda:self.open_rc12_route("Роли и права","Полномочия")))
+            side.addWidget(self.button("Правила повышения" if is_rank else "Family Hub",
+                (lambda:self.open_rc12_route("Правила семьи","Повышения")) if is_rank else
+                (lambda:self.open_rc12_route("Discord","Family Hub"))))
             self.rc12_views[page]=(box,view,status,picker)
             def draw(*_,target=page):
                 self.draw_rc12_catalog(target)
             picker.currentIndexChanged.connect(draw)
             def controls(target=page):
-                return [("Загрузить",lambda:self.rc12_load_catalog(target)),("Добавить",lambda:self.rc12_catalog_edit(target,True)),
-                        ("Редактировать",lambda:self.rc12_catalog_edit(target,False)),
+                return [("Добавить ранг" if target=="Ранги" else "Добавить условие",lambda:self.rc12_catalog_edit(target,True)),
+                        ("Изменить",lambda:self.rc12_catalog_edit(target,False)),
                         ("Переместить вверх",lambda:self.rc12_catalog_move(target,-1)),
                         ("Переместить вниз",lambda:self.rc12_catalog_move(target,1)),
-                        ("Удалить",lambda:self.rc12_catalog_delete(target)),
-                        ("Сохранить",lambda:self.rc12_catalog_save(target)),
-                        ("Отмена",lambda:self.rc12_catalog_revert(target))]
+                        ("Удалить",lambda:self.rc12_catalog_delete(target))]
             actions(self,box,controls())
+            if not is_rank:
+                box.addWidget(self.button("Включить / выключить условие",self.rc12_toggle_criterion))
+            side.addWidget(self.button("Обновить каталог",lambda p=page:self.rc12_load_catalog(p)))
 
-    def rc12_load_catalog(self,page):
+    def rc12_toggle_criterion(self):
+        try:
+            rules,index=self.rc12_catalog_rows("Требования")
+        except ValueError as error:
+            return self.warn(str(error))
+        if index>=0:
+            rules[index]["enabled"]=not rules[index].get("enabled",True)
+            self.draw_rc12_catalog("Требования")
+            self.rc12_views["Требования"][1].selectRow(index)
+
+    def rc12_load_catalog(self,page,*,discard=False):
         _,_,status,_=self.rc12_views[page]
+        if not discard and not self.rc12_leave_form():
+            return
         def loaded(data):
             self.rc12_catalog_session={"source":data,"data":copy.deepcopy(data),"replacements":{},"guild":self.current_guild()}
             for name in ("Ранги","Требования"):
@@ -477,18 +611,19 @@ class RC12Pages:
         session=self.rc12_catalog_session
         if not session or session["guild"]!=self.current_guild():
             replace_table(view,[])
+            self.rc12_rank_previews[page].clear()
             return
         records=[row for row in session["data"]["rows"] if not row["archived"]]
         if page=="Ранги":
             roles=dict(self.inventory.get(self.current_guild(),{}).get("roles",[]))
             initial=session["data"]["initial"]
             counts=session["data"].get("counts",{})
-            replace_table(view,[(row["name"]+(" · начальный" if row["id"]==initial else ""),
+            replace_table(view,[(position+1,row["name"]+(" · начальный" if row["id"]==initial else ""),
                 roles.get(row["role"],f"ID {row['role']}" if row["role"] else "Не выбрана"),
-                "Заявка" if row["application"] else "Руководство",len(row["rules"])) for row in records])
-            for position,row in enumerate(records):
-                if session["data"].get("complete"):
-                    view.item(position,1).setToolTip(f"С такой ролью: {counts.get(row['role'],0)}")
+                "Заявка" if row["application"] else "Руководство",
+                counts.get(row["role"],0) if session["data"].get("complete") else "—") for position,row in enumerate(records)])
+            selected=next((row["name"] for row in records if row["id"]==initial),"Не выбран")
+            self.rc12_rank_previews[page].setText(f"Действующих рангов · {len(records)}\nНачальный ранг · {selected}")
         else:
             current=selector_box.currentData()
             with QSignalBlocker(selector_box):
@@ -502,6 +637,8 @@ class RC12Pages:
                 f"{rule.get('operator','≥')} {rule.get('threshold',0)} · {PERIODS[rule.get('period','rank')]}",
                 {"check":"Галочка","number":"Число","text":"Текст"}.get(rule.get("evidence"),"Системная"),
                 "Да" if rule.get("enabled",True) else "Нет") for rule in rules])
+            lines=[rule["title"] for rule in rules if rule.get("enabled",True)]
+            self.rc12_rank_previews[page].setText("\n".join(f"• {line}" for line in lines) or "Действующих требований пока нет.")
         status.setText("Изменения ещё не сохранены" if session["data"]!=session["source"] else
                        f"Сохранённая редакция {session['source']['revision']}")
 
@@ -566,12 +703,22 @@ class RC12Pages:
                 ("Последние дни",days),("Сравнение",operator),("Порог",threshold),("Ручная проверка",evidence)):
                 form.addRow(title,widget)
             form.addRow(enabled)
+            def update_fields():
+                auto=kind.currentData() not in ("manual","recommend","leader","clear")
+                form.setRowVisible(period,auto)
+                form.setRowVisible(days,auto and period.currentData()=="days")
+                form.setRowVisible(operator,auto)
+                form.setRowVisible(threshold,auto)
+                form.setRowVisible(evidence,kind.currentData()=="manual")
+            kind.currentIndexChanged.connect(update_fields)
+            period.currentIndexChanged.connect(update_fields)
+            update_fields()
             if not self.accept(dialog,form):
                 return
             try:
-                data=dict(title=name.text(),detail=detail.text(),kind=selected(kind),period=selected(period),
+                data=normalize_rule(dict(title=name.text(),detail=detail.text(),kind=selected(kind),period=selected(period),
                           days=days.value(),operator=selected(operator),threshold=threshold.value(),
-                          evidence=selected(evidence),enabled=enabled.isChecked())
+                          evidence=selected(evidence),enabled=enabled.isChecked()))
             except ValueError as error:
                 return self.warn(str(error))
         if create:
@@ -633,7 +780,7 @@ class RC12Pages:
             return
         if operation:=session["source"].get("pending"):
             self.rc12_request("rc12-ranks",lambda worker,g:worker.rc12_rank_resume(g,operation["operation"]),
-                lambda result:self.rc12_load_catalog(page) if result["status"]=="saved"
+                lambda result:self.rc12_load_catalog(page,discard=True) if result["status"]=="saved"
                 else status.setText(result.get("note","Назначения ожидают сверки.")),status)
             return
         snapshot={"rows":[row for row in session["data"]["rows"] if not row["archived"]],
@@ -651,7 +798,7 @@ class RC12Pages:
             operation=uuid4().hex
             def saved(result):
                 if result["status"]=="saved":
-                    self.rc12_load_catalog(page)
+                    self.rc12_load_catalog(page,discard=True)
                 else:
                     session["source"]["pending"]=result
                     status.setText(result.get("note","Смена ролей ожидает сверки."))
@@ -699,24 +846,144 @@ class RC12Pages:
         self.rc12_catalog_session=None
         self.rc12_hub_data=None
         self.rc12_hub_summary.setStyleSheet("")
-        self.rc12_hub_summary.setText("Загрузите сохранённую панель с сервера.")
+        self.rc12_hub_summary.setText("Загрузите предпросмотр сохранённой панели.")
+        self.rc12_hub_open.setEnabled(False)
+        self.rc12_hub_info.setText("Панель использует данные выбранного сервера и сохранённые привязки.")
         self.rc12_personnel["rows"]=[]
         for widget in self.bodies["Персонал"].parentWidget().findChildren(QTableWidget):
             replace_table(widget,[])
         for page in ("Ранги","Требования"):
             self.draw_rc12_catalog(page)
-        if getattr(self,"rc12_section",None)=="Автоматизация" and self.rc12_tab in ("Мероприятия","Напоминания"):
-            self.draw_rc12_settings("Автоматизация RC12",self.rc12_section,self.rc12_tab)
+
+    def rc12_buttons(self,layout,entries):
+        from .ui import clear
+
+        clear(layout)
+        for title,callback,primary in entries:
+            layout.addWidget(self.button(title,callback,primary))
+
+    def rc12_footer(self,*entries):
+        self.rc12_buttons(self.rc12_footer_actions,entries)
+
+    def rc12_route_header(self,section,tab):
+        self.rc12_heading.setText(HEADINGS.get((section,tab),tab if tab.startswith("Редактирование") else section))
+        descriptions={
+            "Обзор":"Состояние семьи и задачи руководства",
+            "Мероприятия":"Обычные сборы, капты, календарь и история",
+            "Состав семьи":"Участники семьи, роли и личные дела",
+            "Рекрутинг":"Заявки, собеседования и работа рекрутеров",
+        }
+        self.rc12_subtitle.setText(descriptions.get(section,""))
+        self.rc12_subtitle.setVisible(section in descriptions)
+        self.rc12_header_actions.removeWidget(self.overview_period)
+        self.overview_period.hide()
+        event_actions=[("Создать сбор",self.event_form,True),
+                       ("Создать капт",lambda:self.event_form({"event_type":"capt"}),False)]
+        route=(section,tab)
+        if section=="Мероприятия" and tab in ("Создание сбора","Создание капта","Редактирование мероприятия"):
+            choices=[("К мероприятиям",lambda:self.open_rc12_route("Мероприятия"),False)]
+        elif section=="Мероприятия" and tab=="Шаблоны":
+            choices=[("Создать шаблон",self.template_dialog,True)]
+        elif section=="Мероприятия" and tab=="Календарь":
+            choices=[("Создать сбор",lambda:self.event_form(day=self.day),True)]
+        elif section in ("Мероприятия","Обзор"):
+            choices=event_actions
+        elif section=="Состав семьи" and tab!="Профиль":
+            choices=[("Обновить состав",self.refresh_family,True)]
+        elif section=="Состав семьи":
+            choices=[("К составу",lambda:self.open_rc12_route("Состав семьи","Все участники"),False)]
+            if self.profile_key and self.owner_access():
+                choices.append(("Изменить данные",lambda:self.family_identity_dialog(self.profile_data),True))
+        elif section=="Финансы" and tab in ("Начисления","Ведомости","Обязательства"):
+            choices=[("Дневные выплаты",self.capt_day_dialog,False),
+                     ("Калькулятор",lambda:self.open_rc12_route("Финансы","Калькулятор"),True)]
+        elif section=="Персонал":
+            kind="Повышения" if tab in ("Повышения","Должности") else "Взыскания и ресурсы"
+            choices=[("Настроить правила",lambda:self.open_rc12_route("Правила семьи",kind),False)]
+        elif section=="Рекрутинг" and tab in ("Заявки","История"):
+            choices=[("Настроить анкету",lambda:self.open_rc12_route("Рекрутинг","Анкета и панель"),True)]
+        elif route==("Рекрутинг","Рекрутеры"):
+            choices=[("Экспорт CSV",lambda:self.export_recruiters(self.recruit_export_rows),True)]
+        elif route==("Статистика","Рекрутеры"):
+            choices=[("Открыть отчёт рекрутеров",lambda:self.open_rc12_route("Рекрутинг","Рекрутеры"),True)]
+        elif route==("Роли и права","Ранги"):
+            choices=[("Добавить ранг",lambda:self.rc12_catalog_edit("Ранги",True),True)]
+        elif route==("Discord","Family Hub"):
+            choices=[("Настроить ранги",lambda:self.open_rc12_route("Роли и права","Ранги"),False)]
+        elif route==("Discord","Подключение"):
+            choices=[("Пригласить бота",self.invite_bot,False)]
+        elif route==("Публикации","История"):
+            choices=[("Создать сообщение",lambda:self.open_rc12_route("Публикации"),True)]
+        elif route==("Управление данными","Периоды"):
+            choices=[("Начать новый период",lambda:self.select_statistics_reset("period"),True)]
+        elif route==("Диагностика","Состояние"):
+            choices=[("Запустить диагностику",self.run_diagnostics,True),("Экспорт отчёта",self.export_diagnostics,False)]
+        elif section=="Диагностика":
+            choices=[("Экспорт",self.export_logs,True)]
+        elif section=="Статистика" and tab in ("Явки","Капты"):
+            choices=[("Экспорт CSV",self.export_stats,True)]
+        else:
+            choices=[]
+        self.rc12_buttons(self.rc12_header_actions,choices)
+        if section=="Обзор":
+            self.rc12_header_actions.insertWidget(0,self.overview_period)
+            self.overview_period.show()
+        self.rc12_footer()
+        if route==("Discord","Подключение"):
+            self.rc12_footer(("Проверить подключение",self.run_diagnostics,True))
+        elif route==("Discord","Family Hub"):
+            self.rc12_footer(("К настройкам панели",lambda:self.open_rc12_route("Discord","Панели"),False),
+                             ("Предпросмотр публикации",self.rc12_load_hub,True))
+
+    def rc12_leave_form(self,destination=None):
+        self.rc12_form_guards=[area for area in self.rc12_form_guards if area.active]
+        area=next((area for area in self.rc12_form_guards if area.changed and area.changed()),None)
+        catalog=self.rc12_catalog_session
+        rank_routes={("Роли и права","Ранги"):"Ранги",("Правила семьи","Повышения"):"Требования"}
+        active_page=rank_routes.get((getattr(self,"rc12_section",None),getattr(self,"rc12_tab",None)))
+        catalog_dirty=(active_page and catalog and catalog["guild"]==self.current_guild()
+                       and catalog["data"]!=catalog["source"] and destination not in rank_routes)
+        if area is None and not catalog_dirty:
+            return True
+        from PySide6.QtWidgets import QMessageBox
+
+        confirm=QMessageBox(QMessageBox.Icon.Question,"Несохранённые изменения",
+                            "Сохранить изменения перед выходом?",parent=self)
+        save=confirm.addButton("Сохранить",QMessageBox.ButtonRole.AcceptRole)
+        discard=confirm.addButton("Отменить изменения",QMessageBox.ButtonRole.DestructiveRole)
+        stay=confirm.addButton("Остаться",QMessageBox.ButtonRole.RejectRole)
+        confirm.setDefaultButton(stay)
+        confirm.setEscapeButton(stay)
+        confirm.exec()
+        if confirm.clickedButton() is save:
+            if area is None:
+                self.rc12_catalog_save(active_page)
+            elif area.save:
+                area.save()
+        if confirm.clickedButton() is discard:
+            if catalog_dirty:
+                self.rc12_catalog_revert(active_page)
+            else:
+                area.changed=None
+            return True
+        return False
 
     def open_rc12_route(self,section,tab=None):
         if section not in SECTIONS:
             return
         tab=tab or next(iter(SECTIONS[section]))
         target=SECTIONS[section][tab]
+        if (section,tab)!=(getattr(self,"rc12_section",None),getattr(self,"rc12_tab",None)) and not self.rc12_leave_form((section,tab)):
+            with QSignalBlocker(self.nav), QSignalBlocker(self.rc12_tabbar):
+                self.nav.setCurrentItem(self.rc12_nav_items[self.rc12_section])
+                old_tabs=list(SECTIONS[self.rc12_section])
+                self.rc12_tabbar.setCurrentIndex(old_tabs.index(self.rc12_tab) if self.rc12_tab in old_tabs else -1)
+            return
         if self.rc12_editor and self.stack.currentIndex()==self.rc12_event_index and target!="Редактор мероприятия":
             if not self.rc12_leave_event():
                 return
         self.rc12_section,self.rc12_tab=section,tab
+        self.rc12_workspace_generation+=1
         self.apply_rc12_page(target,section,tab)
         if (self.rc12_section,self.rc12_tab)!=(section,tab):
             self.refresh()
@@ -731,10 +998,10 @@ class RC12Pages:
             with QSignalBlocker(self.stats_event_type):
                 self.stats_event_type.setCurrentIndex(self.stats_event_type.findData("capt" if tab=="Капты" else "regular"))
         if target=="Рекрутинг":
-            index=1 if tab=="Рекрутеры" else 0
+            index=2 if section=="Статистика" else 1 if tab=="Рекрутеры" else 0
             with QSignalBlocker(self.recruit_tabs):
                 self.recruit_tabs.setCurrentIndex(index)
-                self.recruit_tabs.tabBar().setVisible(section=="Рекрутинг" and tab=="Рекрутеры")
+                self.recruit_tabs.tabBar().hide()
             if index==0:
                 with QSignalBlocker(self.recruit_filter):
                     self.recruit_filter.setCurrentIndex(self.recruit_filter.findData("done" if tab=="История" else "active"))
@@ -742,66 +1009,212 @@ class RC12Pages:
                 self.recruit_snapshot=None
         if target=="Журнал действий":
             self.log_tabs.setCurrentIndex(int(tab=="Технический журнал"))
+        if target=="Создать сообщение":
+            self.rc12_footer(("Проверить назначение",self.rc12_publication_preview,False),
+                             ("Отправить от бота",lambda:self.rc12_publication_preview(True),True))
+            if self.status=="Подключён":
+                self.rc12_publication_load()
+        if target=="История публикаций":
+            self.rc12_publication_history_record()
+            if self.status=="Подключён":
+                self.rc12_publication_history_load(refresh=True)
         if target=="Каналы и права":
             for key,widget in self.rc12_route_controls.items():
                 widget.setVisible(key==tab)
+            self.rc12_channel_settings(tab)
         if target=="Персонал":
             self.rc12_personnel["rows"]=[]
             box=self.bodies[target]
             for widget in box.parentWidget().findChildren(QTableWidget):
                 replace_table(widget,[])
+            self.rc12_personnel_refresh()
         if target in ("Ранги","Требования"):
             self.draw_rc12_catalog(target)
-        if target in ("Финансовые действия","Полномочия","Автоматизация RC12","Операции с данными","Приложение RC12"):
+            self.rc12_footer(("Отменить изменения",lambda:self.rc12_catalog_revert(target),False),
+                             ("Проверить и сохранить",lambda:self.rc12_catalog_save(target),True))
+            if not self.rc12_catalog_session and self.status=="Подключён":
+                self.rc12_load_catalog(target)
+        if target in self.rc12_work_pages:
             self.draw_rc12_settings(target,section,tab)
         self.refresh()
 
+    def rc12_reload_area(self):
+        self.rc12_form_guards=[]
+        self.open_rc12_route(self.rc12_section,self.rc12_tab)
+
+    def rc12_channel_settings(self,tab):
+        from .personnel_ui import open_settings
+        from .ui import clear
+
+        self.rc12_form_guards=[]
+        if tab=="Приоритеты":
+            for layout in self.rc12_priority_columns:
+                while layout.count()>1:
+                    item=layout.takeAt(1)
+                    if item.widget() is not None:
+                        item.widget().hide()
+                        item.widget().deleteLater()
+            for capt,layout in enumerate(self.rc12_priority_columns):
+                self.rank_priorities(capt=bool(capt),area=WorkArea(self,layout))
+            return
+
+        def cancel():
+            self._channel_guild=None
+            self.fill_channels()
+            self.rc12_reload_area()
+
+        self.rc12_header_actions.addWidget(self.button("Проверить права",self.check_permissions))
+        self.rc12_footer(("Отменить",cancel,False),("Сохранить настройки",self.save_channels,True))
+        area=WorkArea(self,self.rc12_channel_bodies[tab])
+        area.hide()
+
+        def changed():
+            return (any((picker.currentData() or 0)!=self.rc12_saved_channels.get(key,0)
+                        or picker.currentText()!=picker.itemText(picker.currentIndex()) for key,picker in self.channels.items())
+                    or any(sorted(set(picker.selected))!=self.rc12_saved_roles.get(key,[])
+                           for key,picker in self.role_pickers.items()))
+
+        if old:=getattr(self,"rc12_channel_guard",None):
+            from shiboken6 import isValid
+            if isValid(old):
+                old.deleteLater()
+        self.rc12_channel_guard=area
+        area.guard(changed,self.save_channels)
+        if tab not in ("Каналы","Голосовые","Журналы"):
+            return
+        tail=self.rc12_channel_extras[tab]
+        while tail.count()>1:
+            item=tail.takeAt(1)
+            if item.widget() is not None:
+                item.widget().hide()
+                item.widget().deleteLater()
+        if tab=="Голосовые":
+            return self.service_settings("recruitment",area=WorkArea(self,tail),section="voice")
+        if tab=="Журналы":
+            return open_settings(self,"logs",host=WorkArea(self,tail))
+        guild=self.current_guild()
+        if not guild:
+            tail.addWidget(note("Выберите Discord-сервер."))
+            return
+        hosts={key:WorkArea(self,panel(tail,title)) for key,title in (
+            ("recruitment","Рекрутинг"),("promotion","Персонал"),
+            ("discipline","Дисциплина"),("publication","Публикации и выплаты"))}
+        def read():
+            return (self.store.settings(guild).get("recruitment",{}),
+                    {key:self.store.people_config(guild,key) for key in ("promotion","discipline","publication")})
+        def loaded(data):
+            recruitment,configs=data
+            self.service_settings("recruitment",(recruitment,()),area=hosts["recruitment"],section="channels")
+            for key,config in configs.items():
+                open_settings(self,key,section="channels",host=hosts[key],baseline=config)
+            tail.addWidget(self.button("Настроить канал выплат",lambda:self.open_rc12_route("Роли и права","Доступ к финансам")))
+        self.load_dialog_data(read,guarded(area,loaded))
+
     def draw_rc12_settings(self,target,section,tab):
         from .ui import clear
-        box=self.rc12_views[target]
+        from .personnel_ui import open_settings
+
+        box=self.bodies[target]
         clear(box)
-        content=panel(box,tab)
+        self.rc12_form_guards=[]
+        area=WorkArea(self,box)
+        if target=="Финансовые действия":
+            builders={"Ведомости":lambda:self.finance_history_dialog(area=area),
+                      "Обязательства":lambda:self.finance_obligations(area=area),
+                      "Калькулятор":lambda:self.payout_calculator(area=area),
+                      "Ставки каптов":lambda:self.capt_settings(area=area)}
+            return builders[tab]()
+        if target=="Анкета и панель":
+            return self.service_settings("recruitment",area=area,section="questions")
+        if target=="Доступ к финансам":
+            return self.service_settings("finance",area=area)
+        if target=="Профиль бота":
+            return self.discord_identity(area=area)
+        if target=="Дисциплина и апелляции":
+            columns=Columns(area.layout_box)
+            head,sub=("Правила","Процесс") if tab=="Апелляции" else ("Шаблоны взысканий","Проверяемая передача")
+            form=WorkArea(self,columns.add(head,3))
+            extra=columns.add(sub,2)
+            destination="Апелляции" if tab=="Апелляции" else "Передача ресурсов"
+            extra.addWidget(self.button("Открыть очередь",lambda:self.open_rc12_route("Персонал",destination)))
+            return open_settings(self,"discipline",host=form,section="appeal" if tab=="Апелляции" else None)
+        if target=="Полномочия":
+            if tab=="Обязанности":
+                columns=Columns(area.layout_box)
+                box=columns.add("Коллеры и рекрутеры",3)
+                notes=columns.add("Действующие должности",2)
+                notes.addWidget(self.button("Открыть список",lambda:self.open_rc12_route("Персонал","Должности")))
+                return open_settings(self,"promotion",host=WorkArea(self,box),section="duties")
+            columns=Columns(area.layout_box,breakpoint=850)
+            left=columns.add("",1)
+            right=columns.add("",1)
+            hosts={kind:WorkArea(self,panel(column,title)) for column,kind,title in (
+                (left,"recruitment","Рекрутинг"),(left,"promotion","Повышения и должности"),
+                (right,"discipline","Дисциплина"),(right,"publication","Публикации"))}
+            guild=area.guild
+            if guild:
+                def load():
+                    return (self.store.settings(guild).get("recruitment",{}),
+                            {kind:self.store.people_config(guild,kind) for kind in ("promotion","discipline","publication")})
+                def show(data):
+                    recruitment,config=data
+                    self.service_settings("recruitment",(recruitment,()),area=hosts["recruitment"],section="roles")
+                    for kind,value in config.items():
+                        open_settings(self,kind,host=hosts[kind],section="permissions",baseline=value)
+                self.load_dialog_data(load,guarded(area,show))
+            else:
+                left.addWidget(note("Выберите доступный сервер Discord."))
+            right.addWidget(self.button("Владелец Cramer",self.system_owner_dialog))
+            return
         if target=="Автоматизация RC12":
-            return self.reminder_settings(content,tab)
-        if target=="Операции с данными" and tab=="Копии":
-            return self.backup_settings(content)
+            return self.reminder_settings(panel(area.layout_box,tab),tab,area=area)
+        if target=="Операции с данными":
+            if tab=="Копии":
+                columns=Columns(area.layout_box)
+                self.backup_settings(columns.add("Автоматическое копирование",3),area=area)
+                copies=columns.add("Последняя копия",2)
+                copy_files=sorted((self.directory/"backups").glob("*.sqlite3"),key=lambda path:path.stat().st_mtime,reverse=True)
+                copies.addWidget(note(copy_files[0].name if copy_files else "Локальной копии пока нет."))
+            elif tab=="Корзина":
+                self.trash_dialog(area=area)
+            elif tab=="Периоды":
+                self.statistics_archive(host=area)
+            else:
+                columns=Columns(area.layout_box)
+                for mode,title,help_text,action in (
+                    ("closed","Закрытые записи","Закрытая история очищается с сохранением долгов.","Проверить закрытые"),
+                    ("full","Полная очистка","Аннулирование обязательств требует отдельного подтверждения.","Проверить последствия"),
+                ):
+                    box=columns.add(title)
+                    box.addWidget(note(help_text))
+                    box.addWidget(self.button(action,lambda scope=mode:self.finance_cleanup_settings(scope)))
+            return
         if target=="Приложение RC12":
             from .server_api import VERSION
             if tab=="Запуск":
-                return self.startup_settings(content)
+                return self.startup_settings(panel(area.layout_box,"Автозапуск"),area=area)
             if tab=="Интерфейс":
-                content.addWidget(note("Тема · Графитовая\nЯзык · Русский\nМасштаб · системные настройки Windows"))
-                content.addWidget(self.button("Свернуть / раскрыть меню",self.toggle_rc12_sidebar))
+                columns=Columns(area.layout_box)
+                appearance=columns.add("Внешний вид")
+                appearance.addWidget(note("Тема · Графитовая\nЯзык · Русский\nМасштаб · системные настройки Windows"))
+                navigation=columns.add("Навигация")
+                navigation.addWidget(self.button("Найти настройку",self.global_search.setFocus))
+                navigation.addWidget(self.button("Свернуть / раскрыть меню",self.toggle_rc12_sidebar))
             elif tab=="Обновления":
+                columns=Columns(area.layout_box)
+                content=columns.add("Версия приложения")
+                server=columns.add("Сервер")
+                server.addWidget(note(self.remote_note.text()))
                 status=note(f"Установлена версия {VERSION}")
                 content.addWidget(status)
                 def show(message):
                     from shiboken6 import isValid
                     if isValid(status):
                         status.setText(message)
-                content.addWidget(self.button("Проверить обновления",lambda:self.updates(show),True))
+                content.addWidget(self.button("Проверить выпуск GitHub",lambda:self.updates(show),True))
             else:
-                content.addWidget(note(f"Cramer Helper\nВерсия {VERSION}\nWindows · Discord · Ubuntu"))
+                panel(area.layout_box,"Cramer Helper").addWidget(note(f"Версия {VERSION}\nWindows · Discord · Ubuntu"))
             return
-        actions(self,content,self.rc12_tab_actions(section,tab))
-
-    def rc12_tab_actions(self,section,tab):
-        guide={
-            ("Финансы","Ведомости"):[("История выплат",self.finance_history_dialog),("Дневные выплаты каптов",self.capt_day_dialog)],
-            ("Финансы","Калькулятор"):[("Открыть калькулятор выплат",self.payout_calculator)],
-            ("Финансы","Обязательства"):[("Сохранённые обязательства",self.finance_obligations)],
-            ("Финансы","Ставки каптов"):[("Ставки и правила расчёта",self.capt_settings)],
-            ("Роли и права","Полномочия"):[("Владелец Cramer",self.system_owner_dialog),
-                                          ("Права повышения",lambda:dialog_owner(self,"promotion")),
-                                          ("Роли публикаций",lambda:dialog_owner(self,"publication"))],
-            ("Правила семьи","Обязанности"):[("Настроить коллеров и рекрутеров",lambda:dialog_owner(self,"promotion")),
-                                           ("Рабочий состав",lambda:self.open_rc12_route("Персонал","Должности"))],
-            ("Управление данными","Корзина"):[("Открыть корзину",self.trash_dialog),("Скрытые мероприятия",self.delete_legacy_history)],
-            ("Управление данными","Периоды"):[("Архив периодов",self.statistics_archive),
-                                             ("Начать новый период",lambda:self.select_statistics_reset("period"))],
-            ("Управление данными","Финансы"):[("План очистки финансов",self.finance_cleanup_settings)],
-        }
-        return guide[(section,tab)]
 
     def toggle_rc12_sidebar(self):
         self.rc12_collapsed=not self.rc12_collapsed
@@ -864,37 +1277,54 @@ class RC12Pages:
     def open_log_settings_rc12(self):
         dialog_owner(self,"logs")
 
-    def trash_dialog(self):
+    def trash_dialog(self,*,area=None):
+        from .ui import clear
         guild=self.current_guild()
         if not guild or not self.owner_access():
+            if area is not None:
+                area.layout_box.addWidget(note("Выберите доступный сервер Discord."))
+                return
             return self.warn("Выберите сервер и войдите как владелец.")
         def show(events):
-            dialog,form=self.form_dialog("Корзина мероприятий")
+            if area is None:
+                dialog,form=self.form_dialog("Корзина мероприятий")
+            else:
+                dialog=None
+                clear(area.layout_box)
+                form=form_for(panel(area.layout_box,"Удалённые мероприятия"))
             listing=table(("Название","Дата","Организатор","Тип"))
             replace_table(listing,[(row["title"],self.local_date(row["starts"]).strftime("%d.%m.%Y %H:%M"),
                                     row["organizer_name"],"Капт" if row["event_type"]=="capt" else "Сбор") for row in events])
             form.addRow(listing)
+            def done(*_):
+                if dialog is not None:
+                    dialog.accept()
+                elif area.active:
+                    self.trash_dialog(area=area)
+                self.refresh()
             def run(action):
                 chosen=listing.currentRow()
                 if chosen<0:
                     return
                 event=events[chosen]["id"]
                 if action=="delete":
-                    return self.history_operation(action,ids=[event],done=dialog.accept)
+                    return self.history_operation(action,ids=[event],done=done)
                 if self.confirm_dialog("Восстановить мероприятие","Вернуть событие и связанные данные из корзины?"):
                     self.network(lambda agent:agent.manage_trash(guild,[event],"restore"),
-                                 lambda _:(dialog.accept(),self.refresh()),self.warn,operation="Корзина")
+                                 done,self.warn,operation="Корзина")
             form.addRow(self.button("Восстановить",lambda:run("restore"),True))
             form.addRow(self.button("Удалить окончательно",lambda:run("delete")))
             if not events:
                 form.addRow(note("Корзина пуста."))
-            dialog.exec()
-        self.read_for_dialog("event_cards",(guild,),{"trash":True},show)
+            if dialog is None:
+                form.addRow(self.button("Скрытые мероприятия RC11",self.delete_legacy_history))
+            else:
+                dialog.exec()
+        self.read_for_dialog("event_cards",(guild,),{"trash":True},guarded(area,show))
 
     def open_rc12_event(self,data=None,*,event=None,day=None):
-        from datetime import datetime,timedelta
+        from datetime import datetime,timedelta,timezone
         from PySide6.QtCore import QDate,QDateTime,QTimeZone,QTime
-        from PySide6.QtWidgets import QBoxLayout
         from .render import event_embed,event_kind,guild_style,publication_buttons
         from .store import parse_date
         from .ui import clear,frame,label,horizontal
@@ -905,22 +1335,25 @@ class RC12Pages:
             return self.warn("Подключите Discord и выберите сервер.")
         if self.rc12_editor and not self.rc12_leave_event():
             return
+        if not self.rc12_leave_form():
+            return
         request=source.get("request") or uuid4().hex
         body=self.bodies["Редактор мероприятия"]
         clear(body)
-        columns=horizontal(body)
-        if self.width()-self.main_sidebar.width()<640:
-            columns.setDirection(QBoxLayout.Direction.TopToBottom)
-        left,fields=frame()
-        right,preview=frame()
-        columns.addWidget(left,3)
-        columns.addWidget(right,2)
-        fields.addWidget(label("Редактирование мероприятия" if event else
-                               "Создание капта" if source.get("event_type")=="capt" else "Создание обычного сбора","title"))
-        form=QFormLayout()
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        fields.addLayout(form)
-        widgets=self.event_fields(form,source|{"guild":guild})
+        columns=Columns(body)
+        fields=columns.add("",3)
+        right=columns.add("",2)
+        form=form_for(panel(fields,"Основная информация"))
+        access=form_for(panel(fields,"Каналы и доступ"))
+        timer_box=panel(fields,"Автоматизация")
+        timers=form_for(timer_box)
+        rate_box=panel(fields,"Ставки капта")
+        rates=form_for(rate_box)
+        preview=panel(right,"Предпросмотр Discord")
+        timer_box.addWidget(self.button("Настройки автоматизации",lambda:self.open_rc12_route("Автоматизация","Мероприятия")))
+        source.setdefault("event_type","regular")
+        widgets=self.event_fields(form,source|{"guild":guild},access=access,timers=timers,rates=rates)
+        rate_box.parentWidget().setVisible(source["event_type"]=="capt" and "capt_custom_rates" in widgets)
         start=PageDateTimeEdit()
         start.setTimeZone(QTimeZone.utc())
         start.setCalendarPopup(True)
@@ -932,24 +1365,41 @@ class RC12Pages:
         def set_time(when):
             start.setDateTime(QDateTime(QDate(when.year,when.month,when.day),QTime(when.hour,when.minute),QTimeZone.utc()))
         set_time(value)
-        form.insertRow(0,f"Дата и время · {zone.key}",start)
+        form.insertRow(2,f"Дата и время · {zone.key}",start)
         shortcut=QHBoxLayout()
         for minutes in (5,10,15,30):
-            shortcut.addWidget(self.button(f"+{minutes} мин",lambda minutes=minutes:set_time(datetime.now(zone)+timedelta(minutes=minutes,seconds=59))))
-        form.insertRow(1,shortcut)
-        preview.addWidget(label("Предпросмотр Discord","title"))
+            shortcut.addWidget(self.button(f"+{minutes} мин",lambda minutes=minutes:set_time(
+                (datetime.now(timezone.utc)+timedelta(minutes=minutes,seconds=59)).astimezone(zone))))
+        form.insertRow(3,shortcut)
         sample=note()
         preview.addWidget(sample)
         preview_buttons=note()
         preview.addWidget(preview_buttons)
-        preview.addStretch()
-        status=note()
-        body.addWidget(status)
+        check_box=panel(right,"Проверка перед публикацией")
+        status=note("Проверьте дату, канал и доступ участников.")
+        check_box.addWidget(status)
+        server_box=panel(right,"Настройки сервера")
+        server_box.addWidget(note(self.server.currentText()))
+        server_box.addWidget(self.button("Настроить",lambda:self.open_rc12_route("Discord","Каналы")))
         settings=self.store.settings(guild)
         roster=[dict(row) for row in self.store.lineup(event)] if event else []
         original=dict(self.store.event(event,guild) or {}) if event else {}
         existing=self.store.registration(event) if event else {}
         initial=self.event_editor_state(widgets,start)
+        inventory=self.inventory.get(guild,{})
+        role_names=dict(inventory.get("roles",[]))
+        channel_names={row[0]:row[1] for row in (*inventory.get("channels",()),*inventory.get("voice",()))}
+        member_names={row["member"]:row["name"] for row in roster}
+        owner=inventory.get("organizer_id",0)
+        member_names.setdefault(owner,inventory.get("organizer_name") or "Организатор")
+
+        def display(text):
+            names={"@":member_names,"@&":role_names,"#":channel_names}
+            def token(match):
+                prefix,number=match.groups()
+                found=names[prefix].get(int(number))
+                return ("#" if prefix=="#" else "@")+str(found or f"ID {number}")
+            return re.sub(r"<(@&|@|#)(\d+)>",token,text)
 
         def fields_snapshot(verify=False):
             if guild!=self.current_guild():
@@ -966,6 +1416,8 @@ class RC12Pages:
             if verify:
                 self.store.validate(details["title"],details["description"],stamp,details["place"],details["kind"],
                                     check_start=not event or stamp!=source.get("starts"))
+                if not event and not details["channel"]:
+                    raise ValueError("Выберите канал публикации.")
             return details
 
         def draw():
@@ -977,19 +1429,23 @@ class RC12Pages:
                 sample.setText("Введите название и время мероприятия.")
                 preview_buttons.clear()
                 return
-            row={"id":event or 0,"organizer":0,"state":"active"}|original|details
+            row={"id":event or 0,"organizer":owner,"state":"active"}|original|details
             config={"closed":False,"rc4_finish_minutes":details.get("finish_minutes",5)}|dict(existing)|details
             if details["event_type"]=="capt":
                 config["display_rates"]=details.get("capt_rates",(settings["capt_rate"],settings["capt_damage_rate"]))
             kind=event_kind(row,config)
             theme=guild_style(settings,kind)
             payload=event_embed(row,config,roster,theme).to_dict()
+            if payload.get("description"):
+                payload["description"]=display(payload["description"])
+            for field in payload.get("fields", ()):
+                field["value"]=display(field["value"])
             embed_preview(sample,payload)
             buttons=publication_buttons(kind,theme,modern=details["event_type"] if config.get("rc4_finish_minutes") else None,
                                         capture=details["event_type"]=="capt")
             preview_buttons.setText("   ".join(button[1] for button in buttons))
         from PySide6.QtCore import QTimer
-        ticker=QTimer(left,interval=200)
+        ticker=QTimer(columns,interval=200)
         ticker.timeout.connect(draw)
         ticker.start()
         draw()
@@ -1018,6 +1474,7 @@ class RC12Pages:
             def done(result):
                 if self.current_guild()!=guild:
                     return
+                ticker.stop()
                 self.rc12_editor=None
                 self.open_rc12_route("Мероприятия","Капты" if target=="capt" else "Обычные сборы")
                 message="Сохранено"
@@ -1029,13 +1486,13 @@ class RC12Pages:
             if event or self.ready_to_publish(guild,target,publish):
                 publish()
 
-        actions(self,body,[("Сохранить" if event else "Опубликовать",save),("Предпросмотр",draw),
-                            ("Сбросить черновик",reset),("Назад",dismiss)])
-        self.rc12_editor={"guild":guild,"columns":columns,"timer":ticker,"dirty":lambda:self.event_editor_state(widgets,start)!=initial,
+        self.rc12_editor={"guild":guild,"timer":ticker,"dirty":lambda:self.event_editor_state(widgets,start)!=initial,
                           "save":save}
         section,tab="Мероприятия","Редактирование мероприятия" if event else "Создание капта" if source.get("event_type")=="capt" else "Создание сбора"
         self.rc12_section,self.rc12_tab=section,tab
         self.apply_rc12_page("Редактор мероприятия",section,tab)
+        title="Сохранить" if event else "Опубликовать капт" if source["event_type"]=="capt" else "Опубликовать сбор"
+        self.rc12_footer(("Сбросить",reset,False),("Предпросмотр",draw,False),(title,save,True))
 
     def restore_rc12_event(self,guild,event,dialog):
         if self.confirm_dialog("Восстановить","Восстановить мероприятие из корзины на текущем сервере?"):

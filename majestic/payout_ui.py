@@ -10,13 +10,21 @@ from .compact_stats import RoundAvatar
 
 
 class PayoutPages:
-    def payout_calculator(self, people=None):
+    def payout_calculator(self, people=None, *, area=None):
         from .ui import horizontal,label
+        from .rc12_workspace import Columns, form_for, guarded
         guild=self.current_guild()
         if people is None:
-            return self.read_for_dialog("payout_candidates",(guild,),{},self.payout_calculator)
+            return self.read_for_dialog("payout_candidates",(guild,),{},
+                                        guarded(area,lambda rows:self.payout_calculator(rows,area=area)))
         people=list(people)
-        dialog,form=self.form_dialog("Калькулятор выплат",size=(860,640))
+        dialog=None
+        if area is None:
+            dialog,form=self.form_dialog("Калькулятор выплат",size=(860,640))
+        else:
+            columns=Columns(area.layout_box)
+            form=form_for(columns.add("Параметры выплаты",3))
+            result_box=columns.add("Результат",2)
         values={}
         for key,caption,initial in (("amount","Общая сумма","1000000"),("percent","Процент","35"),
                                      ("comment","Причина","Премия")):
@@ -40,7 +48,10 @@ class PayoutPages:
         for index in range(len(rows)):
             table.item(index,0).setCheckState(Qt.CheckState.Unchecked)
         form.addRow(table)
-        form.addRow(summary)
+        if area is None:
+            form.addRow(summary)
+        else:
+            result_box.addWidget(summary)
 
         def payload():
             return {key:edit.text() for key,edit in values.items()}|{"members":sorted(selected)}
@@ -56,8 +67,8 @@ class PayoutPages:
                 summary.setText(f"Фонд {result['fund']} $ · Каждому {result['each']} $ · Получателей {len(selected)}\n"
                                 f"Остаток фонда {result['fund_remainder']} $ · Остаток суммы {result['remainder']} $\n"
                                 +"\n".join(result["problems"][:5]))
-            self.read_for_dialog("payout_preview",(guild,),params,show)
-        timer=QTimer(dialog,interval=300,singleShot=True)
+            self.read_for_dialog("payout_preview",(guild,),params,guarded(area,show))
+        timer=QTimer(dialog or area,interval=300,singleShot=True)
         timer.timeout.connect(calculate)
         def changed(item):
             if item.column()==0:
@@ -95,14 +106,25 @@ class PayoutPages:
             def show(result):
                 if result["problems"]:
                     return self.warn("\n".join(result["problems"][:8]))
+                def done(row):
+                    if dialog is not None:
+                        dialog.accept()
+                    self.payout_item(guild,row["id"])
                 self.network(lambda worker:worker.desktop_payout(guild,"quick_export",operation=request,
                              digest=result["digest"],parameters=params),
-                             lambda row:(dialog.accept(),self.payout_item(guild,row["id"])),operation="Сформировать TXT")
-            self.read_for_dialog("payout_preview",(guild,),params,show)
-        footer=horizontal(dialog.layout())
-        footer.addWidget(self.button("История выплат",lambda:self.payout_history_dialog(guild)))
-        footer.addWidget(self.button("Сформировать TXT",preview,True))
-        dialog.exec()
+                             guarded(area,done),operation="Сформировать TXT")
+            self.read_for_dialog("payout_preview",(guild,),params,guarded(area,show))
+        if dialog is not None:
+            footer=horizontal(dialog.layout())
+            footer.addWidget(self.button("История выплат",lambda:self.payout_history_dialog(guild)))
+            footer.addWidget(self.button("Сформировать TXT",preview,True))
+            dialog.exec()
+        else:
+            def confirm_export():
+                if self.confirm_dialog("Сформировать TXT","Создать ведомость для выбранных получателей? Оплата подтверждается отдельно."):
+                    preview()
+            result_box.addWidget(self.button("Сформировать TXT",confirm_export))
+            self.rc12_footer(("Сбросить",self.rc12_reload_area,False),("Предпросмотр расчёта",calculate,True))
 
     def payout_snapshot(self,result,*,approve=False):
         from .ui import label

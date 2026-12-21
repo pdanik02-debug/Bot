@@ -1,0 +1,273 @@
+"""Exercise the Rev2 workspace against isolated SQLite data and a native Qt event loop."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLabel, QLineEdit, QPushButton, QTableWidget, QTextEdit
+
+from majestic.family_features import QUESTIONS
+from majestic.question_builder import QuestionBuilder
+from majestic.rc12_navigation import SECTIONS
+from majestic.store import Store
+from majestic.ui import GarpiWindow, PAGES
+from majestic.widgets import MultiChoice
+
+
+class RC12WorkspaceAcceptance(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.db = Store(self.root / "test.sqlite3")
+        for guild in (11, 22):
+            self.db.update_settings(guild, family_roles=[30], channels={"public": 61})
+            self.db.save_people_config(guild, 1, "promotion", {"ranks": {str(n): 100 + n for n in range(1, 10)}}, 0)
+        self.db.update_directory(11,[(85,"Участник","Семья","",False,True)],
+            profiles=[(85,"Участник","14851","",{30:["CRAMER",""]},"Участник","")])
+        self.window = GarpiWindow(self.db, self.root, smoke=True)
+        self.window.timer.stop()
+        self.window.receive_inventory([
+            {"id": guild, "name": f"TEST {guild}", "owner_access": True, "available": True,
+             "channels": [(61, "мероприятия", True, [])], "voice": [(64, "Переговорная")],
+             "roles": [(30, "CRAMER"), *((i, f"Ранг {i}") for i in range(101, 112))]}
+            for guild in (11, 22)
+        ])
+        self.window.resize(1280, 720)
+        self.window.show()
+        self.app.processEvents()
+        self.addCleanup(self.window.deleteLater)
+        self.addCleanup(self.window.hide)
+
+    def route(self, group, tab):
+        self.window.open_rc12_route(group, tab)
+        self.app.processEvents()
+        return self.window.stack.currentWidget()
+
+    def click(self, parent, text):
+        self.app.processEvents()
+        button = next(widget for widget in parent.findChildren(QPushButton)
+                      if widget.text() == text and widget.isVisible())
+        button.click()
+        self.app.processEvents()
+
+    def in_dialog(self, title, action, open_dialog):
+        calls = []
+        errors = []
+
+        def respond():
+            dialog = QApplication.activeModalWidget()
+            calls.append(dialog.windowTitle() if dialog else None)
+            try:
+                self.assertIsInstance(dialog, QDialog)
+                self.assertEqual(dialog.windowTitle(), title)
+                action(dialog)
+            except Exception as error:
+                errors.append(error)
+                if dialog is not None:
+                    dialog.reject()
+
+        QTimer.singleShot(10, respond)
+        open_dialog()
+        self.assertEqual(calls, [title])
+        if errors:
+            raise errors[0]
+
+    def test_a01_routes_and_inline_calculator_rates_history_and_permissions(self):
+        window = self.window
+        self.assertEqual([len(SECTIONS[section]) for section in SECTIONS], [1, 6, 3, 4, 5, 5, 4, 3, 7, 5, 4, 2, 5, 3, 4])
+        for group, tabs in SECTIONS.items():
+            for tab, target in tabs.items():
+                self.route(group, tab)
+                self.assertEqual(PAGES[window.stack.currentIndex()], target)
+                self.assertEqual(window.rc12_nav_items[group], window.nav.currentItem())
+                self.assertIsNone(QApplication.activeModalWidget())
+        for section, tab, expected in (
+            ("Финансы", "Калькулятор", "Параметры выплаты"),
+            ("Финансы", "Ставки каптов", "Глобальные ставки"),
+            ("Роли и права", "Доступ к финансам", "Исключаемые участники"),
+            ("Discord", "Family Hub", "Проверка от лица участника"),
+            ("Рекрутинг", "Анкета и панель", "Вопросы анкеты"),
+        ):
+            page = self.route(section, tab)
+            captions = [widget.text() for widget in page.findChildren(QLabel) if widget.isVisible()]
+            self.assertTrue(any(expected in title for title in captions), (section, tab, expected, captions))
+            self.assertIsNone(QApplication.activeModalWidget())
+
+    def test_a07_tab_backtab_escape_and_combo_keyboard(self):
+        page = self.route("Публикации", "Создать сообщение")
+        kind = self.window.rc12_compose["kind"]
+        kind.setFocus()
+        QTest.keyClick(kind, Qt.Key.Key_Tab)
+        self.assertNotEqual(self.app.focusWidget(), kind)
+        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Backtab)
+        self.assertEqual(self.app.focusWidget(), kind)
+        QTest.keyClick(kind, Qt.Key.Key_Down)
+        self.assertEqual(kind.currentData(), "embed")
+        self.assertTrue(page.isVisible())
+        self.in_dialog("Запустить проверку", lambda dialog: QTest.keyClick(dialog, Qt.Key.Key_Escape),
+                       lambda: self.assertFalse(self.window.confirm_dialog("Запустить проверку", "Проверить отмену?")))
+
+    def test_a10_e08_automation_draft_stays_then_persists_per_server(self):
+        page = self.route("Автоматизация", "Напоминания")
+        interval = next(widget for widget in page.findChildren(QLineEdit) if widget.text() == "60, 30, 15, 5, 0")
+        interval.setText("45, 0")
+        self.in_dialog("Несохранённые изменения", lambda dialog: QTest.keyClick(dialog, Qt.Key.Key_Escape),
+                       lambda: self.window.open_rc12_route("Обзор"))
+        self.assertEqual(self.window.rc12_tab, "Напоминания")
+        self.assertEqual(interval.text(), "45, 0")
+        self.click(page, "Сохранить")
+        self.assertEqual(Store(self.db.path).settings(11)["intervals"], [45, 0])
+        self.assertEqual(self.db.settings(22)["intervals"], [60, 30, 15, 5, 0])
+        interval.setText("13")
+        self.in_dialog("Несохранённые изменения", lambda dialog: self.click(dialog, "Отменить изменения"),
+                       lambda: self.window.open_rc12_route("Обзор"))
+        self.assertEqual(self.window.rc12_section, "Обзор")
+        self.assertEqual(self.db.settings(11)["intervals"], [45, 0])
+
+    def test_g16_closed_rank_rule_crud_and_persisted_order(self):
+        window = self.window
+        self.route("Роли и права", "Ранги")
+
+        def request(capability, operation, done, status=None):
+            class Worker:
+                def rc12_rank_catalog(self, guild):
+                    return self_db.rank_catalog(guild)
+
+                def rc12_rank_save(self, guild, snapshot, replacements, revision, *, operation=None, digest=None):
+                    if operation is None:
+                        return {"catalog": snapshot, "changes": [], "digest": "fixture"}
+                    version=self_db.people_config(guild,"promotion")["revision"]
+                    self_db.prepare_rank_operation(guild, 1, operation, revision, version, snapshot, [])
+                    self_db.finish_rank_operation(guild, operation)
+                    return {"status": "saved"}
+
+            done(operation(Worker(), 11))
+
+        def rank_form(dialog):
+            dialog.findChild(QLineEdit).setText("Координатор")
+            role = dialog.findChild(QComboBox)
+            role.setCurrentIndex(role.findData(110))
+            self.click(dialog, "Сохранить")
+
+        def condition(caption):
+            def edit(dialog):
+                dialog.findChildren(QLineEdit)[0].setText(caption)
+                self.click(dialog, "Сохранить")
+            return edit
+
+        self_db = self.db
+        with patch.object(window, "rc12_request", side_effect=request):
+            window.rc12_load_catalog("Ранги")
+            self.in_dialog("Ранг", rank_form, lambda: window.rc12_catalog_edit("Ранги", True))
+            self.route("Правила семьи", "Повышения")
+            _, view, _, picker = window.rc12_views["Требования"]
+            picker.setCurrentIndex(picker.findText("Координатор"))
+            for item in ("Условие A", "Условие B", "Условие C"):
+                self.in_dialog("Требование к повышению", condition(item), lambda: window.rc12_catalog_edit("Требования", True))
+            view.selectRow(1)
+            self.in_dialog("Требование к повышению", condition("Правка B"),
+                           lambda: window.rc12_catalog_edit("Требования", False))
+            window.rc12_catalog_move("Требования", -1)
+            window.rc12_toggle_criterion()
+            view.selectRow(2)
+            self.in_dialog("Удалить", lambda dialog: self.click(dialog, "Подтвердить"),
+                           lambda: window.rc12_catalog_delete("Требования"))
+            self.in_dialog("Подтвердить изменения каталога", lambda dialog: self.click(dialog, "Сохранить"),
+                           lambda: window.rc12_catalog_save("Требования"))
+        stored = Store(self.db.path).rank_catalog(11)
+        row = next(item for item in stored["rows"] if item["id"] == 10)
+        self.assertFalse(row["application"])
+        self.assertEqual(row["role"], 110)
+        self.assertEqual([(item["title"], item["enabled"]) for item in row["rules"]], [("Правка B", False), ("Условие A", True)])
+        self.assertEqual(self.db.rank_catalog(22)["revision"], 0)
+
+    def test_w13_edits_existing_record_and_discard_preserves_revision(self):
+        window = self.window
+        page = self.route("Публикации", "История")
+        for text in ("Первая карточка", "Вторая карточка"):
+            draft = self.db.publication_draft(11, 1, 61, {"kind": "text", "text": text})
+            self.db.publication_begin(11, draft["id"], 1, draft["revision"])
+            self.db.publication_delivered(11, draft["id"], 200 + draft["id"])
+        actions = []
+
+        class Transport:
+            def rc12_publication(inner, guild, action, options):
+                if action == "history":
+                    return self.db.publication_history(guild, 1, query=options["query"], offset=options["offset"])
+                actions.append((guild, action, options))
+                number = options["id"]
+                changed = self.db.publication_mutation(guild, number, 1, options["revision"], options["content"])
+                return self.db.publication_mutated(guild, number, changed["revision"])
+
+        with patch.object(window, "rc12_request", side_effect=lambda cap, operation, done, status=None: done(operation(Transport(), 11))):
+            window.rc12_publication_history_load()
+            listing, _, _ = window.rc12_publications_history_widgets
+            self.assertEqual(listing.rowCount(), 2)
+            listing.selectRow(0)
+            self.click(page, "Редактировать")
+            editor = next(widget for widget in page.findChildren(QTextEdit) if widget.isVisible())
+            editor.setPlainText("Новый текст")
+            self.in_dialog("Несохранённые изменения", lambda dialog: self.click(dialog, "Остаться"), lambda: listing.selectRow(1))
+            self.assertEqual(listing.currentRow(), 0)
+            self.assertEqual(editor.toPlainText(), "Новый текст")
+            self.click(page, "Сохранить правку")
+        guild, action, options = actions[0]
+        self.assertEqual((guild, action), (11, "edit"))
+        saved = Store(self.db.path).publication(11, options["id"])
+        self.assertEqual(saved["content"]["text"], "Новый текст")
+        self.assertEqual(saved["message"], 200 + options["id"])
+        self.assertGreater(saved["revision"], options["revision"])
+        self.assertEqual(len(self.db.publication_history(11, 1)), 2)
+
+    def test_d05_d08_calculator_and_financial_scope_survive_restart(self):
+        self.db.save_service_options(11,"finance",{"channel":61,"roles":[30],"exclude_users":[800]},1)
+        page = self.route("Роли и права", "Доступ к финансам")
+        choice = next(item for item in page.findChildren(MultiChoice)
+                      if item.title == "Исключаемые участники")
+        self.assertEqual(choice.selected, [800])
+        with patch("majestic.service_ui.QInputDialog.getText",return_value=("85",True)):
+            self.click(page, "Добавить Discord ID вручную")
+        self.assertEqual(choice.selected, [800,85])
+        transport = type("Transport", (), {"configure_service": lambda _,g,k,o,expected:
+                     self.db.save_service_options(g,k,o,1,expected=expected)})()
+        with patch.object(self.window,"network",side_effect=lambda task,done,*a,**kw:done(task(transport))):
+            self.click(self.window, "Сохранить настройки")
+        self.assertEqual(Store(self.db.path).settings(11)["finance"]["exclude_users"], [800,85])
+        self.assertNotIn("exclude_users",self.db.settings(22).get("finance",{}))
+        page = self.route("Финансы", "Калькулятор")
+        recipients = next(item for item in page.findChildren(QTableWidget) if item.isVisible())
+        self.assertEqual(recipients.rowCount(),1)
+        recipients.item(0,0).setCheckState(Qt.CheckState.Checked)
+        self.click(self.window, "Предпросмотр расчёта")
+        shown = [item.text() for item in page.findChildren(QLabel) if item.isVisible()]
+        self.assertTrue(any("Фонд 350000" in item and "Каждому 350000" in item for item in shown),shown)
+        self.assertFalse(self.db.payout_history(11))
+
+    def test_c02_inline_question_edit_and_publication_preview_use_saved_channel(self):
+        self.db.save_service_options(11,"recruitment",{"public":61,"questions":QUESTIONS},1)
+        page = self.route("Рекрутинг","Анкета и панель")
+        builder=page.findChild(QuestionBuilder)
+        self.assertIsNotNone(builder)
+        original=builder.questions[0]
+
+        def edit(dialog):
+            dialog.findChildren(QLineEdit)[0].setText("Ник в игре")
+            self.click(dialog,"Применить")
+
+        self.in_dialog("Редактировать вопрос",edit,lambda:builder.edit(original))
+        transport = type("Transport", (), {"configure_service": lambda _,g,k,o,expected:
+                     self.db.save_service_options(g,k,o,1,expected=expected)})()
+        with patch.object(self.window,"network",side_effect=lambda task,done,*a,**kw:done(task(transport))):
+            self.click(self.window,"Сохранить настройки")
+        self.assertEqual(Store(self.db.path).settings(11)["recruitment"]["questions"][0]["label"],"Ник в игре")
+        with patch.object(self.window,"confirm_dialog",return_value=False) as preview:
+            self.click(self.window,"Опубликовать панель")
+        self.assertIn("Канал: мероприятия",preview.call_args.args[1])
+        self.assertIsNone(self.db.service_panel(11,"recruitment"))

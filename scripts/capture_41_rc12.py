@@ -7,10 +7,12 @@ import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QCoreApplication,QEvent
-from PySide6.QtWidgets import QApplication,QScrollArea
+from PySide6.QtCore import QCoreApplication,QEvent,QTimer,Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication,QDialog,QPushButton,QScrollArea
 from majestic.app import configure_fonts
 from majestic.rc12_navigation import SECTIONS
+from majestic.question_builder import QuestionBuilder
 from majestic.store import Store
 from majestic.ui import GarpiWindow,STYLE
 
@@ -52,7 +54,7 @@ def capture(folder,width,height):
             "channels":[(61,"сборы",True,[]),(62,"капты",True,[]),(63,"family-hub",True,[]),
                         (71,"входы-выходы",True,[]),(72,"рекрутинг",True,[])],
             "voice":[(64,"Переговорная")],"roles":[(30,"CRAMER"),*((100+i,f"Ранг {i}") for i in range(1,10))],
-            "member_joined":{}}])
+            "assignable_roles":[30,*range(101,110)],"member_joined":{}}])
         from majestic.rank_catalog import catalog_of
         import copy
         baseline=catalog_of(store.people_config(11,"promotion"))
@@ -79,8 +81,54 @@ def capture(folder,width,height):
                                "roles":[30],"voice":64,"capacity":30 if kind=="regular" else 20})
             grab("Мероприятия",caption)
         window.rc12_editor=None
+        player=dict(store.directory(11)[0])
+        window.open_rc12_route("Управление данными","Статистика")
+        dialogs=[]
+        def capture_dialog(name,invoke):
+            def snapshot():
+                dialog=QApplication.activeModalWidget()
+                if not isinstance(dialog,QDialog):
+                    dialogs.append(f"{name}: NOT RUN (диалог не открыт)")
+                    return
+                screen=dialog.screen().availableGeometry()
+                size=dialog.frameGeometry().size()
+                visible=[button for button in dialog.findChildren(QPushButton) if button.isVisible()]
+                actions=[button.text() for button in visible]
+                inside=all(dialog.rect().contains(button.mapTo(dialog,button.rect().bottomRight()))
+                           for button in visible)
+                if not dialog.grab().save(str(folder/f"D{len(dialogs)+1:02d}-{name}.png")):
+                    raise RuntimeError(name)
+                QTest.keyClick(dialog,Qt.Key.Key_Escape)
+                escaped=not dialog.isVisible()
+                dialogs.append(f"{name}: {dialog.windowTitle()} · {size.width()}×{size.height()} "
+                               f"в {screen.width()}×{screen.height()} · действия {actions} · "
+                               f"fit={size.width()<=screen.width() and size.height()<=screen.height() and inside} · Esc={escaped}")
+                if not escaped:
+                    dialog.reject()
+            QTimer.singleShot(55,snapshot)
+            invoke()
+            if len(dialogs)==0 or not dialogs[-1].startswith(name+":"):
+                app.processEvents()
+                raise RuntimeError(f"Не зафиксирован диалог: {name}")
+        capture_dialog("шаблон",window.template_dialog)
+        capture_dialog("личное дело",lambda:window.family_identity_dialog(player))
+        capture_dialog("роли участника",lambda:window.family_role_dialog(player))
+        capture_dialog("история изменений",lambda:window.family_log_dialog(player))
+        capture_dialog("история участия",lambda:window.profile_history(player))
+        window.open_rc12_route("Роли и права","Ранги")
+        capture_dialog("ранг",lambda:window.rc12_catalog_edit("Ранги",True))
+        window.open_rc12_route("Правила семьи","Повышения")
+        capture_dialog("критерий",lambda:window.rc12_catalog_edit("Требования",True))
+        window.open_rc12_route("Рекрутинг","Анкета и панель")
+        app.processEvents()
+        builder=window.stack.currentWidget().findChild(QuestionBuilder)
+        if builder:
+            capture_dialog("вопрос",builder.add_question.click)
+        else:
+            dialogs.append("вопрос: NOT RUN (кнопка не найдена)")
+        capture_dialog("выбор категории очистки",lambda:window.statistics_player(11,store.directory(11)))
         window.hide()
-        (folder/"capture-results.txt").write_text("\n".join(files)+"\n",encoding="utf-8")
+        (folder/"capture-results.txt").write_text("\n".join([*files,*dialogs])+"\n",encoding="utf-8")
 
 
 if __name__=="__main__":

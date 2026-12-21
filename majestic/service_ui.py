@@ -14,29 +14,69 @@ from .recruitment_ui import RecruitmentPages
 
 
 class ServicePages(RecruitmentPages):
-    def service_settings(self, kind, data=None):
+    def service_settings(self, kind, data=None, *, area=None, section=None):
         from .ui import label
+        from .rc12_workspace import Columns, form_for, guarded
+
         guild = self.current_guild()
         if not guild or not self.owner_access():
+            if area is not None:
+                area.layout_box.addWidget(label("Выберите доступный сервер Discord.","muted"))
+                return
             return self.warn("Настройки доступны владельцу Cramer.")
         if data is None:
             def load():
                 return self.store.settings(guild).get(kind,{}),self.store.payout_candidates(guild) if kind=="finance" else ()
-            return self.load_dialog_data(load,lambda result:self.service_settings(kind,result)
-                                         if self.current_guild()==guild else None)
+            return self.load_dialog_data(load,guarded(area,lambda result:self.service_settings(kind,result,area=area,section=section)
+                                         if self.current_guild()==guild else None))
         options, people = data
         inventory = self.inventory.get(guild, {})
-        dialog, form = self.form_dialog("Финансы Discord" if kind == "finance" else "Настройки рекрутинга", size=(690, 440) if kind == "finance" else (760, 720))
+        title="Финансы Discord" if kind=="finance" else "Настройки рекрутинга"
+        host=dialog=None
+        builder=None
+        if area is None:
+            dialog,form=self.form_dialog(title,size=(690,440) if kind=="finance" else (760,720))
+            host=dialog
+        elif kind=="finance":
+            host=area
+            columns=Columns(area.layout_box)
+            form=form_for(columns.add("Доступ",3))
+            exclusions=form_for(columns.add("Исключаемые участники",2))
+        elif section=="questions":
+            host=area
+            columns=Columns(area.layout_box)
+            questions=columns.add("Вопросы анкеты",3)
+            right=columns.add("Оформление набора",2)
+            form=form_for(right)
+            shortcuts=QHBoxLayout()
+            for title, page, tab in (("Каналы набора","Discord","Каналы"),("Роли рекрутинга","Роли и права","Полномочия")):
+                shortcuts.addWidget(self.button(title,lambda s=page,t=tab:self.open_rc12_route(s,t)))
+            right.addLayout(shortcuts)
+            preview=QVBoxLayout()
+            right.addLayout(preview)
+            builder=QuestionBuilder(self,options.get("questions",QUESTIONS),preview_layout=preview,settings_form=form)
+            questions.addWidget(builder)
+        else:
+            host=area
+            form=form_for(area.layout_box)
         if kind == "finance":
-            form.addRow(label("Финансы Discord", "title"))
             channels = (("channel", "Закрытый канал выплат"),)
             roles = (("roles", "Доступ к выплатам"), ("exclude_roles", "Исключаемые роли"))
         else:
-            builder = QuestionBuilder(self, options.get("questions", QUESTIONS))
-            form.addRow(builder)
-            form = builder.settings_form
             channels = (("public", "Канал набора"), ("review", "Закрытый канал заявок"), *VOICE_FIELDS)
             roles = (("recruiter_roles", "Рекрутеры"), ("lead_roles", "Руководство"), ("grant_roles", "Роли при принятии"))
+            if area is None:
+                builder = QuestionBuilder(self, options.get("questions", QUESTIONS))
+                form.addRow(builder)
+                form = builder.settings_form
+            elif section=="voice":
+                channels,roles=VOICE_FIELDS,()
+            elif section=="channels":
+                channels,roles=channels[:2],()
+            elif section=="roles":
+                channels=()
+            elif section=="questions":
+                channels,roles=(),()
         pickers, role_lists = {}, {}
         for key, title in channels:
             inventory_key = "voice" if key in dict(VOICE_FIELDS) else "channels"
@@ -54,8 +94,9 @@ class ServicePages(RecruitmentPages):
             form.addRow(title, picker)
         for key, title in roles:
             role_lists[key] = self.role_picker(inventory.get("roles", []), options.get(key, []))
-            form.addRow(title, role_lists[key])
+            (exclusions if area is not None and key=="exclude_roles" else form).addRow(title,role_lists[key])
         if kind == "finance":
+            form=exclusions if area is not None else form
             names = {row["member"]: row["server_nickname"] or row["nickname"] for row in people}
             details = {row["member"]: " · ".join(value for value in (
                 row["static_id"] if (row["server_nickname"] or "").rpartition("|")[2].strip() != row["static_id"] else "", " / ".join(role[0] for role in json.loads(row["roles"]).values()))
@@ -71,7 +112,7 @@ class ServicePages(RecruitmentPages):
                                   "Их можно снять в списке исключений.", "muted"))
 
             def manual_id():
-                value, confirmed = QInputDialog.getText(dialog, "Добавить Discord ID",
+                value, confirmed = QInputDialog.getText(host, "Добавить Discord ID",
                     "Discord User ID · только цифры, без упоминания")
                 value = value.strip()
                 if confirmed:
@@ -83,7 +124,7 @@ class ServicePages(RecruitmentPages):
                     excluded.add_selection(identifier)
 
             form.addRow(self.button("Добавить Discord ID вручную", manual_id))
-        else:
+        elif builder is not None:
             description = QLineEdit(options.get("description",""))
             description.setMaxLength(1500)
             form.addRow("Текст карточки", description)
@@ -96,13 +137,14 @@ class ServicePages(RecruitmentPages):
         def snapshot():
             fields = ([(item.currentData(), item.currentText()) for item in pickers.values()],
                       [self.checked_roles(item) for item in role_lists.values()])
-            if kind == "recruitment":
+            if builder is not None:
                 return fields + (builder.read(), description.text(), accent.text())
-            return fields + (list(excluded.selected),)
+            return fields + (list(excluded.selected),) if kind=="finance" else fields
 
         initial = snapshot()
-        dialog.allow_reject = lambda: snapshot() == initial or self.confirm_dialog(
-            "Несохранённые изменения", "Закрыть форму без сохранения изменений?")
+        if dialog is not None:
+            dialog.allow_reject = lambda: snapshot() == initial or self.confirm_dialog(
+                "Несохранённые изменения", "Закрыть форму без сохранения изменений?")
         status = label("", "muted")
 
         def refresh_roles():
@@ -111,22 +153,29 @@ class ServicePages(RecruitmentPages):
                 for widget in role_lists.values():
                     widget.replace_options(names, colors)
                 status.setText("Роли обновлены. Проверьте недоступные привязки.")
-            self.network(lambda worker: worker.service_roles(guild), loaded, self.warn, operation="Обновление ролей Discord")
+            self.network(lambda worker: worker.service_roles(guild), guarded(area,loaded), self.warn, operation="Обновление ролей Discord")
 
         publish = self.button("Опубликовать панель", lambda: apply("publish"), True)
         action = self.button("Сохранить настройки", lambda: apply("save"))
-        form.addRow(self.button("Обновить роли", refresh_roles))
-        form.addRow(self.button("Проверить права бота", lambda: apply("check")))
+        if roles:
+            form.addRow(self.button("Обновить роли", refresh_roles))
         footer = QHBoxLayout()
-        footer.addWidget(action, 1)
-        footer.addWidget(publish, 1)
+        if area is None:
+            form.addRow(self.button("Проверить права бота", lambda: apply("check")))
+            footer.addWidget(action, 1)
+            footer.addWidget(publish, 1)
+        elif section=="questions":
+            self.rc12_header_actions.addWidget(publish)
         if kind == "finance":
             form.addRow(label("Команда /финансы открывает личное меню в выбранном канале.", "muted"))
-        dialog.layout().addWidget(status)
-        dialog.layout().addLayout(footer)
+        host_layout=dialog.layout() if dialog is not None else area.layout_box
+        host_layout.addWidget(status)
+        host_layout.addLayout(footer)
 
         def apply(operation):
             nonlocal options, initial
+            if guild!=self.current_guild() or area is not None and not area.active:
+                return
             try:
                 if any(picker.currentText() != picker.itemText(picker.currentIndex()) for picker in pickers.values()):
                     raise ValueError("Выберите канал из результатов поиска.")
@@ -134,7 +183,7 @@ class ServicePages(RecruitmentPages):
                 data.update({key: self.checked_roles(widget) for key, widget in role_lists.items()})
                 if kind == "finance":
                     data["exclude_users"] = list(excluded.selected)
-                else:
+                elif builder is not None:
                     if not re.fullmatch(r"#[0-9A-Fa-f]{6}", accent.text().strip()):
                         raise ValueError("Укажите цвет в формате #RRGGBB.")
                     data.update(description=description.text().strip(), color=accent.text().strip(),
@@ -151,7 +200,7 @@ class ServicePages(RecruitmentPages):
 
             if operation == "check":
                 self.network(lambda worker: worker.check_service(guild, kind, data),
-                             lambda _: status.setText("Права Discord проверены."), self.warn,
+                             guarded(area,lambda _: status.setText("Права Discord проверены.")), self.warn,
                              operation="Проверка прав Discord")
             elif operation == "publish":
                 if snapshot() != initial or not options:
@@ -159,17 +208,38 @@ class ServicePages(RecruitmentPages):
                 from .service_discord import service_embed
                 from .control import card
                 preview = service_embed(kind, options) if kind=="recruitment" else card("ФИНАНСЫ","Закрытая панель выплат.")
-                target = pickers["channel" if kind == "finance" else "public"].currentText()
+                channel_key = "channel" if kind == "finance" else "public"
+                if channel_key in pickers:
+                    target=pickers[channel_key].currentText()
+                else:
+                    channel=options.get(channel_key,0)
+                    names={entry[0]:entry[1] for entry in inventory.get("channels",())}
+                    target=names.get(channel,f"ID {channel}" if channel else "Не выбран")
+                if not options.get(channel_key):
+                    return self.warn("Сначала выберите и сохраните канал панели.")
                 if self.confirm_dialog("Предпросмотр публикации", f"{preview.title}\n\n{preview.description}\n\nКанал: {target}"):
                     def failed(error):
                         status.setText("Не удалось подтвердить публикацию. Сохранённые настройки доступны.")
                         self.warn(error)
                     self.network(lambda worker: worker.publish_service(guild, kind, expected=options),
-                                 lambda _: status.setText("Панель опубликована."), failed,
+                                 guarded(area,lambda _: status.setText("Панель опубликована.")), guarded(area,failed),
                                  operation="Публикация панели Discord")
             else:
                 saved_snapshot = snapshot()
                 self.network(lambda worker: worker.configure_service(guild, kind, data, expected=options),
-                             saved, self.warn, operation="Сохранение настроек Discord")
+                             guarded(area,saved), self.warn, operation="Сохранение настроек Discord")
 
-        dialog.exec()
+        if area is None:
+            dialog.exec()
+        else:
+            area.guard(lambda:snapshot()!=initial,lambda:apply("save"))
+            if section not in ("voice","channels","roles"):
+                self.rc12_footer(("Отменить",lambda:self.rc12_reload_area(),False),
+                                 ("Сохранить настройки",lambda:apply("save"),True))
+                if section!="questions":
+                    self.rc12_header_actions.addWidget(self.button("Проверить права",lambda:apply("check")))
+            else:
+                tools=QHBoxLayout()
+                tools.addWidget(self.button("Проверить права",lambda:apply("check")))
+                tools.addWidget(self.button("Сохранить",lambda:apply("save"),True))
+                host_layout.addLayout(tools)

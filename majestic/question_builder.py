@@ -79,7 +79,7 @@ class QuestionList(QWidget):
 
 
 class QuestionBuilder(QWidget):
-    def __init__(self, window, questions):
+    def __init__(self, window, questions, *, preview_layout=None, settings_form=None):
         from .ui import label
 
         super().__init__()
@@ -92,9 +92,6 @@ class QuestionBuilder(QWidget):
         self.count = label("", "muted")
         header.addWidget(self.count)
         layout.addLayout(header)
-        self.tabs = QTabWidget()
-        self.tabs.setMinimumHeight(430)
-        layout.addWidget(self.tabs)
         self.list = QuestionList(self)
         questions_tab = QWidget()
         questions_layout = QVBoxLayout(questions_tab)
@@ -104,14 +101,24 @@ class QuestionBuilder(QWidget):
         self.add_question = self.window.button("＋ Добавить вопрос", lambda: self.edit(None))
         self.add_question.setStyleSheet("QPushButton { border: 1px dashed #ff5365; padding: 10px; }")
         questions_layout.addWidget(self.add_question)
-        self.tabs.addTab(questions_tab, "Вопросы")
-        view = QWidget()
-        self.preview = QVBoxLayout(view)
-        self.tabs.addTab(self.scroll(view), "Предпросмотр")
-        settings = QWidget()
-        self.settings_form = QFormLayout(settings)
-        self.tabs.addTab(self.scroll(settings), "Настройки")
-        self.tabs.currentChanged.connect(self.refresh_preview)
+        if preview_layout is not None:
+            self.question_scroll.setMinimumHeight(340)
+            self.preview=preview_layout
+            self.settings_form=settings_form
+            layout.addWidget(questions_tab)
+        else:
+            self.tabs = QTabWidget()
+            self.tabs.setMinimumHeight(430)
+            layout.addWidget(self.tabs)
+            self.tabs.addTab(questions_tab, "Вопросы")
+            view = QWidget()
+            self.preview = QVBoxLayout(view)
+            self.tabs.addTab(self.scroll(view), "Предпросмотр")
+            settings = QWidget()
+            self.settings_form = QFormLayout(settings)
+            self.tabs.addTab(self.scroll(settings), "Настройки")
+            self.tabs.currentChanged.connect(self.refresh_preview)
+        self.inline_preview=preview_layout is not None
         self.render()
 
     @staticmethod
@@ -164,6 +171,15 @@ class QuestionBuilder(QWidget):
             handle.setAccessibleName(f"Перетащить вопрос {number}")
             handle.setCursor(Qt.CursorShape.OpenHandCursor)
             actions.addWidget(handle)
+            if self.inline_preview:
+                up=self.window.button("↑",lambda q=question,i=number:self.move(q["id"],i-2))
+                down=self.window.button("↓",lambda q=question,i=number:self.move(q["id"],i+1))
+                up.setAccessibleName("Переместить вопрос вверх")
+                down.setAccessibleName("Переместить вопрос вниз")
+                up.setEnabled(number>1)
+                down.setEnabled(number<len(self.questions))
+                actions.addWidget(up)
+                actions.addWidget(down)
             remove = self.window.button("Удалить", lambda q=question: self.remove(q))
             remove.setEnabled(question["id"] not in IDENTITY_KEYS)
             if not remove.isEnabled():
@@ -173,6 +189,8 @@ class QuestionBuilder(QWidget):
             self.list.cards.addWidget(card)
         self.add_question.setEnabled(len(self.questions) < 25)
         self.list.cards.addStretch()
+        if self.inline_preview:
+            self.refresh_preview()
 
     def remove(self, question):
         if question["id"] in IDENTITY_KEYS or question not in self.questions:
@@ -229,7 +247,7 @@ class QuestionBuilder(QWidget):
             self.render()
             return
 
-    def refresh_preview(self, index):
+    def refresh_preview(self, index=1):
         if index != 1:
             return
         from .ui import clear, frame, label

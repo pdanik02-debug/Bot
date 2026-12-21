@@ -8,32 +8,42 @@ from .statistics_admin import CATEGORIES
 
 class StatisticsPages:
     def setup_statistics_admin(self, area):
-        from .ui import label, frame, horizontal
-        area.addWidget(label("Управление статистикой","title"))
-        panel, content=frame()
-        for action,title in CATEGORIES.items():
-            row=horizontal(content)
-            row.addWidget(label(title),1)
-            row.addWidget(self.button("Очистить",lambda action=action:self.select_statistics_reset(action)))
-        area.addWidget(panel)
-        footer=horizontal(area)
-        footer.addWidget(self.button("Начать новый период",lambda:self.select_statistics_reset("period")))
-        footer.addWidget(self.button("Сбросить всё",lambda:self.select_statistics_reset("all"),True))
-        footer.addStretch()
-        area.addWidget(label("Перед очисткой проверяется резервная копия. Ведомости, состав и настройки сохраняются.","muted"))
-        actions=horizontal(area)
-        actions.addWidget(self.button("Очистить историю выплат",self.finance_cleanup_settings))
-        actions.addWidget(self.button("Предыдущие периоды",self.statistics_archive))
-        actions.addStretch()
-        area.addWidget(self.button("Старые скрытые мероприятия",self.delete_legacy_history))
-
-    def statistics_archive(self):
         from .ui import label
+        from .rc12_ui import panel
+        from .rc12_workspace import Columns,form_for
+        columns=Columns(area)
+        selection=form_for(columns.add("Точечная очистка",3))
+        category=self.combo([(title,key) for key,title in CATEGORIES.items()])
+        selection.addRow("Категория",category)
+        selection.addRow(self.button("Проверить очистку",lambda:self.select_statistics_reset(category.currentData()),True))
+        other=columns.add("История и отдельные операции",2)
+        for title,action in (("Предыдущие периоды",lambda:self.open_rc12_route("Управление данными","Периоды")),
+                             ("Очистка финансов",lambda:self.open_rc12_route("Управление данными","Финансы")),
+                             ("Старые скрытые мероприятия",self.delete_legacy_history)):
+            other.addWidget(self.button(title,action))
+        full=panel(area,"Полный сброс статистики")
+        full.addWidget(label("Операция требует проверки резервной копии. Ведомости, состав и настройки сохраняются.","muted"))
+        full.addWidget(self.button("Проверить полный сброс",lambda:self.select_statistics_reset("all")))
+
+    def statistics_archive(self,*,host=None):
+        from .ui import label
+        from .rc12_workspace import Columns,form_for,guarded
         guild=self.current_guild()
         if not guild or not self.owner_access():
+            if host is not None:
+                host.layout_box.addWidget(label("Выберите доступный сервер Discord.","muted"))
+                return
             return self.warn("Укажите сервер. Действие доступно владельцу.")
         def show(rows):
-            dialog,form=self.form_dialog("Предыдущие периоды",size=(640,520))
+            if host is None:
+                dialog,form=self.form_dialog("Предыдущие периоды",size=(640,520))
+            else:
+                dialog=None
+                columns=Columns(host.layout_box)
+                current=columns.add("Текущий период",2)
+                stamp=rows[0]["stamp"] if rows else None
+                current.addWidget(label(self.local_date(stamp).strftime("С %d.%m.%Y %H:%M") if stamp else "Вся доступная история.","muted"))
+                form=form_for(columns.add("Архив периодов",3))
             if not rows:
                 form.addRow(label("Сохранённых периодов пока нет.","muted"))
             for row in rows:
@@ -57,8 +67,9 @@ class StatisticsPages:
                     report.exec()
                 if row["details"]:
                     form.addRow(self.button("Явка и рейтинг периода",details))
-            dialog.exec()
-        self.read_for_dialog("statistics_periods",(guild,),{},show)
+            if dialog is not None:
+                dialog.exec()
+        self.read_for_dialog("statistics_periods",(guild,),{},guarded(host,show))
 
     def select_statistics_reset(self,action):
         guild=self.current_guild()
@@ -240,20 +251,21 @@ class StatisticsPages:
         form.addRow(buttons)
         dialog.exec()
 
-    def finance_cleanup_settings(self):
+    def finance_cleanup_settings(self,mode=None):
         from .ui import label
         guild=self.current_guild()
         if not guild or not self.owner_access():
             return self.warn("Очистка выплат доступна владельцу при подключении к серверу.")
-        dialog,form=self.form_dialog("Управление выплатами",size=(610,370))
-        mode=self.combo([("Очистить закрытую историю","closed"),("Полная очистка финансов","full")])
-        form.addRow("Область",mode)
-        form.addRow(label("Закрытая очистка сохраняет долги и резерв. Полная требует отдельного согласия на аннулирование.","muted"))
-        form.addRow(label("Операция относится к выбранному серверу Discord.","muted"))
-        if self.accept(dialog,form,ok="Предпросмотр"):
-            chosen=mode.currentData()
-            self.network(lambda worker:worker.desktop_finance_cleanup(guild,chosen),
-                         lambda plan:self.finance_cleanup_confirmation(guild,chosen,plan),operation="Предпросмотр очистки выплат")
+        if mode is None:
+            dialog,form=self.form_dialog("Управление выплатами",size=(610,370))
+            chooser=self.combo([("Очистить закрытую историю","closed"),("Полная очистка финансов","full")])
+            form.addRow("Область",chooser)
+            form.addRow(label("Закрытая очистка сохраняет долги и резерв. Полная требует отдельного согласия на аннулирование.","muted"))
+            if not self.accept(dialog,form,ok="Предпросмотр"):
+                return
+            mode=chooser.currentData()
+        self.network(lambda worker:worker.desktop_finance_cleanup(guild,mode),
+                     lambda plan:self.finance_cleanup_confirmation(guild,mode,plan),operation="Предпросмотр очистки выплат")
 
     def finance_cleanup_confirmation(self,guild,mode,plan):
         from PySide6.QtWidgets import QCheckBox

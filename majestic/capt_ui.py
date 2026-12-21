@@ -13,11 +13,21 @@ SHEET_STATES = {"draft":"Черновик","approved":"Утверждена","ex
 
 
 class CaptPages:
-    def capt_settings(self):
-        from .ui import label
+    def capt_settings(self, *, area=None):
+        from .ui import clear,label
+        from .rc12_workspace import Columns, form_for, guarded
+
         guild = self.current_guild()
         settings = self.store.settings(guild)
-        dialog, form = self.form_dialog("Настройки каптов",size=(620,390))
+        dialog=None
+        if area is None:
+            dialog, form = self.form_dialog("Настройки каптов",size=(620,390))
+        else:
+            columns=Columns(area.layout_box)
+            form=form_for(columns.add("Глобальные ставки",3))
+            preview=columns.add("Предварительная проверка",2)
+            messages=QVBoxLayout()
+            preview.addLayout(messages)
         rate = PageSpinBox()
         rate.setRange(0,1_000_000_000)
         rate.setValue(settings["capt_rate"])
@@ -34,31 +44,58 @@ class CaptPages:
         form.addRow(override)
         form.addRow("Причина",reason)
         form.addRow(label("Ставка применяется к неоплаченным победам и будущим каптам.","muted"))
-        if not self.accept(dialog,form,ok="Предпросмотр"):
-            return
-        plan=self.store.capt_rate_preview(guild,rate.value(),override.isChecked(),damage.value())
-        summary,details=self.form_dialog("Предпросмотр глобальной ставки",size=(760,510))
         from .rate_preview import amount, event_lines, summary_lines
 
-        for line in filter(None,summary_lines(plan)):
-            details.addRow(label(line))
-        for event, captions in event_lines(plan):
-            details.addRow(label(event["title"],"title"))
-            for caption in captions:
-                details.addRow(label(caption))
-            for player in event["players"]:
-                details.addRow(label(f"{player['name']} · {player['kills']} к. / {player['damage']} ур. · "
-                                     f"{amount(player['before'])} → {amount(player['after'])} $"))
-        for item in plan["exclusions"]:
-            details.addRow(label(f"{item['title']} · {item['reason']}","muted"))
-        if self.accept(summary,details,ok="Применить"):
-            if not reason.text().strip():
-                return self.warn("Укажите причину изменения.")
-            chosen_rate,chosen_roles=rate.value(),list(roles.selected)
-            approval=dict(digest=plan["digest"],reason=reason.text(),overrides=override.isChecked(),
-                          damage_rate=damage.value())
-            self.network(lambda worker:worker.save_capt_settings(guild,chosen_rate,chosen_roles,**approval),
-                         lambda _:self.refresh(),operation="Настройки каптов")
+        def values():
+            return rate.value(), damage.value(), override.isChecked(), list(roles.selected), reason.text()
+
+        baseline=values()
+
+        def check(commit=False):
+            chosen_rate,damage_rate,rewrite,chosen_roles,reason_text=parameters=values()
+
+            def show(plan):
+                if parameters!=values():
+                    return
+                summary=None
+                if area is None or commit:
+                    summary,details=self.form_dialog("Предпросмотр глобальной ставки",size=(760,510))
+                    add=details.addRow
+                else:
+                    clear(messages)
+                    add=messages.addWidget
+                for line in filter(None,summary_lines(plan)):
+                    add(label(line))
+                for event,captions in event_lines(plan):
+                    add(label(event["title"],"title"))
+                    for caption in captions:
+                        add(label(caption))
+                    for player in event["players"]:
+                        add(label(f"{player['name']} · {player['kills']} к. / {player['damage']} ур. · "
+                                  f"{amount(player['before'])} → {amount(player['after'])} $"))
+                for item in plan["exclusions"]:
+                    add(label(f"{item['title']} · {item['reason']}","muted"))
+                if summary is None or not self.accept(summary,details,ok="Применить"):
+                    return
+                if not reason_text.strip():
+                    return self.warn("Укажите причину изменения.")
+                approval=dict(digest=plan["digest"],reason=reason_text,overrides=rewrite,damage_rate=damage_rate)
+                def saved(_):
+                    self.refresh()
+                    if area is not None:
+                        self.rc12_reload_area()
+                self.network(lambda worker:worker.save_capt_settings(guild,chosen_rate,chosen_roles,**approval),
+                             guarded(area,saved),operation="Настройки каптов")
+
+            self.read_for_dialog("capt_rate_preview",(guild,chosen_rate,rewrite,damage_rate),{},guarded(area,show))
+
+        if dialog is not None:
+            if self.accept(dialog,form,ok="Предпросмотр"):
+                check(True)
+        else:
+            preview.addWidget(self.button("Проверить последствия",check))
+            area.guard(lambda:values()!=baseline,lambda:check(True))
+            self.rc12_footer(("Отменить",self.rc12_reload_area,False),("Проверить и сохранить",lambda:check(True),True))
 
     def capt_finish_dialog(self,guild,event,*,historical=False,done=lambda:None):
         from .ui import label

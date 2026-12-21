@@ -26,18 +26,20 @@ class FamilyPage:
         tools.addWidget(self.family_heading,0,0,1,3)
         self.family_mode = self.button("Управление участниками", self.toggle_family_management)
         tools.addWidget(self.family_mode,1,0)
-        tools.addWidget(self.button("Обновить", self.refresh_family),1,1)
         tools.setColumnStretch(2,1)
         self.family_sync_note = label("", "muted")
         root.addWidget(self.family_sync_note)
         self.family_metrics = horizontal(root)
         self.family_numbers = []
-        for title in ("Всего в семье", "Коллеры"):
+        for title in ("Участники семьи", "Руководство", "Коллеры"):
             card, box = frame()
             box.addWidget(label(title, "muted"))
             value = label("0", "metric")
             box.addWidget(value)
-            self.family_numbers.append(value)
+            if title == "Руководство":
+                self.family_leader_number = value
+            else:
+                self.family_numbers.append(value)
             self.family_metrics.addWidget(card, 1)
         card, box = frame()
         self.family_list_card = card
@@ -126,9 +128,11 @@ class FamilyPage:
         settings=self.store.settings(guild)
         family = {str(role) for role in settings.get("family_roles", ()) if role != guild}
         players = [p for p in players if not p["synced"] or family.intersection(p["role_map"])]
-        counts = (len(players), sum(bool(p["caller"]) for p in players))
+        leaders={str(role) for role in settings["access"].get("lead",[]) if role!=guild}
+        counts = (len(players),sum(bool(p["caller"]) for p in players))
+        self.family_leader_number.setText(str(sum(bool(leaders.intersection(p["role_map"])) for p in players)) if guild else "—")
         for widget, count in zip(self.family_numbers, counts):
-            widget.setText(str(count))
+            widget.setText(str(count) if guild else "—")
         role_names = {key: value[0] for p in players for key, value in p["role_map"].items()}
         selected_role = self.family_role.currentData()
         if role_names != getattr(self, "_family_role_names", None):
@@ -144,7 +148,6 @@ class FamilyPage:
         rows = [p for p in players if query in f"{member_name(p)} {p['name']} {p['static_id'] or ''} {p['member']} {p['real_name'] or ''}".casefold()
                 and (not selected_role or selected_role in p["role_map"])]
         if (self.rc12_section,self.rc12_tab)==("Состав семьи","Руководство"):
-            leaders={str(role) for role in settings["access"].get("lead",[]) if role!=guild}
             rows=[player for player in rows if leaders.intersection(player["role_map"])]
         order = self.family_sort.currentData()
         def sort_key(player):
