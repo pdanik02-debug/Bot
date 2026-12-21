@@ -721,6 +721,15 @@ class RC12Pages:
         if (self.rc12_section,self.rc12_tab)!=(section,tab):
             self.refresh()
             return
+        if target=="Состав семьи":
+            self.family_heading.setText({"Руководство":"Руководство","Профиль":"Выберите участника для личного дела"}
+                                        .get(tab,"Участники"))
+            self.family_page_number=0
+            if tab!="Профиль" and self.profile_key:
+                self.close_profile()
+        if target=="Статистика":
+            with QSignalBlocker(self.stats_event_type):
+                self.stats_event_type.setCurrentIndex(self.stats_event_type.findData("capt" if tab=="Капты" else "regular"))
         if target=="Рекрутинг":
             index=1 if tab=="Рекрутеры" else 0
             with QSignalBlocker(self.recruit_tabs):

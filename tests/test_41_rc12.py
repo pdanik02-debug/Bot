@@ -185,6 +185,10 @@ class RC12Windows(unittest.TestCase):
                 window.global_search.setText(query)
                 window.find_page()
                 self.assertEqual((window.rc12_section,window.rc12_tab),route)
+            window.open_rc12_route("Статистика","Капты")
+            self.assertEqual(window.stats_event_type.currentData(),"capt")
+            window.open_rc12_route("Статистика","Явки")
+            self.assertEqual(window.stats_event_type.currentData(),"regular")
             window.timer.stop()
             window.hide()
 

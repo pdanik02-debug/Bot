@@ -123,7 +123,8 @@ class FamilyPage:
         players = [dict(row) for row in self.store.directory(guild)] if guild else []
         for player in players:
             player["role_map"] = json.loads(player["roles"])
-        family = {str(role) for role in self.store.settings(guild).get("family_roles", ()) if role != guild}
+        settings=self.store.settings(guild)
+        family = {str(role) for role in settings.get("family_roles", ()) if role != guild}
         players = [p for p in players if not p["synced"] or family.intersection(p["role_map"])]
         counts = (len(players), sum(bool(p["caller"]) for p in players))
         for widget, count in zip(self.family_numbers, counts):
@@ -142,6 +143,9 @@ class FamilyPage:
         query = self.filters[FAMILY]["search"].text().strip().casefold()
         rows = [p for p in players if query in f"{member_name(p)} {p['name']} {p['static_id'] or ''} {p['member']} {p['real_name'] or ''}".casefold()
                 and (not selected_role or selected_role in p["role_map"])]
+        if (self.rc12_section,self.rc12_tab)==("Состав семьи","Руководство"):
+            leaders={str(role) for role in settings["access"]["lead"] if role!=guild}
+            rows=[player for player in rows if leaders.intersection(player["role_map"])]
         order = self.family_sort.currentData()
         def sort_key(player):
             name = member_name(player).casefold()

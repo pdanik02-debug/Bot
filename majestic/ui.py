@@ -1797,13 +1797,16 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         return True
 
     def show_profile(self, player):
+        if self.stack.currentIndex()==PAGES.index("Состав семьи"):
+            self.rc12_section,self.rc12_tab="Состав семьи","Профиль"
+            self.apply_rc12_page("Состав семьи",self.rc12_section,self.rc12_tab)
         self.profile_key = (player["guild"], player["member"])
         self.profile_data = {key: value for key, value in dict(player).items() if key not in ("role_map", "family_status")}
         self.profile_status = self.status
         content = self.filters["Состав семьи"]["body"]
         clear(content)
         self.set_family_list_visible(False)
-        back = self.button("‹ К составу семьи", self.close_profile)
+        back = self.button("‹ К составу семьи",lambda:self.open_rc12_route("Состав семьи","Все участники"))
         content.addWidget(back, alignment=Qt.AlignmentFlag.AlignLeft)
         title = player["nickname"] or player["name"]
         identifier=player["static_id"] or ""

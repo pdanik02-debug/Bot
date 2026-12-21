@@ -16,10 +16,12 @@ from majestic.ui import GarpiWindow,STYLE
 
 
 def fixtures(store):
-    store.update_settings(11,zone="Europe/Moscow",family_roles=[30],channels={"public":61,"capt":62,"dashboard":63,"voice":64})
+    store.update_settings(11,zone="Europe/Moscow",family_roles=[30],
+                          channels={"public":61,"capt":62,"dashboard":63,"voice":64},access={"lead":[109]})
     people=[(member,f"Игрок {member:02d}","Участник","",member<4,True) for member in range(1,32)]
     store.update_directory(11,people,profiles=[
-        (key,name,str(124000+key),"",{30:["CRAMER",""],101:["Новичок",""]},name,"") for key,name,*_ in people])
+        (key,name,str(124000+key),"",{30:["CRAMER",""],**({109:["Руководитель",""]} if key<4 else {101:["Новичок",""]})},name,"")
+        for key,name,*_ in people])
     for index,(title,kind) in enumerate((("Сбор семьи","regular"),("Капт за район","capt"),("Патруль","regular"))):
         start=int(time.time())+(index+1)*3600
         event=store.create(guild=11,channel=61,organizer=1,role=0,title=title,description="Учебный сценарий",
@@ -68,6 +70,8 @@ def capture(folder,width,height):
         for group,tabs in SECTIONS.items():
             for tab in tabs:
                 window.open_rc12_route(group,tab)
+                if (group,tab)==("Состав семьи","Профиль"):
+                    window.open_family_member(0)
                 grab(group,tab)
         for kind,caption in (("regular","Создать сбор"),("capt","Создать капт")):
             window.event_form({"event_type":kind, "title":"Семейный сбор" if kind=="regular" else "Капт за территорию",
