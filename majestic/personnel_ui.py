@@ -154,7 +154,7 @@ def settings_dialog(window, guild, area, inventory, baseline):
             form.addRow("Доступ к назначениям",field["policy"])
             field["destinations"] = MultiChoice(channels,baseline["destinations"],title="Выбор каналов",noun="каналы")
             form.addRow(named["destinations"], field["destinations"])
-        if area == "promotion":
+        if area == "promotion" and "catalog" not in baseline:
             heading(form, "Ранговые роли")
             mapping=QWidget()
             table=QGridLayout(mapping)
@@ -173,6 +173,7 @@ def settings_dialog(window, guild, area, inventory, baseline):
                 widget.setCurrentIndex(widget.findData(value))
                 table.addWidget(widget,rank,2)
             form.addRow(mapping)
+        if area == "promotion":
             heading(form, "Обязанности и права")
             for key in ("caller", "recruiter"):
                 field[key] = section_field(window,form,named[key],role_choices,baseline[key])
@@ -220,7 +221,7 @@ def settings_dialog(window, guild, area, inventory, baseline):
         for key in PANELS[area]["roles"]:
             field[key] = window.role_picker(roles, baseline[key], guild=guild)
             form.addRow(named[key],field[key])
-        if area == "promotion":
+        if area == "promotion" and ranks:
             heading(form,"Порог завершённых мероприятий")
             for rank,value in baseline["thresholds"].items():
                 widget = thresholds[rank] = spinner(value,1,1000)
@@ -256,6 +257,9 @@ def settings_dialog(window, guild, area, inventory, baseline):
         if ranks:
             values["ranks"] = {key: selector.currentData() or 0 for key,selector in ranks.items()}
             values["thresholds"] = {key: selector.value() for key,selector in thresholds.items()}
+        elif area=="promotion":
+            values["ranks"]=baseline["legacy_ranks"]
+            values["thresholds"]=baseline["thresholds"]
         if templates:
             values["templates"] = templates
         return values

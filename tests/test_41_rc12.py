@@ -136,6 +136,48 @@ class RC12Data(unittest.TestCase):
         self.assertEqual(db.people_progress(10,18,{30,123})["since"],before)
         self.assertEqual(db.rank_catalog(10)["revision"],1)
 
+    def test_g14_archival_checks_pending_applications_in_transaction(self):
+        db=self.db
+        rows=db.rank_catalog(10)["rows"]
+        rows[1]["rules"]=[]
+        self.apply(rows)
+        db.promotion_submit(10,12,{30,101},"","Повышение")
+        rows=[rank for rank in db.rank_catalog(10)["rows"] if rank["id"]!=2]
+        with self.assertRaisesRegex(ValueError,"активной заявке"):
+            self.apply(rows,operation="d"*32,revision=1)
+
+
+class RC12Windows(unittest.TestCase):
+    def test_a10_composer_restores_drafts_only_on_their_server(self):
+        from PySide6.QtWidgets import QApplication
+        from majestic.ui import GarpiWindow
+
+        app=QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as temp:
+            root=Path(temp)
+            store=Store(root/"test.sqlite")
+            for guild in (11,22):
+                store.update_settings(guild,zone="UTC")
+            window=GarpiWindow(store,root,smoke=True)
+            window.receive_inventory([dict(id=guild,name=f"Тест {guild}",owner_access=True,available=True,
+                                           channels=[],roles=[],voice=[]) for guild in (11,22)])
+            window.server.setCurrentIndex(window.server.findData(11))
+            form=window.rc12_compose
+            form["channel"].addItem("#объявления",71)
+            form["channel"].setCurrentIndex(form["channel"].findData(71))
+            form["message"].setPlainText("Только для 11")
+            window.server.setCurrentIndex(window.server.findData(22))
+            self.assertEqual(form["message"].toPlainText(),"")
+            self.assertEqual(form["channel"].findData(71),-1)
+            form["message"].setPlainText("Только для 22")
+            window.server.setCurrentIndex(window.server.findData(11))
+            self.assertEqual(form["channel"].currentData(),71)
+            self.assertEqual(form["message"].toPlainText(),"Только для 11")
+            window.server.setCurrentIndex(window.server.findData(22))
+            self.assertEqual(form["message"].toPlainText(),"Только для 22")
+            window.timer.stop()
+            window.hide()
+
 
 class RC12Async(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

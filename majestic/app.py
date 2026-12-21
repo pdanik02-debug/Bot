@@ -402,7 +402,7 @@ def migrate_data_directory(destination):
 def main():
     from logging.handlers import RotatingFileHandler
     from tempfile import TemporaryDirectory
-    from .ui import GarpiWindow, NAVIGATION, PAGES, STYLE
+    from .ui import GarpiWindow, PAGES, STYLE
 
     from .test_profile import database_guilds, read_test_profile
 
@@ -474,17 +474,32 @@ def main():
             QTimer.singleShot(0, window.poll_remote)
     window.show()
     if smoke:
+        from .rc12_navigation import SECTIONS
         from .telegram import Telegram
 
+        routes=[(section,tab,target) for section,tabs in SECTIONS.items() for tab,target in tabs.items()]
+        window.receive_inventory([dict(id=1,name="Cramer Smoke Test",owner_access=True,
+                                       available=True,channels=[],roles=[],voice=[])])
+
         def check(index=0):
-            if not callable(Telegram) or window.stack.count() != len(PAGES) or window.nav.count() != len(NAVIGATION):
+            if (not callable(Telegram) or window.stack.count()!=len(PAGES)
+                    or window.nav.count()!=len(SECTIONS)+3):
                 app.exit(1)
                 return
-            if index == len(PAGES):
+            if index==len(routes):
+                window.event_form({"event_type":"regular"})
+                if window.stack.currentIndex()!=window.rc12_event_index:
+                    app.exit(1)
+                    return
+                window.event_form({"event_type":"capt"})
+                if window.stack.currentIndex()!=window.rc12_event_index:
+                    app.exit(1)
+                    return
                 window.quit()
                 return
-            window.go(PAGES[index])
-            if window.stack.currentIndex() != index:
+            section,tab,target=routes[index]
+            window.open_rc12_route(section,tab)
+            if window.stack.currentIndex()!=PAGES.index(target):
                 app.exit(1)
                 return
             QTimer.singleShot(50, lambda: check(index+1))

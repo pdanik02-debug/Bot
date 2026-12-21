@@ -99,16 +99,17 @@ def validate_role_assignment(role, guild, actor):
         raise ValueError("Проверьте «Управлять ролями» и иерархию Discord для назначаемых ролей.")
 
 
-async def validate_settings(guild, actor, area, data):
-    config = normalize_config(area, data, guild.id)
+async def validate_settings(guild, actor, area, data, *, catalog=None):
+    config = normalize_config(area, data, guild.id,catalog=catalog)
     configured_roles = set().union(*(config[key] for key in PANELS[area]["roles"]))
     roles = {role.id: role for role in await guild.fetch_roles()}
     if area == "promotion":
-        mapped = [config[key] for key in ("caller", "recruiter")] + list(config["ranks"].values())[:6]
+        rank_roles=[rank["role"] for rank in active_ranks({"catalog":catalog})] if catalog else list(config["ranks"].values())
+        mapped = [config[key] for key in ("caller", "recruiter")] + (rank_roles if catalog else rank_roles[:6])
         for role in filter(None, mapped):
             validate_role_assignment(roles.get(role), guild, actor)
-        configured_roles.update(filter(None, (*config["ranks"].values(), config["family"])))
-        if config["enabled"] and config["ranks"]["9"] not in config["leaders"]:
+        configured_roles.update(filter(None, (*rank_roles, config["family"])))
+        if config["enabled"] and not catalog and config["ranks"]["9"] not in config["leaders"]:
             raise ValueError("Добавьте сопоставленную роль лидера в право финального решения.")
     if configured_roles.difference(roles):
         raise ValueError("Удалённые роли нужно заменить или снять.")

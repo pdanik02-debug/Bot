@@ -133,7 +133,7 @@ class Server(DiscordDesktopActions):
                 raise ValueError("Операция API недоступна.")
             if method == "update_settings" and {"capt_review_roles","capt_rate","capt_damage_rate"}.intersection(kwargs):
                 raise ValueError("Роли и ставки каптов сохраняются через настройки с проверкой Discord.")
-            if self.test_profile and (kind == "write" or method.startswith(("rc12_","capt_","payout_","desktop_capt","desktop_payout","desktop_settlement","settlement")) or method in ("attendance_summary","statistics_period","publish_statistics","publish_family_hub","statistics_reset","statistics_periods","reset_statistics_period","finance_history","finance_overview","personal_paid","desktop_finance_cleanup","legacy_finance_file","archive_test_rows","people_config","combined_log_routes","personnel_settings","combined_logs","personnel_baseline")):
+            if self.test_profile and (kind == "write" or method.startswith(("rc12_","capt_","payout_","desktop_capt","desktop_payout","desktop_settlement","settlement")) or method in ("attendance_summary","statistics_period","publish_statistics","publish_family_hub","statistics_reset","statistics_periods","reset_statistics_period","finance_history","finance_overview","family_rating","personal_paid","desktop_finance_cleanup","legacy_finance_file","archive_test_rows","people_config","combined_log_routes","personnel_settings","combined_logs","personnel_baseline")):
                 guild = args[0] if args else kwargs.get("guild")
                 if guild != self.test_profile.guild_id:
                     raise ValueError("Запись вне TEST-сервера недоступна.")
@@ -147,6 +147,11 @@ class Server(DiscordDesktopActions):
                 value = await getattr(self, method)(*args, **kwargs)
             elif kind == "read":
                 value = await asyncio.to_thread(self.read_value, method, args, kwargs)
+                if (method=="people_config" and value.get("catalog") and
+                        request.headers.get("X-Cramer-Version") is None):
+                    value=dict(value)
+                    value["ranks"]=value.pop("legacy_ranks")
+                    value.pop("catalog")
             else:
                 value = await asyncio.to_thread(getattr(self.store, method), *args, **kwargs)
             return web.json_response(pack(value))

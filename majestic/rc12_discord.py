@@ -38,6 +38,9 @@ async def rank_catalog_plan(bot,guild,actor,data,replacements):
             validate_role_assignment(roles.get(item["role"]),guild,actor)
     changed={key:old for key,old in before.items() if old["role"] and
              (key not in after or after[key]["role"]!=old["role"])}
+    changing_roles={item["role"] for item in changed.values()}
+    if any(item["role"] in changing_roles for item in after.values()):
+        raise ValueError("Снимите назначение роли с прежнего ранга отдельной операцией перед её переносом.")
     linked={}
     if changed:
         async for member in guild.fetch_members(limit=None):

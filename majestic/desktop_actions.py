@@ -360,7 +360,15 @@ class DesktopActions:
         from .personnel_discord import validate_settings
         guild=self.resolve_guild(guild_id)
         actor,_=await self.operator(guild,administrator=True)
-        config=await validate_settings(guild,actor,area,data)
+        current=await self.bot.call("people_config",guild.id,area)
+        catalog=current.get("catalog")
+        if catalog and (data.get("ranks") not in (current["ranks"],current["legacy_ranks"])
+                        or data.get("thresholds")!=current["thresholds"]):
+            raise ValueError("Откройте каталог и требования в Cramer Helper RC12.")
+        config=await validate_settings(guild,actor,area,
+            data|{"ranks":current["legacy_ranks"]} if catalog else data,catalog=catalog)
+        if area=="publication" and "policy" not in data and current.get("policy")=="all":
+            raise ValueError("Этими каналами управляет Cramer Helper RC12.")
         existing=await self.bot.call("combined_log_routes",guild.id)
         separate=set(existing["legacy"].values())-{0}
         separate.add(existing["publication_log"] if area!="publication" else existing["personnel_log"])

@@ -249,7 +249,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self.profile_key = None
         self.setWindowTitle(f"{SERVICE} · TEST" if test_profile else SERVICE)
         screen=self.screen().availableGeometry()
-        self.setMinimumSize(min(680,screen.width()-20),min(430,screen.height()-50))
+        self.setMinimumSize(min(600,screen.width()-20),min(340,screen.height()-40))
         self.resize(min(1100,screen.width()-20),min(800,screen.height()-50))
         if restored:=self.preferences.value("window/geometry"):
             self.restoreGeometry(restored)
@@ -357,6 +357,12 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self.settings_sidebar.hide()
         main_row.addWidget(self.settings_sidebar)
         main_row.addWidget(self.stack,1)
+        footer=QWidget(objectName="topbar")
+        footer_layout=QHBoxLayout(footer)
+        footer_layout.setContentsMargins(18,7,18,7)
+        self.rc12_footer_status=label("Discord · Остановлен","muted")
+        footer_layout.addWidget(self.rc12_footer_status,1)
+        workspace_layout.addWidget(footer)
         shell.addWidget(workspace, 1)
         self.setCentralWidget(root)
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self.global_search.setFocus)
@@ -997,6 +1003,8 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             self.go("Подключения")
             return
         self.rc12_connection_label.setText(f"Discord · {self.status}")
+        transport=("API · подключён" if self.store.online else "API · отключён") if isinstance(self.store,RemoteStore) else "SQLite"
+        self.rc12_footer_status.setText(f"Discord · {self.status}     {transport}")
         operator=self.inventory.get(self.current_guild(),{}).get("organizer_name","")
         self.rc12_owner_label.setText((operator+" · " if operator else "")+
                                      ("Владелец" if self.owner_access() else "Доступ не подтверждён"))
@@ -1070,42 +1078,38 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         for button in (self.start_button, self.stop_button, self.restart_button):
             controls.addWidget(button)
         self.controls()
-        header=horizontal(body)
-        self.overview_period=self.combo([("Сегодня",1),("7 дней",7),("30 дней",30)])
+        header=self.home_controls=horizontal(body)
+        self.overview_period=self.combo([("Сегодня",1),("Последние 7 дней",7),("Последние 30 дней",30)])
         self.overview_period.setCurrentIndex(1)
         self.overview_period.currentIndexChanged.connect(lambda:self.refresh())
-        header.addWidget(label("Период","muted"))
-        header.addWidget(self.overview_period)
         header.addStretch()
-        self.home_system = horizontal(body)
+        header.addWidget(self.overview_period)
+        header.addWidget(self.button("+ Создать сбор",self.event_form,True))
+        header.addWidget(self.button("+ Создать капт",lambda:self.event_form({"event_type":"capt"})))
         self.home_metrics=QGridLayout()
         body.addLayout(self.home_metrics)
-        actions = QGridLayout()
-        body.addLayout(actions)
-        for i, (title, action) in enumerate((("Создать сбор", lambda: self.event_form()),
-                                             ("Создать капт", lambda: self.event_form({"event_type": "capt"})),
-                                             ("Заявки", lambda: self.go("Рекрутинг")), ("Финансы", lambda: self.go("Финансы")))):
-            actions.addWidget(self.button(title, action, i == 0), i//2, i%2)
         self.home_details = horizontal(body)
+        self.home_bottom=horizontal(body)
         chart, box = frame()
-        box.addWidget(label("Посещаемость", "title"))
-        box.addWidget(label("Последние 7 дней", "muted"))
+        box.addWidget(label("Фактические посещения", "title"))
         self.home_chart = Bars()
         box.addWidget(self.home_chart)
         self.home_chart_empty=label("Пока нет данных","muted")
         box.addWidget(self.home_chart_empty)
-        body.addWidget(chart)
+        self.home_bottom.addWidget(chart,3)
+        activity,self.home_activity=frame()
+        self.home_bottom.addWidget(activity,2)
 
     def series(self, rows, first, last):
         buckets = {}
         for row in rows:
-            if row["state"] == "completed" and row["eligible"]:
+            if row["state"] == "completed" and not row["statistics_reset"]:
                 buckets.setdefault(self.local_date(row["completed_at"] or row["starts"]).date(), []).append(row)
         if not buckets:
             return []
         first = max(first, last - timedelta(days=13))
         return [((day := first + timedelta(days=i)).strftime("%d.%m"),
-                 attendance_rate(buckets.get(day, [])) or 0.0) for i in range((last-first).days + 1)]
+                 sum(row["present"] for row in buckets.get(day, []))) for i in range((last-first).days + 1)]
 
     @cache_render
     def draw_home(self):
@@ -1128,32 +1132,19 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                  ("Мероприятия за период",len(period_events) if known else "—","Сборы"),
                  ("Победы каптов",caps.get("win","—"),"Статистика"),
                  ("К выплате по ведомостям",f"{unpaid:,} $".replace(","," ") if unpaid is not None else "—","Финансы"))
-        clear(self.home_system)
-        system_card, system_box = frame(horizontal=self.width()>=1000)
-        system_box.addWidget(label("Состояние системы", "title"))
-        system_box.addStretch()
-        system_box.addWidget(label(f"Discord · {self.status}", "muted"))
-        if isinstance(self.store,RemoteStore):
-            system_box.addWidget(label("API · "+("доступен" if self.store.online else "нет соединения"),"muted"))
-        else:
-            system_box.addWidget(label("SQLite · "+("данные загружены" if known else "нет данных сервера"),"muted"))
-        if note:=getattr(self,"remote_health_note",""):
-            system_box.addWidget(label(note,"muted"))
-        system_box.addWidget(label(f"Часовой пояс · {self.store.settings(self.current_guild())['zone']}", "muted"))
-        self.home_system.addWidget(system_card)
         clear(self.home_metrics)
         columns=4 if self.width()>=1000 else 2
         for i, (title, value, page) in enumerate(metrics):
             self.metric_card(self.home_metrics,title,value,page,(i//columns,i%columns))
         for i in range(4):
             self.home_metrics.setColumnStretch(i,int(i<columns))
-        first=today-timedelta(days=6)
-        has_history=any(row["state"]=="completed" and row["eligible"] and
+        first=start_day
+        has_history=any(row["state"]=="completed" and not row["statistics_reset"] and
                         first<=self.local_date(row["completed_at"] or row["starts"]).date()<=today for row in rows)
         self.home_chart.setVisible(has_history)
         self.home_chart_empty.setVisible(not has_history)
         if has_history:
-            self.home_chart.set_data(self.series(rows,first,today))
+            self.home_chart.set_data(self.series(rows,first,today),counts=True)
         clear(self.home_details)
         card, box = frame()
         box.addWidget(label("Ближайшие мероприятия", "title"))
@@ -1168,21 +1159,36 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         if not upcoming:
             box.addWidget(label("Предстоящих мероприятий нет", "muted"))
         box.addStretch()
-        self.home_details.addWidget(card, 1)
-        card, box = frame()
-        box.addWidget(label("Последние действия", "title"))
-        actions = self.audit_rows()[:3]
-        for row, player in actions:
-            match = f"{row['actor_name']} · {row['action']}"
-            if row["title"]:
-                match += f" · {row['title']}"
-            self.row_card(box, match, f"{self.local_date(row['stamp']):%d.%m %H:%M} · Статик: {row['static_id'] or '—'}",
-                          "", (lambda player=player: self.open_audit_player(player)) if player else None, row["avatar"])
-        if not actions:
-            box.addWidget(label("Действий пока нет", "muted"))
-        box.addWidget(self.button("Открыть журнал", lambda: self.go("Журнал действий")))
+        box.addWidget(self.button("Все мероприятия",lambda:self.open_rc12_route("Мероприятия")),
+                      alignment=Qt.AlignmentFlag.AlignLeft)
+        self.home_details.addWidget(card,3)
+        card,box=frame()
+        box.addWidget(label("Требуют внимания","title"))
+        pending_caps=sum(row["event_type"]=="capt" and row["state"]=="completed" and
+                         not row.get("capt_approved",False) for row in map(dict,rows))
+        for caption,section,tab,amount in (
+            ("Заявки на вступление","Рекрутинг","Заявки",requests if known else None),
+            ("Повышения","Персонал","Повышения",None),
+            ("Ресурсы и апелляции","Персонал","Апелляции",None),
+            ("Результаты каптов","Мероприятия","Капты",pending_caps if known else None),
+        ):
+            row=horizontal(box)
+            row.addWidget(label(caption + (f" · {amount}" if amount is not None else "")),1)
+            row.addWidget(self.button("Открыть",lambda s=section,t=tab:self.open_rc12_route(s,t)))
         box.addStretch()
-        self.home_details.addWidget(card, 1)
+        self.home_details.addWidget(card,2)
+        clear(self.home_activity)
+        self.home_activity.addWidget(label("Активные участники","title"))
+        supports_rating=not isinstance(self.store,RemoteStore) or "rc12-hub" in (self.remote_capabilities or ())
+        attendance=self.store.family_rating(guild,start,int(now.timestamp()),"visits") if known and supports_rating else []
+        for position,participant in enumerate(attendance[:5],1):
+            self.home_activity.addWidget(label(f"{position}. {participant['nickname']} · {participant['score']}"))
+        if not attendance:
+            self.home_activity.addWidget(label("За выбранный период данных пока нет." if known and supports_rating
+                                              else "Данные участников пока недоступны.","muted"))
+        self.home_activity.addWidget(self.button("Открыть статистику",lambda:self.go("Статистика")),
+                                     alignment=Qt.AlignmentFlag.AlignLeft)
+        self.home_activity.addStretch()
 
     def row_card(self, parent, title, subtitle, value, action=None, avatar_url="", select=None):
         card = ClickableCard(action)
@@ -2632,7 +2638,12 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             if editor:
                 editor["columns"].setDirection(direction)
         self.layout_settings_cards()
-        if hasattr(self,"home_system") and self.stack.currentIndex()==PAGES.index("Главная"):
+        if hasattr(self,"home_controls"):
+            from PySide6.QtWidgets import QBoxLayout
+            direction=QBoxLayout.Direction.TopToBottom if self.width()-self.main_sidebar.width()<560 else QBoxLayout.Direction.LeftToRight
+            for box in (self.home_controls,self.home_details,self.home_bottom):
+                box.setDirection(direction)
+        if hasattr(self,"home_controls") and self.stack.currentIndex()==PAGES.index("Главная"):
             if (event.oldSize().width()<1000)!=(event.size().width()<1000):
                 self.draw_home()
         if hasattr(self,"design_mode"):

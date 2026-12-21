@@ -118,7 +118,7 @@ def identifiers(values):
     return list(dict.fromkeys(snowflake(value) for value in values if value))
 
 
-def normalize_config(area, data, guild):
+def normalize_config(area, data, guild, *, catalog=None):
     panel = PANELS.get(area)
     if not panel or not isinstance(data, dict):
         raise ValueError("Неизвестный раздел настроек.")
@@ -134,14 +134,16 @@ def normalize_config(area, data, guild):
         result["ranks"] = {str(rank): snowflake(data.get("ranks", {}).get(str(rank), 0)) for rank in range(1, 10)}
         result["caller"] = snowflake(data.get("caller", 0))
         result["recruiter"] = snowflake(data.get("recruiter", 0))
-        roles = [result["family"], *result["ranks"].values(), result["caller"], result["recruiter"]]
+        mapped=active_ranks({"catalog":catalog}) if catalog else ()
+        assignments=[rank["role"] for rank in mapped] if catalog else result["ranks"].values()
+        roles = [result["family"], *assignments, result["caller"], result["recruiter"]]
         roles = [role for role in roles if role]
         if guild in roles or len(set(roles)) != len(roles):
             raise ValueError("Ранги, семейная роль и обязанности должны быть разными.")
         result["thresholds"] = {key: positive(data.get("thresholds", {}).get(key, value),
                                                1000, "Порог мероприятий") for key, value in THRESHOLDS.items()}
-        if result["enabled"] and len(roles) != 12:
-            raise ValueError("Укажите семейную роль, все девять рангов и две обязанности.")
+        if result["enabled"] and len(roles) != (len(mapped)+3 if catalog else 12):
+            raise ValueError("Укажите семейную роль, роли действующих рангов и две обязанности.")
     if area == "discipline":
         result["appeals"] = data.get("appeals") is True
         templates=data.get("templates", DISCIPLINE)
@@ -240,7 +242,7 @@ class Personnel:
                 if old.get("policy")=="all":
                     raise ValueError("Этими каналами управляет Cramer Helper RC12.")
                 data=data|{"policy":old.get("policy","selected")}
-            settings=normalize_config(area,data,guild)
+            settings=normalize_config(area,data,guild,catalog=old.get("catalog"))
             db.execute("INSERT OR REPLACE INTO rc11_settings VALUES(?,?,?,?)",
                        (guild, area, revision + 1, json.dumps(settings, ensure_ascii=False)))
             if area=="promotion" and settings["review"]!=old["review"]:

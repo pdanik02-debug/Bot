@@ -16,7 +16,8 @@ METRICS = {"visits": "Все посещения", "regular": "Обычные с�
            "rate": "Процент посещаемости", "family_days": "Дней в семье", "rank_days": "Дней в ранге",
            "clear": "Нет блокирующего взыскания", "manual": "Ручная проверка",
            "recommend": "Рекомендация старшего состава", "leader": "Решение лидера"}
-PERIODS = {"rank": "С получения ранга", "family": "С вступления в семью", "all": "Вся история", "days": "Последние дни"}
+PERIODS = {"rank": "С получения ранга", "family": "С вступления в семью", "all": "Вся история",
+           "days": "Последние дни", "statistics": "Текущий статистический период"}
 OPS = {">=": "Не менее", "<=": "Не более", "=": "Равно"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rc12_rank_catalog(
@@ -111,6 +112,9 @@ def normalize_rule(rule):
 
 
 def normalize_catalog(data, before, guild, reserved_roles=()):
+    if not isinstance(data,dict) or not isinstance(data.get("rows"),list) or any(
+            not isinstance(row,dict) for row in data["rows"]):
+        raise ValueError("Передайте список рангов в порядке иерархии.")
     existing={row["id"]:row for row in before["rows"]}
     result=[]
     successor=before["next_id"]
@@ -142,7 +146,7 @@ def normalize_catalog(data, before, guild, reserved_roles=()):
     if not result:
         raise ValueError("В каталоге должен оставаться хотя бы один ранг.")
     initial=data.get("initial")
-    if initial not in used:
+    if type(initial) is not int or initial not in used:
         raise ValueError("Выберите действующий начальный ранг рекрутинга.")
     for identifier, previous in existing.items():
         if identifier not in used:
@@ -154,7 +158,6 @@ def criterion_progress(db,guild,member,rule,*,since,joined,blocks,now):
     kind=rule["kind"]
     period=rule.get("period","rank")
     days=rule.get("days",30)
-    start={"rank": since,"family":joined,"all":0,"days":now-days*86400}[period]
     if not rule.get("enabled",True):
         return rule | {"value":None,"status":"disabled"}
     if kind in ("manual","recommend","leader"):
@@ -164,31 +167,42 @@ def criterion_progress(db,guild,member,rule,*,since,joined,blocks,now):
     if kind in ("family_days","rank_days"):
         stamp=joined if kind=="family_days" else since
         value=math.floor(max(0,now-stamp)/86400) if stamp is not None else None
-    elif start is None:
-        value=None
     else:
-        marks,eligible=db.execute("""SELECT count(DISTINCT l.event),
-            (SELECT count(DISTINCT z.event) FROM attendance_scope z JOIN events e ON e.id=z.event
-             WHERE z.member=:member AND e.guild=:guild AND e.state='completed'
-             AND coalesce(e.completed_at,e.starts)>:start AND coalesce(e.completed_at,e.starts)<=:end
-             AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
-             AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id))
-            FROM completed_lineup l JOIN events e ON e.id=l.event
-            JOIN checkins c ON c.event=e.id AND c.member=l.member AND c.method='attendance'
-            WHERE l.member=:member AND e.guild=:guild AND e.state='completed'
-            AND coalesce(e.completed_at,e.starts)>:start AND coalesce(e.completed_at,e.starts)<=:end
-            AND (:kind NOT IN ('regular','capt') OR e.event_type=:kind)
-            AND NOT EXISTS(SELECT 1 FROM attendance_removals a WHERE a.event=e.id AND a.member=l.member)
-            AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
-            AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
-            AND (:kind<>'rate' OR EXISTS(SELECT 1 FROM attendance_scope z WHERE z.event=e.id AND z.member=l.member))""",
-            dict(guild=guild,member=member,start=start,end=now,kind=kind)).fetchone()
-        value=(round(100*marks/eligible,2) if eligible else None) if kind=="rate" else marks
+        start={"rank":since,"family":joined,"all":0,"days":now-days*86400}.get(period)
+        if period=="statistics":
+            start=db.execute("SELECT coalesce(max(stamp),0)-1 FROM rc4_periods WHERE guild=?",(guild,)).fetchone()[0]
+        value=None if start is None else attendance_requirement(db,guild,member,kind,period,start,now)
     target=rule.get("threshold",0)
     operator=rule.get("operator",">=")
     passed=value is not None and ((operator==">=" and value>=target) or (operator=="<=" and value<=target) or
                                   (operator=="=" and value==target))
     return rule | {"value":value,"status":"unknown" if value is None else "passed" if passed else "failed"}
+
+
+def attendance_requirement(db,guild,member,kind,period,start,now):
+    from .attendance_scope import scope_totals
+
+    statistics=period=="statistics" or kind=="rate"
+    events=db.execute("""SELECT e.id FROM rc6_visible_events e
+        WHERE e.guild=:guild AND e.state='completed' AND coalesce(e.completed_at,e.starts)>:start
+        AND coalesce(e.completed_at,e.starts)<=:end AND (:kind NOT IN ('regular','capt') OR e.event_type=:kind)
+        AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
+        AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
+        AND (:statistics=0 OR NOT EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id))
+        AND NOT EXISTS(SELECT 1 FROM rc5_stat_exclusions x WHERE x.guild=e.guild AND x.subject=e.id
+            AND x.category=e.event_type AND x.member IN (0,:member))""",
+        dict(guild=guild,member=member,start=start,end=now,kind=kind,statistics=statistics))
+    eligible=attended=visits=0
+    for (event,) in events:
+        scope,marks_in_scope,marks=scope_totals(db,event,member=member,statistics=True)
+        if kind=="rate" and scope is None:
+            return None
+        eligible+=scope or 0
+        attended+=marks_in_scope or 0
+        visits+=len(marks)
+    if kind=="rate":
+        return round(100*attended/eligible,2) if eligible else None
+    return visits
 
 
 class RankCatalog:
@@ -228,9 +242,13 @@ class RankCatalog:
             current=catalog_of(config)
             if config["revision"]!=config_revision or current["revision"]!=revision:
                 raise ValueError("Ранги или настройки изменились. Обновите редактор.")
-            for item in db.execute("SELECT rank FROM rc11_promotions WHERE guild=? AND state='sync'",(guild,)):
+            if db.execute("SELECT 1 FROM rc11_promotions WHERE guild=? AND state='sync'",(guild,)).fetchone():
                 raise ValueError("Сначала завершите незаконченные назначения рангов.")
             merged=normalize_catalog(data,current,guild,(config["family"],config["caller"],config["recruiter"]))
+            active={rank["id"] for rank in active_ranks({"catalog":merged})}
+            pending=db.execute("SELECT DISTINCT rank FROM rc11_promotions WHERE guild=? AND state='pending'",(guild,))
+            if any(row[0] not in active for row in pending):
+                raise ValueError("Ранг используется в активной заявке. Рассмотрите её перед архивированием.")
             db.execute("INSERT INTO rc12_rank_operations VALUES(?,?,?,?,?,?,?,?)",
                        (guild,operation,actor,revision,json.dumps(merged,ensure_ascii=False),json.dumps(players),
                         "sync",int(time.time())))

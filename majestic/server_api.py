@@ -14,7 +14,7 @@ PROTOCOL = 1
 CAPABILITIES = ("rc12-publications","rc12-ranks","rc12-personnel","rc12-hub")
 
 READS = frozenset("""people_config combined_log_routes analytics directory event event_cards event_detail event_scope family_history finance_defaults
-finance_events finance_history finance_overview legacy_finance_file settlement_events settlement_players settlement guild_enabled guild_ids guild_info lineup owner_id personal_paid payout_candidates recruitment_report
+finance_events finance_history finance_overview family_rating legacy_finance_file settlement_events settlement_players settlement guild_enabled guild_ids guild_info lineup owner_id personal_paid payout_candidates recruitment_report
 recruitment_row recruitment_rows registration report settings templates activity_by_actor audit_details attendance_summary statistics_period statistics_periods capt_detail capt_day capt_finish_preview capt_preview capt_sheet capt_blocking_sheets capt_statistics capt_rate_preview payout_preview payout_record payout_history""".split())
 ACTIONS = frozenset("""rc12_rank_catalog rc12_rank_save rc12_rank_resume rc12_personnel rc12_publication_targets rc12_publication rc12_hub_preview personnel_settings combined_logs personnel_baseline add_late_member archive_test_rows attendance_admin change_caller change_family_roles check_log_routes check_routes check_service
 configure_service desktop_finance_cleanup delete_guild_history desktop_action desktop_bonus desktop_event diagnose_discord edit_family_identity edit_recruitment_identity edit_recruitment_static
@@ -115,7 +115,7 @@ class ServerConnection:
     def _request(self,endpoint,payload,timeout,*,fresh=False,retry=False):
         started=time.perf_counter()
         body=json.dumps(pack(payload),ensure_ascii=False).encode() if payload is not None else None
-        headers={"Authorization":"Bearer "+self.key,"Content-Type":"application/json"}
+        headers={"Authorization":"Bearer "+self.key,"Content-Type":"application/json","X-Cramer-Version":VERSION}
         for attempt in range(2 if retry else 1):
             peer=self._acquire(fresh)
             peer.timings={}

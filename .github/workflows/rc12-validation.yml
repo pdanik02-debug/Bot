@@ -50,7 +50,7 @@ jobs:
           }
           if ($process.ExitCode -ne 0) { throw "EXE вернул $($process.ExitCode)" }
           Copy-Item dist/CramerHelper.exe output/
-          Compress-Archive -Path output/CramerHelper.exe,docs/CRAMER_4_1_RC12_UPGRADE_RU.md,CHANGELOG.md -DestinationPath output/CramerHelper-Windows.zip
+          Compress-Archive -Path output/CramerHelper.exe,docs/CRAMER_4_1_RC12_UPGRADE_RU.md,CHANGELOG.md -DestinationPath output/CramerHelper-4.1.0-rc.12-Windows.zip
       - name: Снять фактический интерфейс Windows
         shell: pwsh
         env:
@@ -93,9 +93,9 @@ jobs:
           python scripts/check_41_rc7_upgrade.py "$previous" 4.1.0-rc.11 > output/rc11-to-rc12.json
       - name: Сборка Ubuntu
         run: |
-          git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC12_UPGRADE_RU.md scripts/server_backup.py scripts/manager_helper.py | gzip -n > output/CramerHelper-Ubuntu.tar.gz
+          git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC12_UPGRADE_RU.md scripts/server_backup.py scripts/manager_helper.py | gzip -n > output/CramerHelper-4.1.0-rc.12-Ubuntu.tar.gz
           cd output
-          sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
+          sha256sum CramerHelper-4.1.0-rc.12-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
       - uses: actions/upload-artifact@v4
         with:
           name: CramerHelper-RC12-Ubuntu
