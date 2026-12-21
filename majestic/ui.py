@@ -2100,7 +2100,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         filters=horizontal(filter_box)
         filters.addWidget(self.stats_kind,1)
         filters.addWidget(self.stats_caller,1)
-        filters.addWidget(self.button("Новый период",self.new_statistics_period))
+        filters.addWidget(self.button("Новый период",lambda:self.open_rc12_route("Управление данными","Периоды")))
         if self.test_profile:
             tools.addWidget(self.button("Архив TEST",self.test_archive_dialog))
         self.stats_metrics = QVBoxLayout()
