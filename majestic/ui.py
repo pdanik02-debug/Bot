@@ -1316,7 +1316,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         metrics=QGridLayout() if page=="Сборы" else None
         if metrics is not None:
             body.addLayout(metrics)
-        page_box=panel(body,"Список мероприятий" if page=="Сборы" else "Архив мероприятий") if page!="Коллеры" else body
+        page_box=panel(body,{"Сборы":"Список мероприятий","История":"Архив мероприятий","Коллеры":"Фильтры"}[page])
         bar = horizontal(page_box)
         search = QLineEdit()
         search.setPlaceholderText("Поиск по нику, статику или имени" if page == "Состав семьи" else "Поиск по названию, нику или статику")
@@ -1355,7 +1355,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         content = QVBoxLayout()
         options["body"]=content
         if page == "Коллеры":
-            self.caller_filters(body, options)
+            self.caller_filters(page_box, options, body)
         if page == "Сборы":
             listing=table(("Мероприятие","Тип","Дата и время","Состав","Статус","Организатор",""))
             listing.setAccessibleName("Список мероприятий")
@@ -1377,7 +1377,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             tools.addWidget(self.button("Открыть",lambda:open_row(listing.currentRow()),True))
             tools.addStretch()
         else:
-            page_box.addLayout(content)
+            (body if page=="Коллеры" else page_box).addLayout(content)
         self.filters[page] = options
         search.textChanged.connect(lambda: self.turn_rc12_events(0,reset=True) if page=="Сборы" else self.draw_list(page))
 
@@ -1402,7 +1402,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                      lambda error: self.family_sync_note.setText(error),
                      operation="Обновление состава семьи")
 
-    def caller_filters(self, body, filters):
+    def caller_filters(self, body, filters, results):
         top = horizontal(body)
         filters["period"] = self.combo([("Всё время", None), ("Сегодня", 1), ("Неделя", 7),
                                         ("Этот месяц", -2), ("Прошлый месяц", -3), ("Диапазон", -1)])
@@ -1425,7 +1425,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         actions.addWidget(self.button("Сброс", lambda: self.reset_callers(filters)))
         actions.addWidget(self.button("Назначить / снять роль", self.caller_roles, True))
         actions.addStretch()
-        filters["metrics"] = (horizontal(body),horizontal(body))
+        filters["metrics"] = (horizontal(results),horizontal(results))
         for key in ("period", "role", "sort", "kind"):
             filters[key].currentIndexChanged.connect(lambda: self.draw_list("Коллеры"))
 
@@ -1461,6 +1461,8 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             self.network(lambda worker: worker.change_caller(*args), lambda _: self.refresh())
 
     def draw_callers(self, cfg, guild):
+        from .compact_stats import CompactTrend
+        from .rc12_workspace import Columns
         content = cfg["body"]
         players = list(self.store.directory(guild, callers=True))
         roles = sorted({player["rank"] for player in players if player["rank"]})
@@ -1526,19 +1528,36 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             output.sort(key=lambda pair: len(pair[1]), reverse=True)
         elif sort == "rate":
             output.sort(key=lambda pair: pair[2] if pair[2] is not None else -1, reverse=True)
+        columns=Columns(content)
+        trend=columns.add("Активность по дням",3)
+        ranking=columns.add("Рейтинг коллеров",2)
+        counters=Counter(self.local_date(row["completed_at"] or row["starts"]).date()
+                         for row in visible_events if row["state"]=="completed")
+        if counters:
+            last=max(counters)
+            days=[last-timedelta(days=delta) for delta in reversed(range(min(14,(last-min(counters)).days+1)))]
+            trend.addWidget(CompactTrend([(day.strftime("%d.%m"),counters[day]) for day in days]))
+        else:
+            trend.addWidget(label("За выбранный период нет завершённых мероприятий.","muted"))
         activity = self.store.activity_by_actor(guild)
+        records=[]
         for player, owned, rate in output:
             counts = Counter(row["state"] for row in owned)
             stat = player["static_id"] or "—"
             stamp_value = activity.get(player["member"])
             stamp = self.local_date(stamp_value).strftime("%d.%m %H:%M") if stamp_value else "—"
-            subtitle = (f"{player['rank']} · Статик: {stat} · Последняя активность: {stamp} · "
-                        f"Создано: {len(owned)} · Проведено: {counts['completed']} · Отменено: {counts['cancelled']}")
-            self.row_card(content, player["nickname"] or player["name"], subtitle, percentage(rate),
-                          lambda profile=player, rows=owned: self.caller_dialog(profile, rows),
-                          player["avatar"])
-        if not output:
-            content.addWidget(label("Коллеры не найдены.", "muted"))
+            records.append((player["nickname"] or player["name"],stat,len(owned),counts["completed"],percentage(rate),stamp))
+        if records:
+            def open_profile(index):
+                profile,owned,_=output[index]
+                self.caller_dialog(profile,owned)
+            listing=self.detail_table(("Коллер","Static ID","Создано","Проведено","Явка","Активность"),
+                                      records,accessible_name="Рейтинг коллеров",open_row=open_profile)
+            ranking.addWidget(listing)
+            ranking.addWidget(self.button("Личная статистика",lambda:open_profile(listing.currentRow())
+                                          if listing.currentRow()>=0 else None))
+        else:
+            ranking.addWidget(label("Коллеры не найдены.", "muted"))
 
     def list_filter_dialog(self, page):
         current = self.filters[page]

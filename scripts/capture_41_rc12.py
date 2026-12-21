@@ -11,6 +11,7 @@ from PySide6.QtCore import QCoreApplication,QEvent,QTimer,Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication,QDialog,QPushButton,QScrollArea
 from majestic.app import configure_fonts
+from majestic.family_features import QUESTIONS
 from majestic.rc12_navigation import SECTIONS
 from majestic.question_builder import QuestionBuilder
 from majestic.store import Store
@@ -34,6 +35,14 @@ def fixtures(store):
             store.signup(event,member,f"Игрок {member}",[30])
     store.save_people_config(11,1,"promotion",{"ranks":{str(n):100+n for n in range(1,10)}},0)
     store.save_discord_routes(11,1,{},{"membership_log":71,"recruitment_log":72})
+    store.save_service_options(11,"recruitment",{"public":72,"questions":QUESTIONS,"recruiter_roles":[30]},1)
+    for member in (82,83):
+        answers={row["id"]:str(member) if row["type"]=="number" else f"Кандидат {member}" for row in QUESTIONS}
+        store.recruitment_draft(11,member,QUESTIONS,answers)
+        number=store.recruitment_submit(11,member)
+        if member==82:
+            store.recruitment_action(11,number,1,"interview")
+            store.recruitment_action(11,number,1,"rejected","Приёмочный сценарий")
 
 
 def capture(folder,width,height):
@@ -115,6 +124,11 @@ def capture(folder,width,height):
         capture_dialog("роли участника",lambda:window.family_role_dialog(player))
         capture_dialog("история изменений",lambda:window.family_log_dialog(player))
         capture_dialog("история участия",lambda:window.profile_history(player))
+        events=store.event_cards(11)
+        capture_dialog("карточка сбора",lambda:window.event_dialog(events[0]["id"]))
+        capture_dialog("дневные выплаты",window.capt_day_dialog)
+        capture_dialog("история выплат",lambda:window.payout_history_dialog(11,rows=[]))
+        capture_dialog("владелец системы",window.system_owner_dialog)
         window.open_rc12_route("Роли и права","Ранги")
         capture_dialog("ранг",lambda:window.rc12_catalog_edit("Ранги",True))
         window.open_rc12_route("Правила семьи","Повышения")
@@ -126,7 +140,11 @@ def capture(folder,width,height):
             capture_dialog("вопрос",builder.add_question.click)
         else:
             dialogs.append("вопрос: NOT RUN (кнопка не найдена)")
+        capture_dialog("карточка заявки",lambda:window.recruit_application(11,2))
+        report=store.recruitment_report(11,0,2**62)
+        capture_dialog("личное дело рекрутера",lambda:window.recruiter_profile(11,report["people"][0],0,2**62))
         capture_dialog("выбор категории очистки",lambda:window.statistics_player(11,store.directory(11)))
+        capture_dialog("архив тестовых записей",lambda:window.draw_test_archive(11,events,[]))
         window.hide()
         (folder/"capture-results.txt").write_text("\n".join([*files,*dialogs])+"\n",encoding="utf-8")
 

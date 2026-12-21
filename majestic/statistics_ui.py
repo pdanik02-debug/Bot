@@ -21,6 +21,8 @@ class StatisticsPages:
                              ("Очистка финансов",lambda:self.open_rc12_route("Управление данными","Финансы")),
                              ("Старые скрытые мероприятия",self.delete_legacy_history)):
             other.addWidget(self.button(title,action))
+        if self.test_profile:
+            other.addWidget(self.button("Архив TEST",self.test_archive_dialog))
         full=panel(area,"Полный сброс статистики")
         full.addWidget(label("Операция требует проверки резервной копии. Ведомости, состав и настройки сохраняются.","muted"))
         full.addWidget(self.button("Проверить полный сброс",lambda:self.select_statistics_reset("all")))
