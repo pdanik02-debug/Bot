@@ -44,7 +44,14 @@ async def hub_embed(bot,guild):
     embed.add_field(name="🔥 Лучшие игроки недели",value="\n".join(
         f"{medal} {discord.utils.escape_markdown(row['nickname'])[:80]} • **{kills_text(row['score'])}**"
         for medal,row in zip(medals,leaders)) or "Пока нет результатов.",inline=False)
-    embed.set_footer(text="CRAMER FAMILY • Обновляется автоматически")
+    config=await bot.call("people_config",guild.id,"promotion")
+    if config.get("catalog"):
+        from .rank_catalog import active_ranks
+        embed.add_field(name="Ранги и требования",
+            value=f"Действующих рангов · {len(active_ranks(config))}\nОткройте «Состав семьи» → «Ранги и условия».",inline=False)
+        embed.set_footer(text=f"CRAMER FAMILY • Каталог · редакция {config['catalog']['revision']}")
+    else:
+        embed.set_footer(text="CRAMER FAMILY • Обновляется автоматически")
     return embed
 
 

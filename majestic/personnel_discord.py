@@ -10,6 +10,7 @@ import discord
 from .bot import QUIET
 from .control import SafeModal, SafeView, add_button, wizard_reply
 from .personnel import CRITERIA, PANELS, RANKS, normalize_config, rank_for
+from .rank_catalog import active_ranks, catalog_of, matching_ranks, next_rank, rank_position, rank_row, rank_title, PERIODS, OPS
 from .discord_profiles import parse_nickname
 
 LOG = logging.getLogger(__name__)
@@ -179,7 +180,7 @@ def family_pages(rows, query, config, requested=0, size=15):
     unique = {row["member"]: row for row in rows}
     filtered = [row | {"level": rank_for(config, row["roles"])} for row in unique.values()
                 if query.casefold() in f"{row['name']} {row.get('static_id') or ''}".casefold()]
-    filtered.sort(key=lambda row: (-row["level"], row["name"].casefold(), row["member"]))
+    filtered.sort(key=lambda row: (-rank_position(config,row["level"]), row["name"].casefold(), row["member"]))
     count = len(filtered)
     pages = max(1, (count + size - 1) // size)
     page = min(max(0, requested), pages-1)
@@ -230,7 +231,7 @@ async def family_directory(bot, interaction, scope, page=0, query="", *, fetch=F
     for row in entries:
         rank = row["level"]
         if rank != last:
-            body.append(f"\n**{rank} · {RANKS[rank]}**" if rank else "**Без назначенного ранга**")
+            body.append(f"\n**{rank_position(config,rank)} · {escaped(rank_title(config,rank),80)}**" if rank else "**Без назначенного ранга**")
             last = rank
         duties = [label for key, label in (("caller", "Коллер"), ("recruiter", "Рекрут"))
                   if config[key] in row["roles"]]
@@ -262,7 +263,50 @@ async def family_directory(bot, interaction, scope, page=0, query="", *, fetch=F
     show_button(view, "Поиск", search, row=0)
     show_button(view, "Обновить", refresh, row=0)
     show_button(view, "К панели", back, row=0)
+    show_button(view,"Ранги и условия",lambda current:family_ranks(bot,current,scope),row=1)
     await wizard_reply(interaction, None, view, embed=embed("СОСТАВ СЕМЬИ", "\n".join(body)))
+
+
+async def family_ranks(bot,interaction,scope,page=0,identifier=None,rule_page=0):
+    await private_member(bot,interaction,scope)
+    config=await bot.call("people_config",scope[0],"promotion")
+    ranks=active_ranks(config)
+    count=max(1,(len(ranks)+9)//10)
+    page=max(0,min(page,count-1))
+    view=SafeView(timeout=900)
+    rank=rank_row(config,identifier)
+    if rank and not rank["archived"]:
+        rules=[rule for rule in rank["rules"] if rule.get("enabled",True)]
+        pages=max(1,(len(rules)+9)//10)
+        rule_page=min(max(0,rule_page),pages-1)
+        lines=[f"**{escaped(rank['name'],80)}**", "Доступен по заявке" if rank["application"] else "Назначается руководством",
+               f"Страница требований {rule_page+1}/{pages}"]
+        for rule in rules[rule_page*10:(rule_page+1)*10]:
+            descriptor="Ручная проверка" if rule["kind"] in ("manual","leader","recommend") else (
+                "Нет действующего блокирующего взыскания" if rule["kind"]=="clear" else
+                f"{OPS.get(rule.get('operator','>='),'')} {rule.get('threshold',0)} · {PERIODS[rule.get('period','rank')]}")
+            lines.append(f"• {escaped(rule['title'],85)} · {descriptor}")
+        if not rules:
+            lines.append("Условия проверяет руководство.")
+        navigation(view,rule_page,pages,lambda current,index:family_ranks(bot,current,scope,page,identifier,index))
+        show_button(view,"К рангам",lambda current:family_ranks(bot,current,scope,page),row=0)
+    else:
+        selection=ranks[page*10:(page+1)*10]
+        lines=[f"Ранги · {len(ranks)} · Страница {page+1}/{count}"]
+        for item in selection:
+            lines.append(f"{rank_position(config,item['id'])}. {escaped(item['name'],80)}")
+        duties=[label for key,label in (("caller","Коллер"),("recruiter","Рекрут")) if config[key]]
+        if duties:
+            lines.append("Должности: "+", ".join(duties))
+        select=discord.ui.Select(placeholder="Требования ранга",options=[
+            discord.SelectOption(label=item["name"][:100],value=str(item["id"])) for item in selection],row=1)
+        async def select_rank(current):
+            await family_ranks(bot,current,scope,page,int(select.values[0]))
+        select.callback=select_rank
+        view.add_item(select)
+        navigation(view,page,count,lambda current,index:family_ranks(bot,current,scope,index))
+        show_button(view,"К составу",lambda current:family_directory(bot,current,scope),row=0)
+    await wizard_reply(interaction,None,view,embed=embed("РАНГИ И УСЛОВИЯ","\n".join(lines)))
 
 
 async def family_history(bot, interaction, scope, cursor=None, previous=()):
@@ -298,18 +342,22 @@ async def personal_profile(bot, interaction, scope):
     duties = [label for key, label in (("caller", "Коллер"), ("recruiter", "Рекрут")) if options[key] in roles_of(member)]
     card = embed("МОЙ ПРОФИЛЬ", f"{escaped(saved.get('nickname') or nickname, 90)} | {saved.get('static_id') or static_id or '—'}")
     card.set_thumbnail(url=member.display_avatar.url)
-    card.add_field(name="Текущий ранг", value=RANKS[progress["rank"]])
+    card.add_field(name="Текущий ранг", value=progress["rank_name"])
     card.add_field(name="Обязанности", value=" / ".join(duties) or "—")
     if progress["blocks"]:
         card.add_field(name="Активные блокировки",value=str(progress["blocks"]))
     if progress["target"]:
-        card.add_field(name="Следующий ранг", value=RANKS[progress["target"]], inline=False)
+        card.add_field(name="Следующий ранг", value=progress["target_name"], inline=False)
         if progress["required"]:
             level=progress["count"]
             total=progress["required"]
             bar="▰"*min(10,level*10//total)+"▱"*max(0,10-level*10//total)
             card.add_field(name="Мероприятия с получения ранга",value=(f"{bar}  {level}/{total}"
                 if progress["since"] is not None else "Начало отсчёта не установлено"),inline=False)
+    if progress["since"] is not None:
+        card.add_field(name="В текущем ранге с",value=f"<t:{progress['since']}:D>")
+    if progress.get("joined") is not None:
+        card.add_field(name="В семье с",value=f"<t:{progress['joined']}:D>")
     if not progress["blocks"]:
         card.add_field(name="Активные блокировки",value="Нет")
     view = SafeView(timeout=900)
@@ -334,27 +382,35 @@ async def personal_profile(bot, interaction, scope):
     await wizard_reply(interaction, None, view, embed=card)
 
 
-def progress_text(progress):
-    target = progress["target"]
-    title = RANKS[progress["rank"]] + (f" → {RANKS[target]}" if target else "")
-    lines = [f"**{title}**"]
+def progress_text(progress,page=0):
+    target=progress["target"]
+    title=progress.get("rank_name") or RANKS[progress["rank"]]
     if target:
-        if progress["required"]:
-            lines.append(f"Мероприятия: {progress['count']}/{progress['required']}")
-        if progress["reason"]:
-            lines.append(progress["reason"])
-        lines.extend(f"• {criterion} · ручная проверка" for criterion in CRITERIA[target])
+        title+=f" → {progress.get('target_name') or RANKS[target]}"
+    lines=[f"**{escaped(title,165)}**"]
+    if progress["required"]:
+        lines.append(f"Мероприятия: {progress['count']}/{progress['required']}")
+    if progress["reason"]:
+        lines.append(escaped(progress["reason"],300))
+    checks=progress.get("checks",())
+    if checks:
+        statuses={"passed":"Выполнено","failed":"Не выполнено","review":"Ручная проверка",
+                  "unknown":"Нет данных","disabled":"Отключено"}
+        for rule in checks[page*12:(page+1)*12]:
+            value=rule["value"]
+            condition=f" · {value} {rule['operator']} {rule['threshold']}" if value is not None else ""
+            lines.append(f"• {escaped(rule['title'],100)} · {statuses[rule['status']]}{condition}")
+    elif target and not progress.get("catalog_revision"):
+        lines.extend(f"• {criterion} · ручная проверка" for criterion in CRITERIA.get(target,()))
         if target == 4:
             lines.append("• Рекомендация старшего состава")
         if target == 5:
             lines.append("• Финальное решение лидера")
-    elif progress["reason"]:
-        lines.append(progress["reason"])
     return "\n".join(lines)
 
 
-async def promotion_profile(bot, interaction, scope, *, status=False):
-    member, _ = await check_family(bot, interaction, scope)
+async def promotion_profile(bot, interaction, scope, *, status=False,page=0):
+    member, config = await check_family(bot, interaction, scope)
     progress = await bot.call("people_progress", *scope, roles_of(member))
     current = await bot.call("promotion_current", *scope)
     view = SafeView(timeout=900)
@@ -366,12 +422,15 @@ async def promotion_profile(bot, interaction, scope, *, status=False):
             await acknowledge(submitted)
             fresh, _ = await check_family(bot, submitted, scope, fresh=True)
             choice = {"коллер": "caller", "рекрут": "recruiter", "оба": "both"}.get(direction.casefold(), direction)
+            latest=await bot.call("people_progress",*scope,roles_of(fresh))
+            if (latest["target"],latest["catalog_revision"])!=(progress["target"],progress["catalog_revision"]):
+                raise ValueError("Условия изменились. Откройте повышение заново.")
             number = await bot.call("promotion_submit", *scope, roles_of(fresh), choice, reason)
             await try_promotion_card(bot, submitted.guild, number)
             await promotion_profile(bot, submitted, scope, status=True)
 
         fields = [("Почему хотите повыситься?", "", 650, True)]
-        choices=list(DIRECTIONS.items())[1:] if progress["target"]==6 else None
+        choices=list(DIRECTIONS.items())[1:] if progress["duties"] else None
         await clicked.response.send_modal(Form("Подать заявку на повышение",fields,submit,choices=choices))
 
     async def cancel(clicked):
@@ -392,13 +451,18 @@ async def promotion_profile(bot, interaction, scope, *, status=False):
     if status:
         body = "Заявка пока не подавалась."
         if current is not None:
-            body = f"**{STATUS[current['state']]}** · {RANKS[current['rank']]}\n{escaped(current['reason'])}"
+            body = f"**{STATUS[current['state']]}** · {escaped(rank_title(config,current['rank']),80)}\n{escaped(current['reason'])}"
             if current["state"] == "rejected":
                 body += f"\nПричина: {escaped(current['decision'], 550)}"
             if current["state"] == "pending":
                 show_button(view, "Отменить заявку", cancel)
     else:
-        body = progress_text(progress)
+        pages=max(1,(len(progress.get("checks",()))+11)//12)
+        page=max(0,min(page,pages-1))
+        body = progress_text(progress,page)
+        if pages>1:
+            body+=f"\nСтраница требований {page+1}/{pages}"
+            navigation(view,page,pages,lambda current,index:promotion_profile(bot,current,scope,page=index),row=1)
         if not progress["reason"] and (not current or current["state"] not in ("pending", "sync")):
             show_button(view, "Подать заявку", submit_dialog, primary=True)
         show_button(view, "Моя заявка", own)
@@ -408,7 +472,9 @@ async def promotion_profile(bot, interaction, scope, *, status=False):
     show_button(view, "Назад", back)
     card=embed("МОЯ ЗАЯВКА" if status else "ПОВЫШЕНИЕ",body)
     if status and current:
-        card.add_field(name="Текущий → целевой",value=f"{current['rank']-1} → {current['rank']}")
+        snapshot=await bot.call("promotion_snapshot",scope[0],current["id"])
+        old=snapshot["current_rank"] if snapshot else None
+        card.add_field(name="Текущий → целевой",value=f"{rank_title(config,old)} → {rank_title(config,current['rank'])}")
         if progress["required"]:
             card.add_field(name="Мероприятия",value=f"{progress['count']}/{progress['required']}")
         card.add_field(name="Проверка",value=STATUS[current["state"]])
@@ -467,14 +533,44 @@ async def review_promotion(bot, interaction, number, action):
         return await wizard_reply(interaction, "Рекомендация сохранена.")
 
     origin = (guild.id, actor.id)
+    target_rank=rank_row(config,row["rank"])
+    catalog_revision=catalog_of(config)["revision"]
+    setting_revision=config["revision"]
+    manual=[item for item in target_rank["rules"] if item["kind"]=="manual" and item.get("enabled",True)] if target_rank else []
 
-    async def submit(current, detail, duties=""):
+    async def submit(current, detail, answers="", duties=""):
+        if not manual or not catalog_revision:
+            duties=answers or duties
+            answers=""
         assert_person(current, origin)
         await acknowledge(current)
         fresh, config, row, target = await promotion_context(bot, current, number, right)
         async with bot.event_lock(("personnel", guild.id, target.id)):
             if action == "accept":
+                if catalog_of(config)["revision"]!=catalog_revision or config["revision"]!=setting_revision:
+                    raise ValueError("Требования изменились. Откройте решение заново.")
+                if catalog_revision and row["recommended"]:
+                    recommender=await guild.fetch_member(row["recommended"])
+                    if not roles_of(recommender).intersection(config["recommend"]):
+                        raise ValueError("Рекомендующий больше не имеет нужной роли.")
                 plan = await promotion_plan(guild, fresh, target, config, row, duties)
+                if manual and catalog_revision:
+                    lines=answers.splitlines()
+                    if len(lines)!=len(manual):
+                        raise ValueError("Введите по одному подтверждению для каждого условия.")
+                    evidence={}
+                    for index,(rule,answer) in enumerate(zip(manual,lines)):
+                        value=answer.strip()
+                        mode=rule.get("evidence","check")
+                        if mode=="check" and value.casefold()=="да":
+                            evidence[str(index)]=True
+                        elif mode=="number" and value.isascii() and value.isdecimal() and len(value)<=9:
+                            evidence[str(index)]=int(value)
+                        elif mode=="text" and value:
+                            evidence[str(index)]=value
+                        else:
+                            raise ValueError(f"Проверьте формат подтверждения для условия {index+1}.")
+                    plan["evidence"]=evidence
                 await bot.call("promotion_decide", guild.id, number, fresh.id, "accept", detail,
                                plan=plan, roles=roles_of(target))
                 try:
@@ -488,8 +584,10 @@ async def review_promotion(bot, interaction, number, action):
         await wizard_reply(current, STATUS[result["state"]])
 
     fields = [("Подтвердите ручные условия" if action == "accept" else "Причина отказа", "", 550, True)]
-    choices=list(DIRECTIONS.items())[1:] if action=="accept" and row["rank"]==6 else None
-    checklist=CRITERIA[row["rank"]] if action=="accept" else None
+    choices=list(DIRECTIONS.items())[1:] if action=="accept" and target_rank and target_rank["duties"] else None
+    checklist=CRITERIA.get(row["rank"]) if action=="accept" and not catalog_revision else None
+    if action=="accept" and manual and catalog_revision:
+        fields.append(("Доказательства · по строке на условие","",3500,True))
     await interaction.response.send_modal(Form("Решение по повышению",fields,submit,choices=choices,checklist=checklist))
 
 
@@ -500,16 +598,21 @@ async def promotion_plan(guild, actor, candidate, config, row, duties):
         raise ValueError("Участник выше или равен вам в иерархии.")
     new = row["rank"]
     actor_roles = roles_of(actor)
-    if new == 5 and (config["ranks"]["9"] not in actor_roles or not actor_roles.intersection(config["leaders"])):
-        raise ValueError("Решение о пятом ранге принимает Лидер.")
+    target=rank_row(config,new)
+    if target is None or target["archived"]:
+        raise ValueError("Целевой ранг недоступен.")
+    needs_leader=any(rule["kind"]=="leader" and rule.get("enabled",True) for rule in target["rules"])
+    if needs_leader and (not actor_roles.intersection(config["leaders"]) or
+            "catalog" not in config and config["ranks"]["9"] not in actor_roles):
+        raise ValueError("Решение должен подтвердить Лидер.")
     previous = roles_of(candidate)
-    role = config["ranks"][str(new)]
-    old_rank = rank_for(config, previous)
-    old = previous.intersection(value for value in config["ranks"].values() if value)
-    if old_rank + 1 != new or not old:
-        raise ValueError("Текущий ранг изменился.")
+    role = target["role"]
+    represented=matching_ranks(config,previous)
+    if len(represented)!=1 or (next_rank(config,represented[0]) or {}).get("id")!=new or not target["application"]:
+        raise ValueError("Текущий ранг изменился или требуется сверка.")
+    old={rank_row(config,represented[0])["role"]}
     changes = {role}
-    if new == 6:
+    if target["duties"]:
         selected = {"коллер": {"caller"}, "рекрут": {"recruiter"}, "оба": {"caller", "recruiter"}}.get(duties.casefold()) or ({"caller","recruiter"} if duties=="both" else {duties} if duties in ("caller","recruiter") else None)
         requested = {"caller", "recruiter"} if row["direction"] == "both" else {row["direction"]}
         if not selected or not selected <= requested or not actor_roles.intersection(config["duties"]):
@@ -519,7 +622,8 @@ async def promotion_plan(guild, actor, candidate, config, row, duties):
     for key in old | changes:
         validate_role_assignment(by_id.get(key), guild, actor)
     return {"remove": sorted(old), "add": sorted(changes), "protected": sorted(set(config["ranks"].values()) | {config["caller"], config["recruiter"]}),
-            "before": sorted(previous), "family": config["family"], "target": role, "revision": config["revision"]}
+            "before": sorted(previous), "family": config["family"], "target": role, "revision": config["revision"],
+            "catalog_revision":catalog_of(config)["revision"],"leader":needs_leader,"duties":target["duties"]}
 
 
 async def synchronize_promotion(bot, guild, number):
@@ -537,15 +641,17 @@ async def synchronize_promotion(bot, guild, number):
     if (actual ^ before) & (controlled - removed - added) or plan["family"] not in actual:
         return await bot.call("promotion_synced", guild.id, number, actual, conflict=True)
     actor, config = await authorized(bot, guild, row["reviewer"], "promotion", "approve")
-    if row["rank"] == 5 and not roles_of(actor).intersection(config["leaders"]) or row["rank"] == 6 and not roles_of(actor).intersection(config["duties"]):
+    if (plan.get("leader",row["rank"]==5) and not roles_of(actor).intersection(config["leaders"])
+            or plan.get("duties",row["rank"]==6) and not roles_of(actor).intersection(config["duties"])):
         raise ValueError("У ответственного больше нет права на утверждение.")
-    if plan["revision"] != config["revision"] or candidate.id == guild.owner_id or candidate.guild_permissions.administrator:
-        return await bot.call("promotion_synced", guild.id, number, actual, conflict=True)
+    if candidate.id==guild.owner_id or candidate.guild_permissions.administrator:
+        return await bot.call("promotion_synced",guild.id,number,actual,conflict=True)
+    altered=plan["revision"]!=config["revision"] or plan.get("catalog_revision",0)!=catalog_of(config)["revision"]
     by_id = {role.id: role for role in await guild.fetch_roles()}
     for role in added | removed:
         validate_role_assignment(by_id.get(role), guild, actor)
     progress = await bot.call("people_progress", guild.id, candidate.id, before)
-    if progress["reason"]:
+    if altered or progress["reason"]:
         # Roll back only the managed role changes made by this intent. Leave external roles alone.
         for role in removed - actual:
             await candidate.add_roles(by_id[role], reason="Cramer · восстановление исходного ранга")
@@ -566,19 +672,28 @@ async def deliver_promotion(bot, guild, number):
     if not config["enabled"]:
         return
     channel = await checked_channel(guild, config["review"], closed=True)
+    snapshot=await bot.call("promotion_snapshot",guild.id,number)
+    old=snapshot["current_rank"] if snapshot else None
+    target_rank=rank_row(config,row["rank"])
+    manual=[item["title"] for item in target_rank["rules"] if item["kind"] in ("manual","recommend","leader")
+            and item.get("enabled",True)] if target_rank else []
+    needs_recommendation=target_rank and any(item["kind"]=="recommend" and item.get("enabled",True)
+                                            for item in target_rank["rules"])
     card = embed("ПОВЫШЕНИЕ ПРИНЯТО" if row["state"]=="accepted" else "ЗАЯВКА НА ПОВЫШЕНИЕ",
-        f"<@{row['member']}> · {STATUS[row['state']]}\n{RANKS[row['rank']-1]} → **{RANKS[row['rank']]}**\n{escaped(row['reason'])}")
+        f"<@{row['member']}> · {STATUS[row['state']]}\n{escaped(rank_title(config,old),80)} → "
+        f"**{escaped(rank_title(config,row['rank']),80)}**\n{escaped(row['reason'])}")
     if row["state"]=="pending":
         target=await guild.fetch_member(row["member"])
         progress=await bot.call("people_progress",guild.id,target.id,roles_of(target))
         if progress["required"]:
             card.add_field(name="Мероприятий",value=f"{progress['count']}/{progress['required']}")
         card.add_field(name="Блокирующих взысканий",value=str(progress["blocks"]) if progress["blocks"] else "Нет")
-        card.add_field(name="Ручные условия",value="\n".join("• "+item for item in CRITERIA[row["rank"]]),inline=False)
+        if manual:
+            card.add_field(name="Ручные условия",value="\n".join("• "+escaped(item,85) for item in manual)[:990],inline=False)
     if row["state"]=="accepted":
         card.add_field(name="Роли",value="Назначение подтверждено Discord")
         card.add_field(name="Новый отсчёт",value="С момента назначения")
-    if row["rank"] == 6:
+    if row["direction"]:
         card.add_field(name="Направление", value=DIRECTIONS[row["direction"]], inline=False)
     if row["recommended"]:
         card.add_field(name="Рекомендация", value=f"<@{row['recommended']}>")
@@ -591,7 +706,7 @@ async def deliver_promotion(bot, guild, number):
     if row["state"] == "pending":
         view = SafeView(timeout=None)
         for key in ("check", "recommend", "accept", "reject"):
-            if key != "recommend" or row["rank"] == 4 and not row["recommended"]:
+            if key != "recommend" or needs_recommendation and not row["recommended"]:
                 view.add_item(PromotionButton(key, number))
     original = None
     if row["message"] and row["channel"] == channel.id:
@@ -633,6 +748,8 @@ async def observe_rank(bot, before, after):
     config = await bot.call("people_config", after.guild.id, "promotion")
     if not config["enabled"]:
         return
+    if await bot.call("rank_operation",after.guild.id):
+        return
     pending = await bot.call("promotion_current", after.guild.id, after.id)
     if pending and pending["state"] == "sync":
         return
@@ -647,6 +764,8 @@ async def observe_rank(bot, before, after):
 
 async def maintenance(bot, guild, now):
     from .publication_discord import reconcile_publications
+    from .rc12_discord import reconcile_rank_operations
+    await reconcile_rank_operations(bot,guild)
     await bot.call("sanctions_expire", guild.id, now)
     for row in await bot.call("promotion_queue", guild.id):
         if row["state"] == "sync":

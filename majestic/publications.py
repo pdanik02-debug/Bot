@@ -66,11 +66,19 @@ class Publications:
                           json_extract(content,'$.text')),?)>0
                 ORDER BY id DESC LIMIT 9 OFFSET ?""", (guild, actor, None if channels is None else 1, json.dumps(channels), query, max(0, offset)))]
 
-    def publication_draft(self, guild, actor, channel, data, attachment=None, *, number=None, revision=None):
+    def publication_draft(self, guild, actor, channel, data, attachment=None, *, number=None, revision=None,key=None):
         if attachment is not None and (not isinstance(attachment, bytes) or not 0 < len(attachment) <= 8*1024**2):
             raise ValueError("Вложение должно занимать до 8 МБ.")
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            if key:
+                existing=db.execute("""SELECT publication FROM rc12_publication_keys WHERE guild=? AND actor=? AND key=?""",
+                                    (guild,actor,key)).fetchone()
+                if existing:
+                    saved=self._publication(db,guild,existing[0])
+                    if saved["channel"]!=channel or saved["content"]!=normalize_publication(data,media=bool(attachment)):
+                        raise ValueError("Этот ключ уже использован для другого черновика.")
+                    return saved
             previous = self._publication(db, guild, number) if number is not None else None
             if previous and (previous["actor"] != actor or previous["state"] != "draft" or
                              previous["revision"] != revision):
@@ -87,6 +95,8 @@ class Publications:
                 number = db.execute("""INSERT INTO rc11_publications(guild,actor,channel,nonce,content,media,stamp)
                                        VALUES(?,?,?,?,?,?,?)""",
                                     (guild, actor, channel, uuid4().hex[:24], payload, attachment, int(time.time()))).lastrowid
+            if key:
+                db.execute("INSERT INTO rc12_publication_keys VALUES(?,?,?,?)",(guild,actor,key,number))
             return self._publication(db, guild, number)
 
     def publication_begin(self, guild, number, actor, revision, *, cancel=False):

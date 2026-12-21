@@ -2,16 +2,10 @@
 import json
 import time
 
-RANKS = ("Без назначенного ранга", "Новичок", "Участник", "Боец", "Проверенный",
-         "Старший состав", "Коллер/Рекрут", "Помощник", "Дэп", "Лидер")
+from .rank_catalog import (NAMES as RANKS, LEGACY_MANUAL as CRITERIA, active_ranks, catalog_of,
+                           criterion_progress, matching_ranks, next_rank, rank_row)
+
 THRESHOLDS = {"2": 3, "3": 10, "4": 20, "5": 30}
-CRITERIA = {
-    2: ("Фамилия Крамер", "Активность в игре", "Соблюдение правил"),
-    3: ("Уровень персонажа ≥ 11", "Активность в игре и Discord", "Хорошая репутация"),
-    4: ("Помощь новичкам и участникам", "Инициатива"),
-    5: ("Помощь в организации", "Лидерские качества и ответственность", "Доверие"),
-    6: ("Обязанности и готовность подтверждены руководством",),
-}
 DISCIPLINE = [
     {"title": title, "days": days, "resource": "бронежилеты", "amount": amount, "blocks": blocks, "early": True}
     for title, days, amount, blocks in (
@@ -98,8 +92,8 @@ CREATE INDEX IF NOT EXISTS rc11_audit_queue ON rc11_audit(guild,delivery,id) WHE
 
 
 def rank_for(config, roles):
-    return max((int(rank) for rank, role in config.get("ranks", {}).items()
-                if role and role in roles), default=0)
+    matches=matching_ranks(config,roles)
+    return matches[-1] if matches else 0
 
 
 def positive(value, maximum, label, minimum=1):
@@ -158,8 +152,9 @@ def normalize_config(area, data, guild):
             raise ValueError("Укажите проверяющих апелляции.")
     if area == "publication":
         result["destinations"] = identifiers(data.get("destinations", []))
-        if result["enabled"] and not result["destinations"]:
-            raise ValueError("Выберите допустимые каналы публикации.")
+        result["policy"] = data.get("policy","selected")
+        if result["policy"] not in ("selected","all"):
+            raise ValueError("Выберите режим доступа к каналам публикаций.")
     if result["enabled"] and any(not result[key] for key in panel["channels"] + panel["required_roles"] if key != "audit"):
         raise ValueError("Назначьте каналы и роли доступа перед включением.")
     return result
@@ -209,20 +204,43 @@ class Personnel:
     @staticmethod
     def _rc11_config(db, guild, area):
         row = db.execute("SELECT revision,data FROM rc11_settings WHERE guild=? AND area=?", (guild, area)).fetchone()
-        return (json.loads(row["data"]) | {"revision": row["revision"]} if row else
+        data = (json.loads(row["data"]) | {"revision": row["revision"]} if row else
                 normalize_config(area, {}, guild) | {"revision": 0})
+        if area=="promotion":
+            catalog=db.execute("SELECT data FROM rc12_rank_catalog WHERE guild=?",(guild,)).fetchone()
+            if catalog:
+                data["catalog"]=json.loads(catalog[0])
+                data["legacy_ranks"]=data["ranks"]
+                data["ranks"]={str(rank["id"]):rank["role"] for rank in active_ranks(data)}
+        elif area=="publication":
+            data.setdefault("policy","selected")
+        return data
 
     def people_config(self, guild, area):
         with self.db() as db:
             return self._rc11_config(db, guild, area)
 
     def save_people_config(self, guild, actor, area, data, revision):
-        settings = normalize_config(area, data, guild)
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             old = self._rc11_config(db, guild, area)
             if old["revision"] != revision:
                 raise ValueError("Настройки изменились. Откройте окно заново.")
+            if area=="promotion" and db.execute("SELECT 1 FROM rc12_rank_operations WHERE guild=? AND status='sync'",(guild,)).fetchone():
+                raise ValueError("Дождитесь сверки ранговых ролей.")
+            if area=="promotion" and "catalog" in old:
+                if data.get("ranks") not in (old["ranks"],old["legacy_ranks"]) or data.get("thresholds")!=old["thresholds"]:
+                    raise ValueError("Откройте каталог и требования в Cramer Helper RC12.")
+                data=data|{"ranks":old["legacy_ranks"]}
+                bound=[data.get("family",0),data.get("caller",0),data.get("recruiter",0)]
+                active={rank["role"] for rank in active_ranks(old) if rank["role"]}
+                if active.intersection(bound):
+                    raise ValueError("Роль, назначенная рангу, не может использоваться как семейная роль или должность.")
+            if area=="publication" and "policy" not in data:
+                if old.get("policy")=="all":
+                    raise ValueError("Этими каналами управляет Cramer Helper RC12.")
+                data=data|{"policy":old.get("policy","selected")}
+            settings=normalize_config(area,data,guild)
             db.execute("INSERT OR REPLACE INTO rc11_settings VALUES(?,?,?,?)",
                        (guild, area, revision + 1, json.dumps(settings, ensure_ascii=False)))
             if area=="promotion" and settings["review"]!=old["review"]:
@@ -244,6 +262,9 @@ class Personnel:
         for area in PANELS:
             config = self._rc11_config(db, guild, area)
             revision = config.pop("revision")
+            if "catalog" in config:
+                config.pop("catalog")
+                config["ranks"]=config.pop("legacy_ranks")
             if revision != revisions.get(area):
                 raise ValueError("Настройки изменились. Откройте окно заново.")
             key = "publication_log" if area == "publication" else "personnel_log"
@@ -326,23 +347,44 @@ class Personnel:
         count = Personnel._rc11_roster_progress(db, guild, member, since) if since is not None else 0
         blocks = db.execute("""SELECT count(*) FROM rc11_sanctions WHERE guild=? AND member=? AND state='active'
             AND (ends IS NULL OR ends>?) AND json_extract(terms,'$.blocks')=1""", (guild, member, now)).fetchone()[0]
-        target = rank + 1 if 1 <= rank < 6 else 0
-        required = config["thresholds"].get(str(target), 0)
+        following=next_rank(config,rank)
+        target=following["id"] if following and (following["application"] or "catalog" in config) else 0
+        custom="catalog" in config
+        required = config["thresholds"].get(str(target), 0) if not custom else 0
+        options=catalog_of(config)
+        applicable = target and following["application"]
+        rules=following["rules"] if following else ()
+        joined=db.execute("""SELECT min(decided) FROM recruitment WHERE guild=? AND member=?
+                              AND status='accepted'""",(guild,member)).fetchone()[0]
+        if joined is None and rank==options["initial"]:
+            joined=since
+        checks=[criterion_progress(db,guild,member,rule,since=since,joined=joined,blocks=blocks,now=now)
+                for rule in rules] if custom else []
         reason = ""
         if not config["enabled"]:
             reason = "Повышения отключены на этом сервере."
         elif config["family"] not in roles:
             reason = "Требуется семейная роль."
+        elif custom and len(matching_ranks(config,roles))>1:
+            reason="У участника несколько ранговых ролей. Требуется проверка."
         elif not target:
-            reason = "Для текущего ранга заявка недоступна."
+            reason = "Максимальный ранг." if custom and rank else "Для текущего ранга заявка недоступна."
+        elif not applicable:
+            reason = "Назначается руководством."
+        elif db.execute("SELECT 1 FROM rc12_rank_operations WHERE guild=? AND status='sync'",(guild,)).fetchone():
+            reason = "Ранговые роли ожидают сверки."
         elif blocks:
             reason = "Есть действующее блокирующее взыскание."
         elif required and since is None:
             reason = "Начало отсчёта не установлено."
         elif count < required:
             reason = f"Не хватает мероприятий · {count}/{required}."
-        return dict(rank=rank, role=role, target=target, since=since, count=count, required=required,
-                    blocks=blocks, reason=reason, revision=config["revision"])
+        elif (blocked:=next((row for row in checks if row["status"] in ("failed","unknown")),None)):
+            reason=f"{blocked['title']} · "+("нет подтверждённых данных" if blocked["status"]=="unknown" else "условие не выполнено")
+        return dict(rank=rank, role=role, target=target, since=since, joined=joined, count=count, required=required,
+                    blocks=blocks, reason=reason, revision=config["revision"],catalog_revision=options["revision"],
+                    rank_name=(rank_row(config,rank) or {"name":RANKS[0]})["name"],
+                    target_name=following["name"] if target else "", checks=checks,duties=bool(target and following["duties"]))
 
     def people_progress(self, guild, member, roles, now=None):
         with self.db() as db:
@@ -380,13 +422,15 @@ class Personnel:
             if progress["reason"]:
                 raise ValueError(progress["reason"])
             target = progress["target"]
-            if (target == 6 and direction not in ("caller", "recruiter", "both")) or (target != 6 and direction):
+            if (progress["duties"] and direction not in ("caller", "recruiter", "both")) or (not progress["duties"] and direction):
                 raise ValueError("Укажите направление заявки.")
             if db.execute("""SELECT 1 FROM rc11_promotions WHERE guild=? AND member=?
                             AND state IN ('pending','sync')""", (guild, member)).fetchone():
                 raise ValueError("У вас уже есть активная заявка.")
             number = db.execute("""INSERT INTO rc11_promotions(guild,member,rank,direction,reason,stamp,revision)
                        VALUES(?,?,?,?,?,?,?)""", (guild, member, target, direction, reason, now, progress["revision"])).lastrowid
+            db.execute("""INSERT INTO rc12_promotion_snapshots(promotion,current_rank,target_rank,catalog_revision,requirements)
+                       VALUES(?,?,?,?,?)""",(number,progress["rank"],target,progress["catalog_revision"],json.dumps(progress,ensure_ascii=False)))
             self._rc11_audit(db, guild, "promotion", member, member, "Подана заявка на повышение", str(target), now)
             return number
 
@@ -401,8 +445,11 @@ class Personnel:
             if row["state"] != "pending" or (actor == candidate) != (action == "cancel"):
                 raise ValueError("Действие недоступно для этой заявки.")
             config = self._rc11_config(db, guild, "promotion")
+            rank=rank_row(config,row["rank"])
+            rules=[rule for rule in rank["rules"] if rule.get("enabled",True)] if rank else []
+            needs_recommendation=any(rule["kind"]=="recommend" for rule in rules)
             if action == "recommend":
-                if not config["enabled"] or row["rank"] != 4 or row["recommended"] is not None:
+                if not config["enabled"] or not needs_recommendation or row["recommended"] is not None:
                     raise ValueError("Для заявки нельзя сохранить рекомендацию.")
                 db.execute("UPDATE rc11_promotions SET recommended=?,changed=NULL WHERE id=?", (actor, number))
                 self._rc11_audit(db, guild, "promotion", actor, candidate, "Дана рекомендация", str(row["rank"]), now)
@@ -413,10 +460,26 @@ class Personnel:
                     raise ValueError("Текущий ранг изменился. Нужна актуальная заявка.")
                 if progress["reason"]:
                     raise ValueError(progress["reason"])
-                if row["rank"] == 4 and not row["recommended"]:
+                if needs_recommendation and not row["recommended"]:
                     raise ValueError("Требуется рекомендация старшего состава.")
                 if not plan or plan["revision"] != config["revision"]:
                     raise ValueError("Настройки изменились. Проверьте условия заново.")
+                snapshot=db.execute("SELECT * FROM rc12_promotion_snapshots WHERE promotion=?",(number,)).fetchone()
+                if snapshot and snapshot["current_rank"]!=progress["rank"]:
+                    raise ValueError("Исходный ранг изменился. Нужна актуальная заявка.")
+                if "catalog" in config:
+                    if plan.get("catalog_revision")!=progress["catalog_revision"]:
+                        raise ValueError("Правила изменились. Проверьте требования заново.")
+                    manual=[rule for rule in rules if rule["kind"]=="manual"]
+                    evidence=plan.get("evidence",{})
+                    for index,rule in enumerate(manual):
+                        answer=evidence.get(str(index))
+                        mode=rule.get("evidence","check")
+                        if (mode=="check" and answer is not True or mode=="number" and type(answer) is not int
+                                or mode=="text" and not isinstance(answer,str)):
+                            raise ValueError("Подтвердите каждое ручное условие.")
+                    db.execute("UPDATE rc12_promotion_snapshots SET evidence=? WHERE promotion=?",
+                               (json.dumps(evidence,ensure_ascii=False),number))
                 detail = clean_text(detail, 550, "Подтверждение ручных условий")
             status = {"cancel": "cancelled", "reject": "rejected", "accept": "sync"}.get(action)
             if status is None:

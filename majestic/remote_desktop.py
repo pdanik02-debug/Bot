@@ -357,6 +357,7 @@ class RemoteDesktop:
         def success(result):
             from datetime import datetime
             status, timings, health, network = result
+            self.remote_capabilities=set((health or status).get("capabilities",()))
             was_online = self.store.online
             self.store.online = True
             self.remote_failures = self.remote_retry_at = 0

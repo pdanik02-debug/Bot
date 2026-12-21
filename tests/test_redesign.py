@@ -37,29 +37,30 @@ class RedesignTests(unittest.TestCase):
         self.assertEqual(Store(saved).settings(100)["zone"], "Europe/Moscow")
         self.assertEqual(self.store.settings(100)["zone"], "UTC")
 
-    def test_seven_sections_preserve_secondary_pages(self):
+    def test_rev2_sections_preserve_secondary_routes(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
-        from majestic.ui import GarpiWindow, NAVIGATION, PAGES
+        from majestic.ui import GarpiWindow, PAGES
+        from majestic.rc12_navigation import SECTIONS
 
         app = QApplication.instance() or QApplication([])
         window = GarpiWindow(self.store, self.root, smoke=True)
         window.timer.stop()
-        self.assertEqual(window.nav.count(), 7)
-        self.assertEqual({item for pages in NAVIGATION.values() for item in pages}, set(PAGES))
-        for group, pages in NAVIGATION.items():
-            for page in pages:
-                window.go(page)
-                self.assertEqual(window.nav.currentItem().text(), group)
-                self.assertEqual(PAGES[window.stack.currentIndex()], page)
+        actual=[item.data(Qt.ItemDataRole.UserRole) for index in range(window.nav.count())
+                if (item:=window.nav.item(index)).data(Qt.ItemDataRole.UserRole)]
+        self.assertEqual(actual,list(SECTIONS))
+        self.assertEqual(len(actual),15)
+        for section,tabs in SECTIONS.items():
+            for tab,page in tabs.items():
+                window.open_rc12_route(section,tab)
+                self.assertEqual(window.nav.currentItem().data(Qt.ItemDataRole.UserRole),section)
+                self.assertEqual(PAGES[window.stack.currentIndex()],page)
         self.assertTrue(all(label.text() == "Не проверено" for label in window.diagnostic_labels.values()))
-        self.assertIsNotNone(window.global_search)
-        window.global_search.setText("финансы")
-        window.global_search.returnPressed.emit()
-        self.assertEqual(PAGES[window.stack.currentIndex()], "Финансы")
-        self.assertEqual(window.nav.currentItem().text(), "Финансы")
-        window.global_search.setText("настройки")
-        window.global_search.returnPressed.emit()
-        self.assertEqual(window.nav.currentItem().text(), "Настройки")
+        for text,section,tab in (("финансы","Финансы","Начисления"),("бронежилеты","Правила семьи","Взыскания и ресурсы"),
+                                 ("лог входов","Discord","Журналы")):
+            window.global_search.setText(text)
+            window.global_search.returnPressed.emit()
+            self.assertEqual((window.rc12_section,window.rc12_tab),(section,tab))
         window.close()
         app.processEvents()

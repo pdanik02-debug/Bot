@@ -9,13 +9,14 @@ import ssl
 import threading
 import time
 
-VERSION = "4.1.0-rc.11"
+VERSION = "4.1.0-rc.12"
 PROTOCOL = 1
+CAPABILITIES = ("rc12-publications","rc12-ranks","rc12-personnel","rc12-hub")
 
 READS = frozenset("""people_config combined_log_routes analytics directory event event_cards event_detail event_scope family_history finance_defaults
 finance_events finance_history finance_overview legacy_finance_file settlement_events settlement_players settlement guild_enabled guild_ids guild_info lineup owner_id personal_paid payout_candidates recruitment_report
 recruitment_row recruitment_rows registration report settings templates activity_by_actor audit_details attendance_summary statistics_period statistics_periods capt_detail capt_day capt_finish_preview capt_preview capt_sheet capt_blocking_sheets capt_statistics capt_rate_preview payout_preview payout_record payout_history""".split())
-ACTIONS = frozenset("""personnel_settings combined_logs personnel_baseline add_late_member archive_test_rows attendance_admin change_caller change_family_roles check_log_routes check_routes check_service
+ACTIONS = frozenset("""rc12_rank_catalog rc12_rank_save rc12_rank_resume rc12_personnel rc12_publication_targets rc12_publication rc12_hub_preview personnel_settings combined_logs personnel_baseline add_late_member archive_test_rows attendance_admin change_caller change_family_roles check_log_routes check_routes check_service
 configure_service desktop_finance_cleanup delete_guild_history desktop_action desktop_bonus desktop_event diagnose_discord edit_family_identity edit_recruitment_identity edit_recruitment_static
 export_contract inventory invitation manage_trash publish_control publish_service refresh_members review_recruitment
 publish_statistics publish_family_hub statistics_reset reset_statistics_period desktop_settlement desktop_payout desktop_capt desktop_capt_sheet save_capt_settings save_rank_priorities save_log_routes save_routes service_roles set_system_owner test_embed toggle_guild update_bot_identity""".split()) - {

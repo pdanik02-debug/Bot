@@ -117,11 +117,13 @@ class QtTests(unittest.TestCase):
                                        "voice": [(40, "Штаб")], "roles": [(50, "Коллер")]}])
             self.assertEqual(window.channels["public"].currentData(), 20)
             window.show()
-            for index, page in enumerate(PAGES):
-                window.go(page)
-                app.processEvents()
-                self.assertEqual(window.stack.currentIndex(), index)
-            self.assertEqual(window.findChildren(QTableWidget), [window.family_table])
+            from majestic.rc12_navigation import SECTIONS
+            for group,tabs in SECTIONS.items():
+                for tab,page in tabs.items():
+                    window.open_rc12_route(group,tab)
+                    app.processEvents()
+                    self.assertEqual(PAGES[window.stack.currentIndex()],page)
+            self.assertIn(window.family_table,window.findChildren(QTableWidget))
             window.go("Шаблоны")
             window.resize(1028, 749)
             app.processEvents()

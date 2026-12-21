@@ -149,6 +149,9 @@ def settings_dialog(window, guild, area, inventory, baseline):
         for key in PANELS[area]["channels"]:
             field[key] = section_field(window,form,named[key],channel_choices,baseline[key])
         if area == "publication":
+            field["policy"]=window.combo([("Только выбранные","selected"),("Все доступные текстовые каналы","all")])
+            field["policy"].setCurrentIndex(int(baseline.get("policy","selected")=="all"))
+            form.addRow("Доступ к назначениям",field["policy"])
             field["destinations"] = MultiChoice(channels,baseline["destinations"],title="Выбор каналов",noun="каналы")
             form.addRow(named["destinations"], field["destinations"])
         if area == "promotion":

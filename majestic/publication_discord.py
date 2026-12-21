@@ -67,7 +67,7 @@ async def managed_attachment(item):
 
 
 async def publication_channel(guild, actor, config, identifier, *, card=False, media=False):
-    if identifier not in config["destinations"]:
+    if identifier in (config["panel"],config["audit"]) or (config.get("policy","selected")!="all" and identifier not in config["destinations"]):
         raise ValueError("Канал больше не разрешён для публикаций.")
     channel = await checked_channel(guild, identifier, embed_links=card)
     perms = channel.permissions_for(actor)
@@ -126,11 +126,14 @@ async def publication_panel(bot, interaction, scope):
 
 async def select_destination(bot, interaction, scope, query="", offset=0):
     actor, config = await access(bot, interaction, scope, "publish")
-    channels = [(channel.id, channel.name) for channel in interaction.guild.text_channels
-        if channel.id in config["destinations"] and query.casefold() in channel.name.casefold()
-        and channel.permissions_for(actor).view_channel and channel.permissions_for(actor).send_messages
-        and channel.permissions_for(interaction.guild.me).view_channel
-        and channel.permissions_for(interaction.guild.me).send_messages]
+    from .rc12_discord import publication_filter
+    channels=[]
+    for item in await interaction.guild.fetch_channels():
+        if publication_filter(interaction.guild,item,actor,config):
+            category=getattr(item.category,"name","")
+            label=f"{category} / #{item.name} · {item.id}" if category else f"#{item.name} · {item.id}"
+            if query.casefold() in label.casefold():
+                channels.append((item.id,label))
     channels.sort(key=lambda row: (row[1].casefold(), row[0]))
     if offset and offset >= len(channels):
         offset = max(0, ((len(channels)-1)//8)*8)
@@ -153,7 +156,7 @@ async def select_destination(bot, interaction, scope, query="", offset=0):
     async def back(current):
         await publication_panel(bot, current, scope)
 
-    add_picker(view, "Канал публикации", channels[offset:offset+8], lambda row: "#" + row[1], choose)
+    add_picker(view, "Канал публикации", channels[offset:offset+8], lambda row: row[1], choose)
     paging(view, offset, len(channels)>offset+8, redraw)
     show_button(view, "Поиск канала", search, row=2)
     show_button(view, "Назад", back, row=2)
@@ -416,8 +419,9 @@ async def reconcile_publications(bot, guild):
 
 async def publication_history(bot, interaction, scope, query="", offset=0):
     actor, config = await access(bot, interaction, scope, None)
-    channels = [channel.id for channel in interaction.guild.text_channels if channel.id in config["destinations"]
-                and channel.permissions_for(actor).view_channel and channel.permissions_for(actor).read_message_history]
+    from .rc12_discord import publication_filter
+    channels=[channel.id for channel in await interaction.guild.fetch_channels()
+              if publication_filter(interaction.guild,channel,actor,config) and channel.permissions_for(actor).read_message_history]
     rows = await bot.call("publication_history", *scope, query, offset=offset, channels=channels)
     view = SafeView(timeout=900)
 

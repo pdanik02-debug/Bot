@@ -123,7 +123,7 @@ class CramerTests(unittest.TestCase):
 
         app = QApplication.instance() or QApplication([])
         app.setStyleSheet(STYLE)
-        self.assertEqual(PAGES[-1], "История")
+        self.assertIn("История", PAGES)
         self.store.update_settings(11, family_roles=[101])
         self.store.update_settings(12, family_roles=[201])
         self.store.update_directory(11, [(30,"Первый","Коллер","",1)])

@@ -800,9 +800,11 @@ async def process_application(bot, guild, number, actor, action, reason="", *, a
             wanted=list(config.get("grant_roles",[]))
             promotion=await bot.call("people_config",guild.id,"promotion")
             from .personnel import rank_for
+            from .rank_catalog import catalog_of
             existing={role.id for role in member.roles}
             family=promotion["family"]
-            initial=promotion["ranks"]["1"]
+            initial_rank=catalog_of(promotion)["initial"]
+            initial=promotion["ranks"].get(str(initial_rank),0)
             grant_initial=promotion["enabled"] and family in set(wanted).union(existing) and not rank_for(promotion,existing)
             if grant_initial and initial not in wanted:
                 wanted.append(initial)
@@ -845,7 +847,7 @@ async def process_application(bot, guild, number, actor, action, reason="", *, a
             try:
                 refreshed = await guild.fetch_member(member.id)
                 if grant_initial and initial in {role.id for role in refreshed.roles}:
-                    await bot.call("people_baseline",guild.id,member.id,1,initial,int(discord.utils.utcnow().timestamp()))
+                    await bot.call("people_baseline",guild.id,member.id,initial_rank,initial,int(discord.utils.utcnow().timestamp()))
                 await bot.update_member_profiles(guild, members=[refreshed])
             except (discord.HTTPException, OSError):
                 LOG.warning("Заявка %s сохранена, профиль обновится при синхронизации", number)

@@ -18,7 +18,7 @@ from aiohttp import web
 
 from .bot import FamilyBot
 from .discord_desktop import DiscordDesktopActions
-from .server_api import ACTIONS, PROTOCOL, READS, VERSION, WRITES, pack, unpack
+from .server_api import ACTIONS, CAPABILITIES, PROTOCOL, READS, VERSION, WRITES, pack, unpack
 from .store import Store
 from .test_profile import TestProfile
 
@@ -81,7 +81,7 @@ class Server(DiscordDesktopActions):
         guild=self.test_profile.guild_id if self.test_profile else None
         revision=await asyncio.to_thread(self.store.reset_revision,guild)
         return web.json_response(pack({"version":VERSION,"protocol":PROTOCOL,"discord":self.state,
-                                       "gateway_ms":self.gateway_latency(),"reset_revision":revision}))
+                                       "gateway_ms":self.gateway_latency(),"reset_revision":revision,"capabilities":CAPABILITIES}))
 
     async def health(self, _):
         def health_details():
@@ -105,7 +105,7 @@ class Server(DiscordDesktopActions):
         merged={row["id"]:row for row in guilds}
         merged.update((key,{"id":key,"name":guild.name,"available":True}) for key,guild in connected.items())
         guilds=list(merged.values())
-        return web.json_response(pack(dict(protocol=PROTOCOL,version=VERSION,discord=self.state,
+        return web.json_response(pack(dict(protocol=PROTOCOL,version=VERSION,discord=self.state,capabilities=CAPABILITIES,
             uptime=round(time.monotonic()-self.started),last_backup=backup.get("stamp",0),backup=backup,guilds=guilds,gateway_ms=self.gateway_latency())))
 
     def read_value(self, method, args, kwargs):
@@ -133,7 +133,7 @@ class Server(DiscordDesktopActions):
                 raise ValueError("Операция API недоступна.")
             if method == "update_settings" and {"capt_review_roles","capt_rate","capt_damage_rate"}.intersection(kwargs):
                 raise ValueError("Роли и ставки каптов сохраняются через настройки с проверкой Discord.")
-            if self.test_profile and (kind == "write" or method.startswith(("capt_","payout_","desktop_capt","desktop_payout","desktop_settlement","settlement")) or method in ("attendance_summary","statistics_period","publish_statistics","publish_family_hub","statistics_reset","statistics_periods","reset_statistics_period","finance_history","finance_overview","personal_paid","desktop_finance_cleanup","legacy_finance_file","archive_test_rows","people_config","combined_log_routes","personnel_settings","combined_logs","personnel_baseline")):
+            if self.test_profile and (kind == "write" or method.startswith(("rc12_","capt_","payout_","desktop_capt","desktop_payout","desktop_settlement","settlement")) or method in ("attendance_summary","statistics_period","publish_statistics","publish_family_hub","statistics_reset","statistics_periods","reset_statistics_period","finance_history","finance_overview","personal_paid","desktop_finance_cleanup","legacy_finance_file","archive_test_rows","people_config","combined_log_routes","personnel_settings","combined_logs","personnel_baseline")):
                 guild = args[0] if args else kwargs.get("guild")
                 if guild != self.test_profile.guild_id:
                     raise ValueError("Запись вне TEST-сервера недоступна.")

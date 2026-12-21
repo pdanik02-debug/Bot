@@ -108,11 +108,13 @@ class DiscordProfileTests(unittest.TestCase):
         window.timer.stop()
         window.receive_inventory([dict(id=100, name="Первый", channels=[], voice=[], roles=[])])
         window.server.setCurrentIndex(window.server.findData(100))
-        with patch.object(window, "row_card") as card, patch.object(window, "event_dialog") as dialog:
+        with patch.object(window, "event_dialog") as dialog:
             window.draw_list("Сборы")
-            self.assertCountEqual([call.args[1] for call in card.call_args_list], ["Капт", "Капт", "Капт №004"])
-            for call in card.call_args_list:
-                call.args[4]()
+            listing=window.filters["Сборы"]["listing"]
+            self.assertCountEqual([listing.item(i,0).text() for i in range(listing.rowCount())],
+                                  ["Капт","Капт","Капт №004"])
+            for index in range(listing.rowCount()):
+                listing.cellActivated.emit(index,0)
             self.assertCountEqual([call.args[0] for call in dialog.call_args_list], ids)
         window.hide()
         app.processEvents()

@@ -1,0 +1,103 @@
+name: RC12 · тестовые сборки без публикации
+
+on:
+  push:
+    branches: [feature/4.1-rc12]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rc12-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - name: Регрессия
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          New-Item -ItemType Directory -Force output | Out-Null
+          $test = python -X faulthandler -m unittest discover -s tests -v 2>&1
+          $code = $LASTEXITCODE
+          $test | Set-Content -Encoding utf8 output/Windows-tests.txt
+          if ($code -ne 0) {
+            $tail = (($test | Select-Object -Last 36) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::$tail"
+            exit $code
+          }
+      - name: Собрать и запустить Windows EXE
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerHelper --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --collect-data tzdata run.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:QT_QPA_PLATFORM = 'windows'
+          $process = Start-Process -FilePath dist/CramerHelper.exe -ArgumentList '--smoke-test' -PassThru
+          if (-not $process.WaitForExit(90000)) {
+            Stop-Process -Id $process.Id
+            throw 'Приложение не завершило дымовой запуск'
+          }
+          if ($process.ExitCode -ne 0) { throw "EXE вернул $($process.ExitCode)" }
+          Copy-Item dist/CramerHelper.exe output/
+          Compress-Archive -Path output/CramerHelper.exe,docs/CRAMER_4_1_RC12_UPGRADE_RU.md,CHANGELOG.md -DestinationPath output/CramerHelper-Windows.zip
+      - name: Снять фактический интерфейс Windows
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          foreach ($scale in @(100,125,150,200)) {
+            $env:QT_SCALE_FACTOR = ($scale/100).ToString([System.Globalization.CultureInfo]::InvariantCulture)
+            python scripts/capture_41_rc12.py ui/$scale --width ([int](160000/$scale)) --height ([int](90000/$scale))
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python scripts/capture_41_rc12.py "ui/$scale-1280" --width ([int](128000/$scale)) --height ([int](72000/$scale))
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Compress-Archive -Path ui/* -DestinationPath output/CramerHelper-RC12-Windows-Screenshots.zip
+          Get-FileHash -Algorithm SHA256 -Path output/*.exe,output/*.zip |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content -Encoding ascii output/SHA256SUMS-Windows.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CramerHelper-RC12-Windows
+          path: output/*
+          if-no-files-found: error
+
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r deploy/ubuntu/requirements.txt
+      - name: HTTPS, обновление и откат RC11
+        run: |
+          mkdir -p output
+          python scripts/check_headless_rc5.py > output/headless.json
+          git fetch --depth=1 origin tag v4.1.0-rc.11
+          previous=$(mktemp -d)
+          git archive v4.1.0-rc.11 majestic scripts/server_backup.py | tar -xf - -C "$previous"
+          python scripts/check_41_rc7_upgrade.py "$previous" 4.1.0-rc.11 > output/rc11-to-rc12.json
+      - name: Сборка Ubuntu
+        run: |
+          git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC12_UPGRADE_RU.md scripts/server_backup.py scripts/manager_helper.py | gzip -n > output/CramerHelper-Ubuntu.tar.gz
+          cd output
+          sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CramerHelper-RC12-Ubuntu
+          path: output/*
+          if-no-files-found: error

@@ -6,11 +6,12 @@ import discord
 
 from .bot import missing_permissions
 from .desktop_actions import DesktopActions
+from .rc12_discord import RC12Actions
 
 LOG = logging.getLogger(__name__)
 
 
-class DiscordDesktopActions(DesktopActions):
+class DiscordDesktopActions(DesktopActions, RC12Actions):
     async def upload_logo(self, guild_id, path):
         guild = self.bot.get_guild(guild_id)
         if not guild:

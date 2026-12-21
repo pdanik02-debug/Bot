@@ -46,7 +46,7 @@ async def check(source,folder,source_version):
         return subprocess.check_output([sys.executable,"-c",code,*map(str,args)],cwd=source,env=env,text=True)
 
     seed=SEED
-    if source_version in ("4.1.0-rc.9","4.1.0-rc.10"):
+    if source_version in ("4.1.0-rc.9","4.1.0-rc.10","4.1.0-rc.11"):
         seed=seed.replace('db.recruitment_submit(100,2,b"guest-photo","photo.png")',
                          'number=db.recruitment_submit(100,2)\n    with db.db() as conn: '
                          'conn.execute("UPDATE recruitment SET photo=?,filename=? WHERE id=?",'
@@ -54,13 +54,21 @@ async def check(source,folder,source_version):
     old(seed,database)
     original=json.loads(old(seed,database,"inspect"))
     routes={}
-    if source_version in ("4.1.0-rc.7","4.1.0-rc.8","4.1.0-rc.9","4.1.0-rc.10"):
+    if source_version in ("4.1.0-rc.7","4.1.0-rc.8","4.1.0-rc.9","4.1.0-rc.10","4.1.0-rc.11"):
         routes={"membership_log":112,"recruitment_log":113}
         old("""import sys
 from pathlib import Path
 from majestic.store import Store
 Store(Path(sys.argv[1])).save_discord_routes(100,1,[{},{"public":0,"review":0}],
     {"membership_log":112,"recruitment_log":113},{"public":110,"review":111})
+""",database)
+    if source_version=="4.1.0-rc.11":
+        old("""import sys
+from majestic.store import Store
+store=Store(sys.argv[1])
+store.save_people_config(100,1,"promotion",{"ranks":{str(n):120+n for n in range(1,10)}},0)
+store.save_people_config(100,1,"publication",{"destinations":[123,124]},0)
+store.people_baseline(100,2,1,121,100_000,1)
 """,database)
     fixture=folder/"attachments"/"character.png"
     fixture.parent.mkdir()
@@ -85,6 +93,24 @@ Store(Path(sys.argv[1])).save_discord_routes(100,1,[{},{"public":0,"review":0}],
         store.save_people_config(100,1,"publication",{"panel":119},0)
         assert Store(database).people_config(100,"publication")["panel"]==119
         assert Store(database).people_config(100,"publication")["revision"]==1
+    if source_version=="4.1.0-rc.11":
+        catalog=store.rank_catalog(100)
+        assert [row["role"] for row in catalog["rows"]]==list(range(121,130))
+        assert catalog["initial"]==1
+        assert store.people_progress(100,2,{121})["since"]==100_000
+        assert store.people_config(100,"publication")["policy"]=="selected"
+        assert store.people_config(100,"publication")["destinations"]==[123,124]
+        draft={"initial":1,"rows":catalog["rows"]+[dict(name="Новое звание",role=130,application=True,rules=[])]}
+        operation="a"*32
+        store.prepare_rank_operation(100,1,operation,0,1,draft,[])
+        store.finish_rank_operation(100,operation)
+        assert Store(database).rank_catalog(100)["rows"][-1]["id"]==10
+        old("""import sys
+from majestic.store import Store
+store=Store(sys.argv[1])
+assert store.people_config(100,"promotion")["ranks"]["1"]==121
+assert store.people_config(100,"publication")["destinations"]==[123,124]
+""",rollback/"database.sqlite3")
     if not routes:
         store.save_discord_routes(100,1,[{},{"public":0,"review":0}],
                                  {"membership_log":112,"recruitment_log":113},{"public":110,"review":111})

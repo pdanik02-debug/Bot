@@ -403,6 +403,7 @@ class WorkspaceData:
         with self.db() as db:
             return db.execute("""
                 SELECT e.*,c.capacity,c.closed,c.closes,
+                    EXISTS(SELECT 1 FROM capt_results cr WHERE cr.event=e.id AND cr.approved IS NOT NULL) capt_approved,
                     EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id) as legacy_statistics_reset,
                     (EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id)
                     OR EXISTS(SELECT 1 FROM rc5_stat_exclusions x WHERE x.guild=e.guild AND x.subject=e.id
