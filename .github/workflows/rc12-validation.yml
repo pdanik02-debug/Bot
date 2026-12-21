@@ -9,13 +9,44 @@ permissions:
   contents: read
 
 concurrency:
-  group: rc12-validation-${{ github.ref }}
+  group: rc12-validation-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:
+  windows-regression:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Регрессия
+        shell: pwsh
+        timeout-minutes: 8
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          New-Item -ItemType Directory -Force output | Out-Null
+          python -u -c "import faulthandler,runpy,sys; faulthandler.dump_traceback_later(300); sys.argv=['unittest','discover','-s','tests','-v']; runpy.run_module('unittest',run_name='__main__')" 2>&1 |
+            Tee-Object -FilePath output/Windows-tests.txt
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $tail = ((Get-Content output/Windows-tests.txt -Tail 36) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::$tail"
+            exit $code
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CramerHelper-RC12-Windows-Tests
+          path: output/Windows-tests.txt
+
   windows:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,23 +54,10 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: python -m pip install -r requirements.txt -r requirements-build.txt
-      - name: Регрессия
-        shell: pwsh
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          New-Item -ItemType Directory -Force output | Out-Null
-          $test = python -X faulthandler -m unittest discover -s tests -v 2>&1
-          $code = $LASTEXITCODE
-          $test | Set-Content -Encoding utf8 output/Windows-tests.txt
-          if ($code -ne 0) {
-            $tail = (($test | Select-Object -Last 36) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
-            Write-Host "::error::$tail"
-            exit $code
-          }
       - name: Собрать и запустить Windows EXE
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force output | Out-Null
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerHelper --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --collect-data tzdata run.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:QT_QPA_PLATFORM = 'windows'
