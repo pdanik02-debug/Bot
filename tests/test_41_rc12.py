@@ -148,6 +148,25 @@ class RC12Data(unittest.TestCase):
 
 
 class RC12Windows(unittest.TestCase):
+    def test_remote_window_starts_before_version_is_known(self):
+        from PySide6.QtWidgets import QApplication
+        from majestic.remote_desktop import RemoteStore
+        from majestic.ui import GarpiWindow
+
+        app=QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as temp:
+            root=Path(temp)
+            connection=Mock()
+            store=RemoteStore(connection,Store(root/"test.sqlite"))
+            window=GarpiWindow(store,root,smoke=True)
+            self.assertFalse(window.remote_capabilities)
+            self.assertEqual(window.rc12_section,"Обзор")
+            connection.call.assert_not_called()
+            window.timer.stop()
+            window.remote_render_timer.stop()
+            window.hide()
+            store.executor.shutdown()
+
     def test_a10_composer_restores_drafts_only_on_their_server(self):
         from PySide6.QtWidgets import QApplication
         from majestic.ui import GarpiWindow

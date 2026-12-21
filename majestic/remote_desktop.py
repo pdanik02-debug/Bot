@@ -139,6 +139,7 @@ class RemoteDesktop:
         diagnostics.addWidget(self.button("Туннель SSH",self.configure_tunnel))
         diagnostics.addWidget(self.button("Диагностика задержки",self.latency_dialog))
         self.tunnel_started = self.tunnel_ready = None
+        self.remote_capabilities = set()
         self.remote_health_due = 0
         self.remote_failures = 0
         self.remote_retry_at = 0
