@@ -106,7 +106,10 @@ class Timing(SafeModal,title="Интервалы мероприятия"):
         if minutes not in (5,10):
             raise ValueError("Выберите 5 или 10 минут.")
         self.draft.finish_minutes=minutes
-        await self.draft.show(interaction)
+        if self.draft.kind=="regular":
+            await self.draft.regular_settings(interaction,saved=True)
+        else:
+            await self.draft.show(interaction)
 
 
 class RoutingForm(SafeModal,title="Настройки мероприятия"):
@@ -141,7 +144,10 @@ class RoutingForm(SafeModal,title="Настройки мероприятия"):
         self.draft.notify=notify
         self.draft.channel=target
         self.draft.voice=self.voice.values[0].id if self.voice.values else 0
-        await self.draft.show(interaction)
+        if self.draft.kind=="regular":
+            await self.draft.regular_settings(interaction,saved=True)
+        else:
+            await self.draft.show(interaction)
 
 
 class EventDraft:
@@ -163,10 +169,10 @@ class EventDraft:
         self.reserve=None
         self.finish_minutes=5
         self.priority=settings.get(("capt_priorities" if kind=="capt" else "rank_priorities")+"_enabled",False)
-        self.close_before=settings["registration_close_before"] if settings["auto_registration_close"] else 0
+        self.close_before=settings["registration_close_before"] if settings["auto_registration_close"] else None
         self.check_before,self.check_after=settings["check_before"],settings["check_after"]
         fields=("title","description","place","capacity","reserve","priority","roles","notify","channel",
-                "voice","finish_minutes")
+                "voice","finish_minutes","close_before")
         self.preference_fields=fields
         for key in fields:
             if kind!="capt" and preferences and key in preferences:
@@ -297,13 +303,30 @@ class EventDraft:
     async def advanced(self,interaction):
         await interaction.response.send_modal(RoutingForm(self,interaction.guild))
 
-    async def regular_settings(self,interaction):
+    async def regular_settings(self,interaction,*,saved=False):
+        if saved:
+            self.revision += 1
+            await self.persist()
         view=self.view()
         self.button(view,"Каналы и роли",self.advanced)
-        self.button(view,"Интервалы",self.timing)
+        self.button(view,"Интервалы",self.regular_cutoff)
+        self.button(view,"Завершение",self.timing)
         self.button(view,"Назад",self.show)
         await wizard_reply(interaction,None,view,embed=card("Настройки сбора",
-            self.routing()+f"\nЗавершение через {self.finish_minutes} мин после закрытия."))
+            self.routing()+("\nЗакрытие при начале сбора." if self.close_before is None else f"\nЗакрытие за {self.close_before} мин до начала.")+f"\nЗавершение через {self.finish_minutes} мин после закрытия."))
+
+    async def regular_cutoff(self,interaction):
+        from .personnel_discord import Form
+        revision=self.revision
+
+        async def save(current,value):
+            await self.check(current,revision)
+            self.close_before=combat_number(value,180) if value else None
+            await self.regular_settings(current,saved=True)
+
+        await interaction.response.send_modal(Form("Интервалы сбора",
+            [("Закрыть за сколько минут до начала",str(self.close_before) if self.close_before is not None else "",3,False)],
+            save))
 
     async def timing(self,interaction):
         await interaction.response.send_modal(Timing(self))
@@ -325,6 +348,8 @@ class EventDraft:
         config=registration_defaults(settings,self.starts)
         config.update(capacity=self.capacity,voice=self.voice,roles=self.roles,role=(self.notify or [0])[0],
                       closes=self.starts if self.kind=="capt" else config["closes"],check_before=5,check_after=0)
+        if self.kind=="regular" and self.close_before is not None:
+            config["closes"]=self.starts-60*self.close_before
         config["extras"].update(auto_check_close=False,notification_roles=self.notify,
                                 reserve_limit=self.reserve if self.kind=="capt" else 0,
                                 priority_enabled=self.priority if self.kind=="capt" else False,

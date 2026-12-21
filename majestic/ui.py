@@ -1698,6 +1698,10 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
             button = self.button(caption, lambda method=action: method(player))
             button.setEnabled(caption == "История действий" or self.owner_access())
             actions.addWidget(button,index//2,index%2)
+        if self.owner_access():
+            from .personnel_ui import edit_baseline
+            identity_box.addWidget(self.button("Дата получения ранга",
+                lambda: edit_baseline(self, player["guild"], player["member"])))
         content.addWidget(identity)
         metrics = horizontal(content)
         start, end = month_window(self.store.settings(player["guild"])["zone"])
@@ -3680,6 +3684,11 @@ class GarpiWindow(RemoteDesktop, StatisticsPages, PayoutPages, CaptPages, Family
         self.settings_card(body, "Капты", "Ставка за килл и роли проверки", self.capt_settings)
         self.settings_card(body, "Владелец системы", "Discord User ID", self.system_owner_dialog)
         self.settings_card(body, "Профиль Discord-бота", "Имя Cramer и аватар Discord", self.discord_identity)
+        from .personnel_ui import TITLES,open_settings
+        for area, description in (("logs","Журналы Discord"),("promotion","Ранги, требования и обязанности"),
+                                  ("discipline","Шаблоны, передача ресурсов и апелляции"),
+                                  ("publication","Каналы, роли и уведомления")):
+            self.settings_card(body,TITLES[area],description,lambda area=area:open_settings(self,area))
         self.in_tray = QCheckBox()
         self.in_tray.setChecked(self.preferences.value("tray", True, type=bool))
         for title, text, callback in (

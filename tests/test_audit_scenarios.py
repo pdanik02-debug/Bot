@@ -22,6 +22,7 @@ class Interaction:
         self.guild_id = guild.id
         self.user = user
         self.channel = guild.get_channel(guild.id+10)
+        self.channel_id = getattr(self.channel,"id",None)
         self.message = Obj(id=source)
         self.response = Obj(is_done=lambda: self.deferred, defer=AsyncMock(side_effect=self.mark_deferred),
                             send_message=AsyncMock(), send_modal=AsyncMock(), edit_message=AsyncMock())
@@ -123,6 +124,9 @@ class AuditScenarios(unittest.TestCase):
                 bonus.response.send_message.assert_awaited_once()
                 recruiter = await command("рекрутер")
                 recruiter.response.send_message.assert_awaited_once()
+                for new_command in ("сообщение","дисциплина"):
+                    with self.assertRaisesRegex(ValueError,"отключена|доступа"):
+                        await command(new_command)
                 self.assertIsNone(bot.tree.get_command("анкета_фото"))
                 self.assertEqual(invoked, {item.name for item in bot.tree.get_commands()})
         asyncio.run(run())

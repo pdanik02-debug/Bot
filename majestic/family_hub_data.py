@@ -40,10 +40,9 @@ class FamilyHubData:
                 ("calculator","manual_payouts","Калькулятор"),
             )
             for source,table,title in sources:
-                for row in db.execute(f"""SELECT stamp,state,snapshot FROM {table} s
-                    WHERE guild=? AND state IN ('approved','exported','paid')
-                    AND NOT EXISTS(SELECT 1 FROM rc7_finance_hidden h
-                        WHERE h.guild=s.guild AND h.source=? AND h.number=s.id)""",(guild,source)):
+                for row in db.execute(f"""SELECT stamp,state,snapshot,EXISTS(
+                    SELECT 1 FROM rc7_finance_hidden h WHERE h.guild=s.guild AND h.source=? AND h.number=s.id) AS hidden
+                    FROM {table} s WHERE guild=? AND state IN ('approved','exported','paid','cancelled')""",(source,guild)):
                     snapshot=json.loads(row["snapshot"])
                     detail=""
                     if source=="calculator":
@@ -61,7 +60,8 @@ class FamilyHubData:
                             detail=snapshot.get("title","")
                     if amount>0:
                         rows.append(dict(title=title,stamp=row["stamp"],amount=amount,
-                                         paid=row["state"]=="paid",detail=detail))
+                                         paid=row["state"]=="paid",detail=detail,ledger_state=row["state"],
+                                         invalid=bool(row["hidden"]) or row["state"]=="cancelled"))
             for event in db.execute("""SELECT e.* FROM events e JOIN capt_results r ON r.event=e.id
                 JOIN completed_lineup l ON l.event=e.id AND l.member=?
                 WHERE e.guild=? AND e.event_type='capt' AND e.state='completed' AND r.approved IS NOT NULL
@@ -70,5 +70,5 @@ class FamilyHubData:
                 player=next((item for item in self._capture_due_players(db,event) if item["member"]==member),None)
                 if player:
                     rows.append(dict(title="Капты",stamp=event["completed_at"] or event["starts"],amount=player["amount"],
-                                     paid=False,detail=player["kills"] or ""))
+                                     paid=False,detail=player["kills"] or "",ledger_state="due",invalid=False))
         return sorted(rows,key=lambda row:row["stamp"],reverse=True)

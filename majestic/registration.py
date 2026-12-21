@@ -414,6 +414,8 @@ class Registration:
             options=json.loads(extras[0]) if extras else {}
             start_cap = row["starts"] if options.get("at_start") else None
             if row["event_type"]=="regular" and options.get("rc4_finish_minutes") in (5,10):
+                if state == "tag":
+                    raise ValueError("Для обычного сбора доступно тихое закрытие регистрации.")
                 start_cap=min(row["starts"],config["closes"] or row["starts"])
             if not closing and start_cap is not None and start_cap <= int(time.time()):
                 raise ValueError("Сбор уже начался.")

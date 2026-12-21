@@ -158,6 +158,8 @@ class FamilyBot(commands.Bot):
         from .family_hub import hub_view
         self.add_view(hub_view(self))
         self.add_view(ReviewPanel(self))
+        from .personnel_discord import PromotionButton
+        self.add_dynamic_items(PromotionButton)
         self.reminders.start()
 
     async def on_guild_join(self, guild):
@@ -205,6 +207,8 @@ class FamilyBot(commands.Bot):
 
     async def on_member_update(self, before, after):
         if before.roles != after.roles:
+            from .personnel_discord import observe_rank
+            await observe_rank(self,before,after)
             await self.sync_rank_members(after.guild, [after])
             await self.reconcile_recruitment_membership(after.guild,[after])
         await self.update_member_profiles(after.guild, members=[after])
@@ -349,7 +353,7 @@ class FamilyBot(commands.Bot):
             return 3
         if roles.intersection(access.get("lead", [])):
             return 2
-        if roles.intersection(access.get("caller", []) + [settings["organizer_role"]]):
+        if roles.intersection(access.get("caller", []) + [settings["organizer_role"],settings.get("personnel_duties",{}).get("caller")]):
             return 1
         return 0
 
@@ -514,7 +518,9 @@ class FamilyBot(commands.Bot):
         embed=event_embed(event,config|{"named_roster":True,"discord_compact":True},players,style)
         if description:
             embed.add_field(name="Капт завершён" if capt["outcome"] else "Результат капта",value=description,inline=False)
-        status="🛑 ЗАВЕРШЁН" if kind=="completed" and event["event_type"]=="regular" and config.get("rc4_finish_minutes") else status_text(style,kind)
+        modern_regular=event["event_type"]=="regular" and bool(config.get("rc4_finish_minutes"))
+        status=({"public":"Регистрация открыта","closed":"Регистрация закрыта",
+                 "completed":"Завершён","cancelled":"Отменён"}.get(kind, "") if modern_regular else status_text(style,kind))
         return {"embed":embed,"view":view,"content":status}
 
     async def embed(self, event):
@@ -594,6 +600,7 @@ class FamilyBot(commands.Bot):
     async def refresh(self, number):
         started=time.perf_counter()
         self.dirty.discard(number)
+        regular_revision = await self.call("regular_card_revision",number)
         event = await self.call("event", number)
         if not event or not await self.call("guild_enabled", event["guild"]):
             self.dirty.discard(number)
@@ -622,6 +629,8 @@ class FamilyBot(commands.Bot):
             except discord.NotFound:
                 self.missing_cards.add(event["message"])
                 LOG.info("Исходное сообщение события №%s удалено. История сохранена.",number)
+        if regular_revision is not None:
+            await self.call("regular_card_delivered",number,regular_revision)
         if capt_revision is not None:
             await self.call("capt_synced",number,capt_revision)
         LOG.info("Карточка события · полный путь %.0f мс",(time.perf_counter()-started)*1000)
@@ -642,6 +651,7 @@ class FamilyBot(commands.Bot):
         now = int(time.time())
         self.dirty.update(await self.call("auto_close", now))
         self.dirty.update(await self.call("auto_finish", now))
+        self.dirty.update(await self.call("queued_regular_cards"))
         # Time alone can open the marking buttons even if nobody clicks a card.
         self.dirty.update(await self.call("capt_windows_open",now))
         if now>=self.stats_refresh_at:
@@ -653,6 +663,11 @@ class FamilyBot(commands.Bot):
                         await refresh_statistics(self,guild)
                     except (ValueError,discord.HTTPException,OSError):
                         LOG.warning("Панель статистики не обновилась")
+                    from .personnel_discord import maintenance as maintain_personnel
+                    try:
+                        await maintain_personnel(self,guild,now)
+                    except (ValueError,discord.HTTPException,OSError):
+                        LOG.warning("Очередь RC11 ожидает Discord")
                     from .family_hub import refresh_hub
                     try:
                         await refresh_hub(self,guild)
@@ -948,6 +963,18 @@ def register(bot):
         await feedback(interaction, f"Пояс · {current['zone']}\nИнтервалы · {current['intervals']}\n"
                        f"Тема · {current['theme']}\nТестовый режим · {'да' if current['test'] else 'нет'}\n"
                        f"Права бота в канале · {', '.join(missing) if missing else 'достаточно'}")
+
+    @tree.command(name="сообщение", description="Создать сообщение от имени бота в разрешённом канале")
+    @app_commands.guild_only()
+    async def publication_command(interaction: discord.Interaction):
+        from .publication_discord import publication_panel
+        await publication_panel(bot,interaction,(interaction.guild_id,interaction.user.id))
+
+    @tree.command(name="дисциплина", description="Открыть закрытую панель взысканий")
+    @app_commands.guild_only()
+    async def discipline_command(interaction: discord.Interaction):
+        from .discipline_discord import discipline_panel
+        await discipline_panel(bot,interaction,(interaction.guild_id,interaction.user.id))
 
     @tree.command(name="помощь", description="Справка по командам Cramer Helper")
     @app_commands.guild_only()

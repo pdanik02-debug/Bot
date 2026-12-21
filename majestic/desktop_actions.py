@@ -356,6 +356,55 @@ class DesktopActions:
             raise ValueError("\n".join(issues))
         return await self.bot.call("save_discord_routes",guild.id,operator.id,expected,routes)
 
+    async def personnel_settings(self,guild_id,area,data,revision,*,save=False):
+        from .personnel_discord import validate_settings
+        guild=self.resolve_guild(guild_id)
+        actor,_=await self.operator(guild,administrator=True)
+        config=await validate_settings(guild,actor,area,data)
+        existing=await self.bot.call("combined_log_routes",guild.id)
+        separate=set(existing["legacy"].values())-{0}
+        separate.add(existing["publication_log"] if area!="publication" else existing["personnel_log"])
+        if config["audit"] and config["audit"] in separate:
+            raise ValueError("Выберите отдельный канал для журнала.")
+        if save:
+            return await self.bot.call("save_people_config",guild.id,actor.id,area,config,revision)
+        return config
+
+    async def combined_logs(self,guild_id,data,baseline,*,save=False):
+        from .discord_logs import LOG_CHANNELS
+        from .personnel_discord import checked_channel
+        guild=self.resolve_guild(guild_id)
+        actor,_=await self.operator(guild,administrator=True)
+        legacy={key:data[key] for key in LOG_CHANNELS}
+        extra={key:data[key] for key in ("personnel_log","publication_log")}
+        selected=[value for value in data.values() if value]
+        if len(selected)!=len(set(selected)):
+            raise ValueError("Разные журналы должны использовать отдельные каналы.")
+        issues=await self.validate_log_routes(guild,legacy)
+        if issues:
+            raise ValueError("\n".join(issues))
+        for identifier in extra.values():
+            if identifier:
+                await checked_channel(guild,identifier,closed=True)
+        if save:
+            await self.bot.call("save_discord_routes",guild.id,actor.id,baseline["legacy"],legacy,
+                                extra=(extra,baseline["revisions"]))
+        return await self.bot.call("combined_log_routes",guild.id)
+
+    async def personnel_baseline(self,guild_id,member_id,stamp):
+        from .personnel import rank_for
+        from .personnel_discord import is_family,roles_of
+        guild=self.resolve_guild(guild_id)
+        actor,_=await self.operator(guild,administrator=True)
+        target=await guild.fetch_member(member_id)
+        config=await self.bot.call("people_config",guild.id,"promotion")
+        rank=rank_for(config,roles_of(target))
+        if not rank or not is_family(target,guild.id,await self.bot.call("settings",guild.id),config):
+            raise ValueError("У участника нет действующего сопоставленного ранга.")
+        if actor.id!=guild.owner_id and actor.id!=target.id and not roles_of(actor).intersection(config["baseline"]):
+            raise ValueError("У вашей роли нет права установить начало отсчёта.")
+        await self.bot.call("people_baseline",guild.id,target.id,rank,config["ranks"][str(rank)],stamp,actor.id)
+
     async def save_rank_priorities(self, guild_id, enabled, roles, *, capt=False):
         guild = self.resolve_guild(guild_id)
         member, _ = await self.operator(guild, administrator=True)

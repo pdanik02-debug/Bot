@@ -164,7 +164,7 @@ class RC5Tests(unittest.TestCase):
                 self.assertEqual(hub.title,"CRAMER | FAMILY HUB")
                 self.assertNotIn("В сети",str(hub.to_dict()))
                 self.assertEqual(hub.fields[2].value,"**—**")
-                self.assertEqual(len(hub_view(bot).children),5)
+                self.assertEqual(len(hub_view(bot).children),6)
                 self.assertTrue(hub_view(bot).is_persistent())
                 self.assertNotIn("Выплачено",str(hub.to_dict()))
         asyncio.run(scenario())
@@ -199,7 +199,7 @@ class RC5Tests(unittest.TestCase):
             view=EventControl(None,1)
             view.simple=True
             view.build()
-            self.assertEqual(len(view.children),8)
+            self.assertEqual(len(view.children),7)
             view.closed=True
             view.build()
             self.assertEqual(len(view.children),5)

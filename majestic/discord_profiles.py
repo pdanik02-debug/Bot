@@ -13,7 +13,7 @@ async def sync_directory(bot, guild, *, members=None, departed=()):
         raise ValueError("Для обновления состава требуется доступный сервер и Server Members Intent.")
     settings = await bot.call("settings", guild.id)
     family = set(settings.get("family_roles", [])) - {guild.id}
-    callers = set(settings["access"].get("caller", [])) | {settings["organizer_role"]}
+    callers = set(settings["access"].get("caller", [])) | {settings["organizer_role"],settings.get("personnel_duties",{}).get("caller")}
     full = members is None
     if full and (not guild.chunked or not bot.is_ready()):
         raise ValueError("Полный состав Discord пока недоступен. Сохранённые данные оставлены.")

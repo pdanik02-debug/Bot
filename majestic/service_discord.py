@@ -31,7 +31,8 @@ async def permission(bot, interaction, area, *, reconcile=False):
     if area=="finance":
         valid=bool(roles.intersection(options.get("roles",[])))
     else:
-        valid=bool(roles.intersection(options.get("recruiter_roles",[])+options.get("lead_roles",[])+settings["access"].get("lead",[])))
+        valid=bool(roles.intersection(options.get("recruiter_roles",[])+options.get("lead_roles",[])+settings["access"].get("lead",[])
+                                      +[settings.get("personnel_duties",{}).get("recruiter")]))
     if not valid and not (reconcile and interaction.user.id==await bot.system_owner_id()):
         raise ValueError("У вас нет доступа к этой функции.")
     return options
@@ -796,11 +797,20 @@ async def process_application(bot, guild, number, actor, action, reason="", *, a
             me=guild.me
             if me is None:
                 raise ValueError("Discord ещё загружает сведения о правах бота.")
-            wanted=config.get("grant_roles",[])
+            wanted=list(config.get("grant_roles",[]))
+            promotion=await bot.call("people_config",guild.id,"promotion")
+            from .personnel import rank_for
+            existing={role.id for role in member.roles}
+            family=promotion["family"]
+            initial=promotion["ranks"]["1"]
+            grant_initial=promotion["enabled"] and family in set(wanted).union(existing) and not rank_for(promotion,existing)
+            if grant_initial and initial not in wanted:
+                wanted.append(initial)
             roles=[guild.get_role(identifier) for identifier in wanted]
             if not roles or any(not role or role.is_default() or role.managed or role>=me.top_role for role in roles):
                 raise ValueError("Проверьте настроенные роли выдачи и их положение ниже роли бота.")
-            existing = {role.id for role in member.roles}
+            if grant_initial and guild.get_role(initial).permissions.administrator:
+                raise ValueError("Начальный ранг не может давать права администратора.")
             missing = [role for role in roles if role.id not in existing]
             if missing and not me.guild_permissions.manage_roles:
                 raise ValueError("Боту требуется право «Управлять ролями».")
@@ -834,6 +844,8 @@ async def process_application(bot, guild, number, actor, action, reason="", *, a
                 await bot.call("audit", guild.id, None, actor, f"Заявка №{number} · роли выданы. {nickname_warning}")
             try:
                 refreshed = await guild.fetch_member(member.id)
+                if grant_initial and initial in {role.id for role in refreshed.roles}:
+                    await bot.call("people_baseline",guild.id,member.id,1,initial,int(discord.utils.utcnow().timestamp()))
                 await bot.update_member_profiles(guild, members=[refreshed])
             except (discord.HTTPException, OSError):
                 LOG.warning("Заявка %s сохранена, профиль обновится при синхронизации", number)

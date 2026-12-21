@@ -37,7 +37,7 @@ class DiscordRC7Data:
             row=db.execute("SELECT data FROM rc7_routes WHERE guild=?",(guild,)).fetchone()
             return json.loads(row[0]) if row else {}
 
-    def save_discord_routes(self,guild,actor,expected,routes,review_routes=None):
+    def save_discord_routes(self,guild,actor,expected,routes,review_routes=None,*,extra=None):
         allowed={"membership_log","recruitment_log"}
         if (set(routes)!=allowed or review_routes is not None and set(review_routes)!={"public","review"} or
                 any(type(x) is not int or x<0 for x in (*routes.values(),*(review_routes or {}).values()))):
@@ -65,6 +65,8 @@ class DiscordRC7Data:
                         AND status IN ('pending','interview','processing')""",(guild,))
                 settings["recruitment"]=recruitment|review_routes
                 db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",(guild,json.dumps(settings)))
+            if extra is not None:
+                self._rc11_save_log_routes(db,guild,actor,extra)
             self._log(db,guild,None,actor,"Discord · сохранены каналы журналов")
             return routes
 

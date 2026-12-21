@@ -150,6 +150,10 @@ def event_embed(event, config, players, style=None):
     out = base_embed(style, event["title"], event["description"], number="" if config.get("discord_compact") else event["id"])
     simple=dict(event).get("event_type")=="regular" and bool(config.get("rc4_finish_minutes"))
     if simple:
+        if kind=="cancelled":
+            out.description=(out.description or "")+"\nМероприятие отменено организатором."
+            style["fields"]=[field for field in style["fields"] if field!="players"]
+        out.color={"public":0x4886eb,"closed":0xf2b34e,"completed":0x36b97b,"cancelled":0xd93446}.get(kind, out.color)
         style["fields"]=[field for field in style["fields"] if field!="reserve"]
     main = [row["member"] for row in players if not row["reserved"]]
     badges = attendance_badges(event, players, style,modern=bool(config.get("rc4_finish_minutes")))
@@ -173,6 +177,10 @@ def event_embed(event, config, players, style=None):
         label = style["labels"].get(key) or FIELD_NAMES.get(key, "")
         if simple and key=="roles":
             label="Доступ для"
+        if simple and key=="date":
+            label="Начало"
+        if simple and key=="players" and kind=="closed":
+            label="Состав"
         if kind == "completed" and key == "players":
             label = "Итоговый состав"
         if key in ("players", "reserve"):
@@ -215,7 +223,7 @@ def event_embed(event, config, players, style=None):
         if config.get("auto_finish_due"):
             lines.append(f"**Завершение:** <t:{config['auto_finish_due']}:t>")
     body = "\n".join(part for part in (out.description, "\n".join(lines).strip()) if part)
-    show_legend=players and not (simple and kind=="completed")
+    show_legend=players and not (simple and kind!="public")
     out.description = body[:4096-len(legend)-1] + "\n" + legend if show_legend else body[:4096] or None
     return out
 

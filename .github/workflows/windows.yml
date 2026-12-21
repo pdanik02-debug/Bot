@@ -90,6 +90,8 @@ jobs:
             $windowsFiles += @('dist/CramerServerManager.exe','docs/CRAMER_4_1_RC8_RU.md','docs/CRAMER_4_1_RC8_UPGRADE_RU.md')
           } elseif ($env:GITHUB_REF_NAME -eq 'v4.1.0-rc.9') {
             $windowsFiles += @('dist/CramerServerManager.exe','docs/CRAMER_4_1_RC8_ADDENDUM_RU.md','docs/CRAMER_4_1_RC9_REPORT_RU.md','docs/CRAMER_4_1_RC9_UPGRADE_RU.md')
+          } elseif ($env:GITHUB_REF_NAME -eq 'v4.1.0-rc.11') {
+            $windowsFiles += @('dist/CramerServerManager.exe','docs/CRAMER_4_1_RC11_REPORT_RU.md','docs/CRAMER_4_1_RC11_UPGRADE_RU.md')
           } elseif ($env:GITHUB_REF_NAME -eq 'v4.1.0-rc.10') {
             $windowsFiles += @('dist/CramerServerManager.exe','docs/CRAMER_4_1_RC10_REPORT_RU.md','docs/CRAMER_4_1_RC10_UPGRADE_RU.md')
           }
@@ -111,7 +113,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path dist/CramerHelper-Screenshots/*.png -DestinationPath dist/CramerHelper-Screenshots.zip
       - name: Снять экраны и диалоги Windows при четырёх масштабах
-        if: github.ref_name == 'v4.1.0-rc.8' || github.ref_name == 'v4.1.0-rc.9' || github.ref_name == 'v4.1.0-rc.10'
+        if: github.ref_name == 'v4.1.0-rc.8' || github.ref_name == 'v4.1.0-rc.9' || github.ref_name == 'v4.1.0-rc.10' || github.ref_name == 'v4.1.0-rc.11'
         shell: pwsh
         env:
           QT_QPA_PLATFORM: windows
@@ -125,6 +127,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             python scripts/capture_manager.py "dist/RC8/$($case.Name)/ServerManager" $case.Width $case.Height
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($env:GITHUB_REF_NAME -eq 'v4.1.0-rc.11') {
+              python scripts/capture_41_rc11_windows.py "dist/RC8/$($case.Name)/RC11"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
           }
           $suffix = $env:GITHUB_REF_NAME.Split('.')[-1]
           $screens = "dist/CramerHelper-4.1-RC${suffix}-Screenshots.zip"
@@ -135,6 +141,9 @@ jobs:
           if ($suffix -eq '9') {
             Copy-Item docs/CRAMER_4_1_RC8_ADDENDUM_RU.md,docs/CRAMER_4_1_RC9_REPORT_RU.md,docs/CRAMER_4_1_RC9_UPGRADE_RU.md dist/
             $report = 'dist/CRAMER_4_1_RC9_REPORT_RU.md'
+          } elseif ($suffix -eq '11') {
+            Copy-Item docs/CRAMER_4_1_RC11*_RU.md dist/
+            $report = 'dist/CRAMER_4_1_RC11_REPORT_RU.md'
           } elseif ($suffix -eq '10') {
             Copy-Item docs/CRAMER_4_1_RC10*_RU.md dist/
             $report = 'dist/CRAMER_4_1_RC10_REPORT_RU.md'
@@ -266,6 +275,8 @@ jobs:
             dist/CramerHelper-4.1-RC9-Screenshots.zip
             dist/CramerHelper-4.1-RC10-Screenshots.zip
             dist/CRAMER_4_1_RC10*_RU.md
+            dist/CRAMER_4_1_RC11*_RU.md
+            dist/CramerHelper-4.1-RC11-Screenshots.zip
             dist/CRAMER_4_1_RC5_RU.md
             dist/CRAMER_4_1_RC5_UPGRADE_RU.md
             dist/CramerHelper-RC3-Screenshots.zip
@@ -313,20 +324,22 @@ jobs:
             git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC8_RU.md docs/CRAMER_4_1_RC8_AUDIT_RU.md docs/CRAMER_4_1_RC8_UPGRADE_RU.md scripts/server_backup.py scripts/check_headless_rc5.py scripts/manager_helper.py | gzip -n > CramerHelper-Ubuntu.tar.gz
           elif [[ "$GITHUB_REF_NAME" == v4.1.0-rc.9 ]]; then
             git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC8_ADDENDUM_RU.md docs/CRAMER_4_1_RC9_REPORT_RU.md docs/CRAMER_4_1_RC9_UPGRADE_RU.md scripts/server_backup.py scripts/check_headless_rc5.py scripts/manager_helper.py | gzip -n > CramerHelper-Ubuntu.tar.gz
+          elif [[ "$GITHUB_REF_NAME" == v4.1.0-rc.11 ]]; then
+            git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC11_REPORT_RU.md docs/CRAMER_4_1_RC11_UPGRADE_RU.md scripts/server_backup.py scripts/check_headless_rc5.py scripts/manager_helper.py | gzip -n > CramerHelper-Ubuntu.tar.gz
           elif [[ "$GITHUB_REF_NAME" == v4.1.0-rc.10 ]]; then
             git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC10_REPORT_RU.md docs/CRAMER_4_1_RC10_UPGRADE_RU.md scripts/server_backup.py scripts/check_headless_rc5.py scripts/manager_helper.py | gzip -n > CramerHelper-Ubuntu.tar.gz
           fi
           sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
           PYTHONPATH=. /tmp/cramer-headless/bin/python scripts/benchmark_https.py > latency-results.txt
       - name: Проверить обновление реальной базы RC.2
-        if: github.ref_name != 'v4.1.0-rc.8' && github.ref_name != 'v4.1.0-rc.9' && github.ref_name != 'v4.1.0-rc.10' && (startsWith(github.ref, 'refs/tags/v4.1.') || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset')
+        if: github.ref_name != 'v4.1.0-rc.8' && github.ref_name != 'v4.1.0-rc.9' && github.ref_name != 'v4.1.0-rc.10' && github.ref_name != 'v4.1.0-rc.11' && (startsWith(github.ref, 'refs/tags/v4.1.') || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset')
         run: |
           git fetch --depth=1 origin tag v4.1.0-rc.2
           mkdir -p /tmp/cramer-rc2-source
           git archive v4.1.0-rc.2 majestic | tar -xf - -C /tmp/cramer-rc2-source
           /tmp/cramer-headless/bin/python scripts/check_rc3_upgrade.py /tmp/cramer-rc2-source > rc3-upgrade-results.json
       - name: Проверить RC4 → RC5 и сравнить нагрузку
-        if: github.ref_name != 'v4.1.0-rc.8' && github.ref_name != 'v4.1.0-rc.9' && github.ref_name != 'v4.1.0-rc.10' && (startsWith(github.ref, 'refs/tags/v4.1.') || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset')
+        if: github.ref_name != 'v4.1.0-rc.8' && github.ref_name != 'v4.1.0-rc.9' && github.ref_name != 'v4.1.0-rc.10' && github.ref_name != 'v4.1.0-rc.11' && (startsWith(github.ref, 'refs/tags/v4.1.') || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset')
         run: |
           git fetch --depth=1 origin tag v4.1.0-rc.4
           mkdir -p /tmp/cramer-rc4-source
@@ -367,6 +380,17 @@ jobs:
           NODE_PATH="$RUNNER_TEMP/cramer-visuals/node_modules" /tmp/cramer-headless/bin/python scripts/capture_41_rc10.py discord-visuals
           mv discord-visuals/CramerHelper-RC10-Discord-Screenshots.zip .
           sha256sum CramerHelper-RC10-Discord-Screenshots.zip > SHA256SUMS-Discord.txt
+      - name: Проверить переход RC10 → RC11 и снять вывод Discord
+        if: github.ref_name == 'v4.1.0-rc.11'
+        run: |
+          git fetch --depth=1 origin tag v4.1.0-rc.10
+          previous=$(mktemp -d)
+          git archive v4.1.0-rc.10 majestic scripts/server_backup.py | tar -xf - -C "$previous"
+          /tmp/cramer-headless/bin/python scripts/check_41_rc7_upgrade.py "$previous" 4.1.0-rc.10 > rc10-to-rc11-results.json
+          npm install --prefix "$RUNNER_TEMP/cramer-visuals" playwright@1.62.1
+          NODE_PATH="$RUNNER_TEMP/cramer-visuals/node_modules" /tmp/cramer-headless/bin/python scripts/capture_41_rc11_discord.py discord-rc11
+          mv discord-rc11/CramerHelper-RC11-Discord-Screenshots.zip .
+          sha256sum CramerHelper-RC11-Discord-Screenshots.zip > SHA256SUMS-Discord.txt
       - name: Проверить systemd staging и зашифрованное восстановление на Ubuntu
         if: startsWith(github.ref, 'refs/tags/v4.1.') || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset'
         env:
@@ -400,6 +424,8 @@ jobs:
             rc8-upgrade-results.json
             rc*-to-rc9-results.json
             rc9-to-rc10-results.json
+            rc10-to-rc11-results.json
+            CramerHelper-RC11-Discord-Screenshots.zip
             CramerHelper-RC10-Discord-Screenshots.zip
             SHA256SUMS-Discord.txt
             rc4-load-baseline.json
@@ -425,6 +451,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          if [[ "$RELEASE_TAG" == v4.1.0-rc.11 ]]; then
+            (cd release && sha256sum -- *) > SHA256SUMS-ALL.txt
+            mv SHA256SUMS-ALL.txt release/
+          fi
           if ! git_error=$(gh release create "$RELEASE_TAG" release/* --verify-tag --generate-notes --prerelease 2>&1); then
             echo "$git_error"
             summary=$(printf %s "$git_error" | tail -1)

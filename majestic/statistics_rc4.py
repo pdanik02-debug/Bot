@@ -15,6 +15,11 @@ async def period_bounds(bot,guild,days):
     return max(start,await bot.call("statistics_period",guild)),int(now.timestamp())
 
 
+def week_bounds(now):
+    monday=(now-timedelta(days=now.weekday())).replace(hour=0,minute=0,second=0,microsecond=0)
+    return int(monday.timestamp()),int(now.timestamp())
+
+
 async def statistics_embed(bot,guild):
     start,end=await period_bounds(bot,guild,7)
     summary=await bot.call("attendance_summary",guild,start,end)

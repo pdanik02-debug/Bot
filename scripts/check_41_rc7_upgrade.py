@@ -46,7 +46,7 @@ async def check(source,folder,source_version):
         return subprocess.check_output([sys.executable,"-c",code,*map(str,args)],cwd=source,env=env,text=True)
 
     seed=SEED
-    if source_version=="4.1.0-rc.9":
+    if source_version in ("4.1.0-rc.9","4.1.0-rc.10"):
         seed=seed.replace('db.recruitment_submit(100,2,b"guest-photo","photo.png")',
                          'number=db.recruitment_submit(100,2)\n    with db.db() as conn: '
                          'conn.execute("UPDATE recruitment SET photo=?,filename=? WHERE id=?",'
@@ -54,7 +54,7 @@ async def check(source,folder,source_version):
     old(seed,database)
     original=json.loads(old(seed,database,"inspect"))
     routes={}
-    if source_version in ("4.1.0-rc.7","4.1.0-rc.8","4.1.0-rc.9"):
+    if source_version in ("4.1.0-rc.7","4.1.0-rc.8","4.1.0-rc.9","4.1.0-rc.10"):
         routes={"membership_log":112,"recruitment_log":113}
         old("""import sys
 from pathlib import Path
@@ -79,6 +79,12 @@ Store(Path(sys.argv[1])).save_discord_routes(100,1,[{},{"public":0,"review":0}],
         assert store.recruitment_row(100,1)["photo"].hex()==original["photo"]
         assert store.settings(100)["family_roles"]==original["settings"]
         assert store.settlement(100,1)["snapshot"]["text"]==original["text"]
+    if source_version=="4.1.0-rc.10":
+        assert store.people_config(100,"promotion")["revision"]==0
+        assert not store.people_config(100,"discipline")["enabled"]
+        store.save_people_config(100,1,"publication",{"panel":119},0)
+        assert Store(database).people_config(100,"publication")["panel"]==119
+        assert Store(database).people_config(100,"publication")["revision"]==1
     if not routes:
         store.save_discord_routes(100,1,[{},{"public":0,"review":0}],
                                  {"membership_log":112,"recruitment_log":113},{"public":110,"review":111})

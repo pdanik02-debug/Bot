@@ -382,8 +382,7 @@ class EventControl(SafeView):
                 (("kick","Исключить участника",discord.ButtonStyle.danger),),
                 (("voice","Кто в войсе",discord.ButtonStyle.secondary),
                  ("remind","Напомнить в ЛС",discord.ButtonStyle.secondary)),
-                () if self.closed else (("tag","Закрыть с тегом",discord.ButtonStyle.secondary),
-                                        ("quiet","Закрыть бесшумно",discord.ButtonStyle.secondary)),
+                () if self.closed else (("quiet","Закрыть регистрацию",discord.ButtonStyle.secondary),),
                 (("completed","Завершить сбор",discord.ButtonStyle.secondary),
                  ("cancelled","Отменить сбор",discord.ButtonStyle.danger)),
             )
@@ -511,6 +510,11 @@ class SlotsForm(SafeModal, title="Количество слотов"):
                     ConfirmView(interaction.user.id, commit))
 
 
+def in_event_voice(guild, member, voice):
+    state=guild.voice_states.get(member)
+    return bool(state and state.channel and state.channel.id==voice)
+
+
 class MemberSearch(SafeModal, title="Участники сбора"):
     query = discord.ui.TextInput(label="Ник или Static ID", required=False, max_length=80)
 
@@ -530,6 +534,11 @@ class MemberSearch(SafeModal, title="Участники сбора"):
                    and (action != "remove" or row["member"] in assigned)
                    and (action != "to_main" or row["reserved"])
                    and (action != "to_reserve" or not row["reserved"])]
+        if action=="remind":
+            voice=(await bot.call("registration",number))["voice"]
+            if not voice or not isinstance(interaction.guild.get_channel(voice),(discord.VoiceChannel,discord.StageChannel)):
+                raise ValueError("Укажите действующий голосовой канал сбора.")
+            matches=[row for row in matches if not in_event_voice(interaction.guild,row["member"],voice)]
         if not matches:
             return await reply(interaction, "Участники по этому запросу не найдены.")
         view = SafeView(timeout=120)
@@ -556,8 +565,19 @@ class MemberSearch(SafeModal, title="Участники сбора"):
                         if chosen[0] not in {row["member"] for row in await bot.call("lineup",number)}:
                             raise ValueError("Участник покинул сбор.")
                         recipient = confirmed.guild.get_member(chosen[0]) or await confirmed.guild.fetch_member(chosen[0])
-                        await recipient.send(f"Напоминание о сборе «{latest['title']}» · <t:{latest['starts']}:F>",
-                                             allowed_mentions=QUIET)
+                        voice=(await bot.call("registration",number))["voice"]
+                        if not voice or not isinstance(confirmed.guild.get_channel(voice),(discord.VoiceChannel,discord.StageChannel)):
+                            raise ValueError("Укажите действующий голосовой канал сбора.")
+                        if in_event_voice(confirmed.guild,recipient.id,voice):
+                            raise ValueError("Участник уже находится в голосовом канале сбора.")
+                        attempt=await bot.call("claim_event_reminder",number,recipient.id,int(time.time()))
+                        if not attempt:
+                            raise ValueError("Напоминание уже отправлялось недавно.")
+                        try:
+                            await recipient.send(f"Напоминание о сборе «{latest['title']}» · <t:{latest['starts']}:F>",
+                                                 allowed_mentions=QUIET)
+                        except discord.Forbidden:
+                            raise ValueError("Участник не принимает личные сообщения от бота.") from None
                         await bot.call("audit", latest["guild"], number, confirmed.user.id, f"Личное напоминание · {chosen[0]}")
                     bot.dirty.add(number)
                 await reply(confirmed, "Действие выполнено.")
@@ -590,6 +610,7 @@ async def member_action_panel(bot,interaction,number,action,page=0,query=""):
         if (current.guild_id,current.user.id)!=scope:
             raise ValueError("Откройте собственное меню управления.")
         await bot.checked_event(current,number,manage=True)
+    page=max(0,min(page,(len(people)-1)//20))
     visible=people[page*20:(page+1)*20]
     if visible:
         select=discord.ui.Select(placeholder="Участник",
@@ -604,7 +625,7 @@ async def member_action_panel(bot,interaction,number,action,page=0,query=""):
             elif not await bot.call("leave",number,identifier,scope[1]):
                 raise ValueError("Игрок уже покинул состав.")
             bot.dirty.add(number)
-            await show_event(bot,current,number)
+            await member_action_panel(bot,current,number,action,page,query)
         select.callback=apply
         view.add_item(select)
     def turn(target):

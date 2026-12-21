@@ -1,5 +1,7 @@
 """One public Discord summary per server with private member actions."""
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import discord
 
@@ -18,8 +20,10 @@ def kills_text(count):
 
 
 async def hub_embed(bot,guild):
-    from .statistics_rc4 import period_bounds
-    start,end = await period_bounds(bot,guild.id,7)
+    zone=ZoneInfo((await bot.call("settings",guild.id))["zone"])
+    from .statistics_rc4 import week_bounds
+    week_start,end=week_bounds(datetime.now(zone))
+    start=max(week_start,await bot.call("statistics_period",guild.id))
     people = await bot.call("directory",guild.id)
     summary = await bot.call("capt_statistics",guild.id,start,end)
     upcoming = await bot.call("hub_events",guild.id,int(time.time()))
@@ -46,8 +50,8 @@ async def hub_embed(bot,guild):
 
 def hub_view(bot, *, persistent=True, context=None):
     view=SafeView(timeout=None if persistent else 900)
-    for name,title in (("stats","Моя статистика"),("paid","Мои выплаты"),("events","Мероприятия"),
-                       ("top","Топ игроков"),("family","Состав семьи")):
+    for index,(name,title) in enumerate((("stats","Моя статистика"),("paid","Мои выплаты"),("events","Мероприятия"),
+                       ("top","Топ игроков"),("family","Состав семьи"),("profile","Мой профиль"))):
         async def action(interaction,name=name):
             from .service_discord import validate_panel
             from .statistics_rc4 import profile,rating
@@ -64,23 +68,21 @@ def hub_view(bot, *, persistent=True, context=None):
             if name=="paid":
                 from .personal_finance import show_payments
                 return await show_payments(bot,interaction,guild,actor)
-            people=await bot.call("directory",guild)
-            if name=="events":
-                result=events_text(await bot.call("hub_events",guild,int(time.time())))
-            else:
-                names=[discord.utils.escape_markdown(row["nickname"] or row["name"])[:65] for row in people[:30]]
-                result=f"Участников: {len(people)}\n"+"\n".join(names)
-                if len(people)>30:
-                    result+="\nПервые 30 по алфавиту."
-            title_map={"events":"МЕРОПРИЯТИЯ","family":"СОСТАВ СЕМЬИ"}
+            if name=="family":
+                from .personnel_discord import family_directory
+                return await family_directory(bot,interaction,(guild,actor))
+            if name=="profile":
+                from .personnel_discord import personal_profile
+                return await personal_profile(bot,interaction,(guild,actor))
+            result=events_text(await bot.call("hub_events",guild,int(time.time())))
             back_view=SafeView(timeout=900)
             async def back(current):
                 if (current.guild_id,current.user.id)!=(guild,actor):
                     raise ValueError("Откройте собственное меню.")
                 await hub_private(bot,current,guild,actor)
             add_button(back_view,"Назад",back)
-            await wizard_reply(interaction,None,back_view,embed=card(title_map[name],result))
-        add_button(view,title,action,custom_id=f"cramer:hub:{name}" if persistent else None)
+            await wizard_reply(interaction,None,back_view,embed=card("МЕРОПРИЯТИЯ",result))
+        add_button(view,title,action,custom_id=f"cramer:hub:{name}" if persistent else None,row=index//3)
     return view
 
 

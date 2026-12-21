@@ -66,7 +66,7 @@ class RC10Tests(unittest.TestCase):
             async with FamilyBot(restarted) as bot:
                 payload=await bot.presentation(restarted.event(event))
                 embed=payload["embed"]
-                self.assertEqual(payload["content"],"🛑 ЗАВЕРШЁН")
+                self.assertEqual(payload["content"],"Завершён")
                 self.assertIsNone(payload["view"])
                 self.assertIn("Доступ для",embed.description)
                 self.assertIn("Итоговый состав (2/30)",embed.description)
@@ -105,7 +105,9 @@ class RC10Tests(unittest.TestCase):
         first=export("first")
         self.assertEqual(len(self.db.personal_finances(100,7)),2)
         self.db.capt_sheet_action(100,7,"cancel",sheet=first["id"])
-        self.assertEqual(len(self.db.personal_finances(100,7)),2)
+        rows=self.db.personal_finances(100,7)
+        self.assertEqual(sum(not row["invalid"] for row in rows),2)
+        self.assertEqual(sum(row["invalid"] for row in rows),1)
         second=export("second")
         self.db.capt_sheet_action(100,7,"pay",sheet=second["id"])
         self.db.settlement_action(100,7,statement["id"],"pay")
@@ -115,7 +117,7 @@ class RC10Tests(unittest.TestCase):
         self.db.payout_action(100,7,"pay",number=payout["id"])
         rows=self.db.personal_finances(100,7)
         self.assertEqual(sum(row["amount"] for row in rows if row["paid"]),550000)
-        self.assertEqual(len(rows),3)
+        self.assertEqual(sum(not row["invalid"] for row in rows),3)
         self.assertEqual(self.db.personal_finances(100,8),[])
 
     def test_hub_compact_order_and_private_finance_controls(self):
@@ -132,7 +134,7 @@ class RC10Tests(unittest.TestCase):
                 self.assertEqual(embed.fields[2].value,"**50%**")
                 self.assertNotIn("онлайн",str(embed.to_dict()).lower())
                 view=hub_view(bot)
-                self.assertEqual([b.label for b in view.children],["Моя статистика","Мои выплаты","Мероприятия","Топ игроков","Состав семьи"])
+                self.assertEqual([b.label for b in view.children],["Моя статистика","Мои выплаты","Мероприятия","Топ игроков","Состав семьи","Мой профиль"])
                 def open_action():
                     caller=Interaction(guild,Obj(id=7))
                     caller.channel_id=102
@@ -143,10 +145,16 @@ class RC10Tests(unittest.TestCase):
                     await view.children[3].callback(open_action())
                     self.assertEqual(profile.call_args.args[3:5],(7,7))
                     self.assertEqual(ranking.call_args.kwargs["metric"],"kills")
-                for index in (2,4):
+                for index in (2,):
                     interaction=open_action()
                     await view.children[index].callback(interaction)
                     self.assertTrue(interaction.response.send_message.call_args.kwargs["ephemeral"])
+                with (patch("majestic.personnel_discord.family_directory",new_callable=AsyncMock) as directory,
+                      patch("majestic.personnel_discord.personal_profile",new_callable=AsyncMock) as own):
+                    await view.children[4].callback(open_action())
+                    await view.children[5].callback(open_action())
+                    self.assertEqual(directory.call_args.args[2],(100,7))
+                    self.assertEqual(own.call_args.args[2],(100,7))
                 caller=Interaction(guild,Obj(id=7))
                 caller.channel_id=102
                 await view.children[1].callback(caller)
@@ -155,7 +163,7 @@ class RC10Tests(unittest.TestCase):
                 self.assertEqual(payload["embed"].title,"CRAMER | МОИ ВЫПЛАТЫ")
                 self.assertIn("100 000 $",payload["embed"].fields[0].value)
                 paid=payload["view"]
-                self.assertEqual(len(paid.children),4)
+                self.assertEqual(len(paid.children),5)
                 with self.assertRaisesRegex(ValueError,"собственный"):
                     await paid.children[0].callback(Interaction(guild,Obj(id=8)))
         asyncio.run(run())

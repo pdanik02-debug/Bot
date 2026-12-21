@@ -114,9 +114,11 @@ from .family_hub_data import FamilyHubData
 from .reset_rc6 import FullStatisticsReset
 from .rc7_data import DiscordRC7Data
 from .finance_admin import FinanceAdministration
+from .personnel import Personnel
+from .publications import Publications
 
 
-class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data, StatisticsAdmin, FamilyHubData, FullStatisticsReset, DiscordRC7Data, FinanceAdministration):
+class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data, StatisticsAdmin, FamilyHubData, FullStatisticsReset, DiscordRC7Data, FinanceAdministration, Personnel, Publications):
     def __init__(self, path):
         self.path = path
         self.migrate()
@@ -131,6 +133,8 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
         self.migrate_rc5_statistics()
         self.migrate_rc6()
         self.migrate_rc7()
+        self.migrate_personnel()
+        self.migrate_publications()
         with self.db() as db:
             db.execute("""INSERT OR IGNORE INTO checkins(event,member,method,stamp)
                 SELECT e.id,s.member,'attendance',s.registered_at FROM signups s
@@ -156,6 +160,9 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
             row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
             data = json.loads(row[0]) if row else {}
             settings = DEFAULTS | {"reminders_enabled": "intervals" in data} | data
+            promotion = self._rc11_config(db,guild,"promotion")
+            if promotion["enabled"]:
+                settings["personnel_duties"] = {name:promotion[name] for name in ("caller","recruiter")}
             channels = dict(settings["channels"])
             for key in ("public", "capt", "control", "voice", "capt_voice", "history", "stats", "dashboard", "audit"):
                 if key in channels:
