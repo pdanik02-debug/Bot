@@ -233,7 +233,8 @@ class RC12Actions:
             number=data["id"]
             async with self.bot.event_lock(("publication",guild.id,number)):
                 record=await self.bot.call("publication",guild.id,number)
-                await publication_channel(guild,actor,config,record["channel"],card=record["content"]["kind"]=="embed")
+                fields=data["content"] if action=="edit" else record["content"]
+                await publication_channel(guild,actor,config,record["channel"],card=fields["kind"]=="embed")
                 row=await self.bot.call("publication_mutation",guild.id,number,actor.id,data["revision"],
                                         data["content"] if action=="edit" else None)
                 result=await deliver_publication(self.bot,guild,row)

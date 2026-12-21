@@ -258,7 +258,7 @@ class RC12Pages:
             self.rc12_compose.pop("file",None)
             media.setText("Не выбрано")
 
-        def submit():
+        def submit(publish=False):
             try:
                 target=selected(channel)
                 if not target:
@@ -284,6 +284,9 @@ class RC12Pages:
                 if self.rc12_compose.get("digest")!=digest:
                     self.rc12_compose["digest"]=digest
                     self.rc12_compose["operation"]=uuid4().hex
+                if not publish:
+                    status.setText("Предпросмотр получен. Сообщение ещё не отправлено.")
+                    return
                 guild=self.current_guild()
                 if not self.confirm_dialog("Опубликовать сообщение",f"Отправить предпросмотр в #{payload['name']}?"):
                     status.setText("Предпросмотр получен. Сообщение ещё не отправлено.")
@@ -299,9 +302,16 @@ class RC12Pages:
                 self.rc12_request("rc12-publications",lambda worker,g:worker.rc12_publication(g,"send",data,file=attachment),sent,status)
             self.rc12_request("rc12-publications",lambda worker,g:worker.rc12_publication(g,"preview",data,file=attachment),verified,status)
 
-        actions(self,fields,[("Обновить каналы",load),("Добавить изображение",attach),("Убрать изображение",detach),
-                            ("Предпросмотр и публикация",submit)])
+        management=QHBoxLayout()
+        for text,callback in (("Обновить каналы",load),("Изображение",attach),("Убрать изображение",detach)):
+            management.addWidget(self.button(text,callback))
+        fields.addLayout(management)
         fields.addWidget(status)
+        controls=QHBoxLayout()
+        controls.addStretch()
+        controls.addWidget(self.button("Предпросмотр",submit))
+        controls.addWidget(self.button("Опубликовать",lambda:submit(True),True))
+        fields.addLayout(controls)
         box=panel(self.bodies["История публикаций"],"История публикаций Discord")
         query=QLineEdit(placeholderText="Заголовок или текст")
         box.addWidget(query)
@@ -339,6 +349,7 @@ class RC12Pages:
             if position<0:
                 return caption_history.setText("Выберите публикацию.")
             record=state["rows"][position]
+            guild=self.current_guild()
             source=dict(id=record["id"],revision=record["revision"])
             if action=="delete":
                 if not self.confirm_dialog("Удалить публикацию","Удалить исходное сообщение Discord?"):
@@ -357,6 +368,8 @@ class RC12Pages:
             else:
                 if record["message"]:
                     QDesktopServices.openUrl(QUrl(f"https://discord.com/channels/{self.current_guild()}/{record['channel']}/{record['message']}"))
+                return
+            if self.current_guild()!=guild:
                 return
             def done(saved):
                 prefix={"published":"Изменения сохранены.","deleted":"Сообщение удалено.","missing":"Исходное сообщение отсутствует."}

@@ -175,6 +175,16 @@ class RC12Windows(unittest.TestCase):
             self.assertEqual(form["message"].toPlainText(),"Только для 11")
             window.server.setCurrentIndex(window.server.findData(22))
             self.assertEqual(form["message"].toPlainText(),"Только для 22")
+            for query,route in (
+                ("лог входов",("Discord","Журналы")),
+                ("рекрутер",("Рекрутинг","Рекрутеры")),
+                ("выплата",("Финансы","Ведомости")),
+                ("войс",("Discord","Голосовые")),
+                ("бронежилеты",("Правила семьи","Взыскания и ресурсы")),
+            ):
+                window.global_search.setText(query)
+                window.find_page()
+                self.assertEqual((window.rc12_section,window.rc12_tab),route)
             window.timer.stop()
             window.hide()
 
@@ -202,6 +212,30 @@ class RC12Async(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(publication_filter(guild,channel,actor,config|{"policy":"all"}))
         channel.guild=Obj(id=20)
         self.assertFalse(publication_filter(guild,channel,actor,config|{"policy":"all"}))
+
+    async def test_g01_target_inventory_has_more_than_25_with_category_and_exact_id(self):
+        service=RC12Actions()
+        service.bot=self.bot
+        actor=Obj(id=90)
+        guild=Obj(id=10,me=Obj(id=2),fetch_roles=AsyncMock(return_value=[]))
+        permitted=Obj(view_channel=True,send_messages=True)
+        category=Mock(spec=discord.CategoryChannel)
+        category.id,category.name=99,"Два одинаковых названия"
+        channels=[]
+        for index in range(55):
+            channel=Mock(spec=discord.TextChannel)
+            channel.id,channel.name,channel.category_id,channel.guild=100+index,"новости",99,guild
+            channel.permissions_for.return_value=permitted
+            channels.append(channel)
+        guild.fetch_channels=AsyncMock(return_value=[category,*channels])
+        configuration={"panel":152,"audit":153,"destinations":[],"mentions":[],"policy":"all"}
+        service._rc12_publisher=AsyncMock(return_value=(guild,actor,configuration))
+        result=await service.rc12_publication_targets(10)
+        ids={row["id"] for row in result["channels"]}
+        self.assertEqual(len(ids),53)
+        self.assertIn(154,ids)
+        self.assertNotIn(152,ids)
+        self.assertTrue(all(row["category"]==category.name for row in result["channels"]))
 
     async def test_g25_g27_hub_reflects_saved_catalog_only(self):
         self.store.save_people_config(10,90,"promotion",promotion_settings(),0)
