@@ -88,7 +88,10 @@ class QuestionBuilder(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         header = QHBoxLayout()
-        header.addWidget(label("Конструктор анкеты", "title"), 1)
+        if preview_layout is None:
+            header.addWidget(label("Конструктор анкеты", "title"), 1)
+        else:
+            header.addStretch()
         self.count = label("", "muted")
         header.addWidget(self.count)
         layout.addLayout(header)
@@ -102,7 +105,7 @@ class QuestionBuilder(QWidget):
         self.add_question.setStyleSheet("QPushButton { border: 1px dashed #ff5365; padding: 10px; }")
         questions_layout.addWidget(self.add_question)
         if preview_layout is not None:
-            self.question_scroll.setMinimumHeight(340)
+            self.question_scroll.setMinimumHeight(250)
             self.preview=preview_layout
             self.settings_form=settings_form
             layout.addWidget(questions_tab)
@@ -160,9 +163,10 @@ class QuestionBuilder(QWidget):
             top.addWidget(status, alignment=Qt.AlignmentFlag.AlignTop)
             box.addLayout(top)
             meta = label(ANSWER_TYPES[question["type"]], "muted")
-            box.addWidget(meta)
             actions = QHBoxLayout()
-            actions.addWidget(self.window.button("Редактировать", lambda q=question: self.edit(q)), 1)
+            (top if self.inline_preview else box).addWidget(meta)
+            actions.addWidget(self.window.button("Изменить" if self.inline_preview else "Редактировать",
+                                                 lambda q=question: self.edit(q)), 1)
             handle = DragHandle()
             handle.key = question["id"]
             handle.setText("⠿")
@@ -178,14 +182,22 @@ class QuestionBuilder(QWidget):
                 down.setAccessibleName("Переместить вопрос вниз")
                 up.setEnabled(number>1)
                 down.setEnabled(number<len(self.questions))
+                up.setFixedWidth(30)
+                down.setFixedWidth(30)
                 actions.addWidget(up)
                 actions.addWidget(down)
-            remove = self.window.button("Удалить", lambda q=question: self.remove(q))
+            remove = self.window.button("×" if self.inline_preview else "Удалить", lambda q=question: self.remove(q))
+            remove.setAccessibleName("Удалить вопрос")
+            if self.inline_preview:
+                remove.setFixedWidth(30)
             remove.setEnabled(question["id"] not in IDENTITY_KEYS)
             if not remove.isEnabled():
                 remove.setToolTip("Ключ используется ботом при обработке заявки")
             actions.addWidget(remove)
-            box.addLayout(actions)
+            if self.inline_preview:
+                top.addLayout(actions)
+            else:
+                box.addLayout(actions)
             self.list.cards.addWidget(card)
         self.add_question.setEnabled(len(self.questions) < 25)
         self.list.cards.addStretch()

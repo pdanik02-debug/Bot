@@ -284,6 +284,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         menu.addWidget(self.rc12_server_hint)
         self.server = self.combo([])
         self.server.setAccessibleName("Сервер Discord")
+        self.rc12_server_menu=menu
         menu.addWidget(self.server)
         self.server.currentIndexChanged.connect(self.select_server)
         self.nav = QListWidget()
@@ -321,6 +322,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         topbar.setObjectName("topbar")
         topbar.setFixedHeight(54)
         top_layout = QHBoxLayout(topbar)
+        self.rc12_top_layout=top_layout
         top_layout.setContentsMargins(18, 9, 20, 9)
         top_layout.setSpacing(12)
         self.global_search = QLineEdit()
@@ -1960,7 +1962,12 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             box.addWidget(label("Засчитанных посещений пока нет.", "muted"))
         box.addWidget(self.button("Вся история", lambda: self.profile_history(player)))
         paid=self.store.personal_paid(player["guild"],player["member"])
-        summary=history_columns.add("Подтверждённые выплаты", 2)
+        summary=history_columns.add("История изменений", 2)
+        for entry in self.store.family_history(player["guild"],player["member"])[:4]:
+            action=entry["action"].removeprefix(f"Участник {player['member']} · ")
+            summary.addWidget(label(f"{self.local_date(entry['stamp']):%d.%m.%Y %H:%M} · {action}","muted"))
+        summary.addWidget(self.button("Весь журнал",lambda:self.family_log_dialog(player)))
+        summary.addWidget(label("Подтверждённые выплаты","title"))
         for caption,total in zip(("Мероприятия","Капты","Самостоятельные выплаты"),paid):
             summary.addWidget(label(f"{caption} · {total:,} $".replace(","," "),"muted"))
         if player["synced"]:
@@ -3971,7 +3978,10 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             baseline=values()
         if area:
             area.guard(lambda:values()!=baseline,save)
-        if box is not None:
+        if area is not None:
+            self.rc12_footer(("Отменить",self.rc12_reload_area,False),("Сохранить настройки",save,True))
+            form.addRow(status)
+        elif box is not None:
             form.addRow(self.button("Сохранить",save,True))
             form.addRow(status)
         elif self.accept(dialog,form):
@@ -4105,26 +4115,48 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 return
             self.warn("Выберите сервер в разделе «Каналы и права».")
             return
-        dialog, form = self.form_dialog("Время и уведомления") if box is None else (None,self.inline_form(box))
+        dialog=None
+        if area is None:
+            dialog,form=self.form_dialog("Время и уведомления") if box is None else (None,self.inline_form(box))
+            notification_form=registration_form=finish_form=form
+        else:
+            from .rc12_workspace import Columns,form_for
+            columns=Columns(box)
+            if group=="Мероприятия":
+                left=columns.add("Регистрация",3)
+                form=registration_form=form_for(left)
+                right=columns.add("Завершение",2)
+                finish_form=form_for(right)
+                right.addWidget(label("Как работает таймер","title"))
+                right.addWidget(label("Таймер запускается после закрытия записи. Повторное открытие отменяет таймер.","muted"))
+                notification_form=None
+            else:
+                form=notification_form=form_for(columns.add("Время и уведомления",3))
+                check=columns.add("Проверка",2)
+                check.addWidget(label("Интервалы считаются в минутах до начала мероприятия.","muted"))
+                registration_form=finish_form=None
         current = self.store.settings(guild)
         zone = QLineEdit(current["zone"])
         intervals = QLineEdit(", ".join(map(str, current["intervals"])))
         test = QCheckBox("Тестовый режим")
         test.setChecked(current["test"])
-        form.addRow("Часовой пояс IANA", zone)
         reminders = QCheckBox("Личные уведомления Discord")
         reminders.setChecked(current.get("private_reminders_enabled", False))
-        form.addRow(reminders)
-        form.addRow("Напоминания, минут", intervals)
-        form.addRow(test)
+        if notification_form is not None:
+            notification_form.addRow("Часовой пояс IANA", zone)
+            notification_form.addRow(reminders)
+            notification_form.addRow("Напоминания, минут", intervals)
+            notification_form.addRow(test)
         automatic = QCheckBox("Закрывать регистрацию автоматически")
         automatic.setChecked(current["auto_registration_close"])
-        form.addRow(automatic)
+        if registration_form is not None:
+            registration_form.addRow(automatic)
         finish = {}
         for kind, caption in (("regular", "Автозавершение сборов"), ("capt", "Автозавершение каптов")):
             option = QCheckBox(caption)
             option.setChecked(current.get("auto_finish_" + kind, False))
-            form.addRow(option)
+            if finish_form is not None:
+                finish_form.addRow(option)
             finish["auto_finish_" + kind] = option
         timing = {}
         for key, title in (("registration_close_before", "Закрыть регистрацию за, мин"),):
@@ -4132,14 +4164,8 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             spin.setRange(0, 1440)
             spin.setValue(current[key])
             timing[key] = spin
-            form.addRow(title, spin)
-        if group=="Мероприятия":
-            for widget in (zone,reminders,intervals,test):
-                form.setRowVisible(widget,False)
-            form.addRow(label("Таймер запускается после закрытия записи. Повторное открытие отменяет таймер.","muted"))
-        elif group=="Напоминания":
-            for widget in (automatic,*finish.values(),*timing.values()):
-                form.setRowVisible(widget,False)
+            if registration_form is not None:
+                registration_form.addRow(title, spin)
         status=label("","muted")
         def values():
             return (zone.text(),intervals.text(),reminders.isChecked(),test.isChecked(),automatic.isChecked(),
@@ -4151,10 +4177,12 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 status.setText("Выбран другой сервер. Откройте этот раздел заново.")
                 return
             try:
-                ZoneInfo(zone.text().strip())
-                numbers = sorted({int(value) for value in intervals.text().split(",")}, reverse=True)
-                if len(numbers)>20 or any(not 0<=value<=10080 for value in numbers):
-                    raise ValueError()
+                numbers=current["intervals"]
+                if notification_form is not None:
+                    ZoneInfo(zone.text().strip())
+                    numbers = sorted({int(value) for value in intervals.text().split(",")}, reverse=True)
+                    if len(numbers)>20 or any(not 0<=value<=10080 for value in numbers):
+                        raise ValueError()
             except (ValueError, KeyError):
                 error="Укажите часовой пояс IANA и до 20 интервалов от 0 до 10080 минут."
                 status.setText(error) if box is not None else self.warn(error)
@@ -4171,7 +4199,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             submitted=values()
             def saved(_):
                 nonlocal baseline
-                self.settings_status.setText("Часовой пояс и напоминания сохранены.")
+                self.settings_status.setText("Настройки автоматизации сохранены.")
                 from shiboken6 import isValid
                 baseline=submitted
                 if box is not None and guild==self.current_guild() and isValid(status) and (area is None or area.active):
@@ -4180,7 +4208,10 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             self.store_write(lambda:self.store.update_settings(guild,**options),saved)
         if area:
             area.guard(lambda:values()!=baseline,save)
-        if box is not None:
+        if area is not None:
+            self.rc12_footer(("Отменить",self.rc12_reload_area,False),("Сохранить настройки",save,True))
+            (check if group=="Напоминания" else right).addWidget(status)
+        elif box is not None:
             form.addRow(self.button("Сохранить",save,True))
             form.addRow(status)
         elif self.accept(dialog,form):

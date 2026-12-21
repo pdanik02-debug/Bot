@@ -1,4 +1,5 @@
 """Exercise the Rev2 workspace against isolated SQLite data and a native Qt event loop."""
+from datetime import date, datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -13,7 +14,7 @@ from majestic.question_builder import QuestionBuilder
 from majestic.rc12_navigation import SECTIONS
 from majestic.store import Store
 from majestic.ui import GarpiWindow, PAGES
-from majestic.widgets import MultiChoice
+from majestic.widgets import MultiChoice, PageDateTimeEdit
 
 
 class RC12WorkspaceAcceptance(TestCase):
@@ -114,6 +115,22 @@ class RC12WorkspaceAcceptance(TestCase):
         self.in_dialog("Запустить проверку", lambda dialog: QTest.keyClick(dialog, Qt.Key.Key_Escape),
                        lambda: self.assertFalse(self.window.confirm_dialog("Запустить проверку", "Проверить отмену?")))
 
+    def test_a05_navigation_geometry_and_active_icon_after_restart(self):
+        self.window.toggle_rc12_sidebar()
+        self.window.resize(780,520)
+        self.assertTrue(self.window.rc12_collapsed)
+        self.assertFalse(self.window.nav.currentItem().icon().isNull())
+        self.assertTrue(self.window.server.isVisible())
+        self.window.close()
+        self.window.preferences.sync()
+        reopened=GarpiWindow(self.db,self.root,smoke=True)
+        reopened.timer.stop()
+        self.addCleanup(reopened.deleteLater)
+        self.addCleanup(reopened.hide)
+        self.assertTrue(reopened.rc12_collapsed)
+        self.assertEqual((reopened.width(),reopened.height()),(780,520))
+        self.assertFalse(reopened.nav.currentItem().icon().isNull())
+
     def test_a10_e08_automation_draft_stays_then_persists_per_server(self):
         page = self.route("Автоматизация", "Напоминания")
         interval = next(widget for widget in page.findChildren(QLineEdit) if widget.text() == "60, 30, 15, 5, 0")
@@ -122,7 +139,7 @@ class RC12WorkspaceAcceptance(TestCase):
                        lambda: self.window.open_rc12_route("Обзор"))
         self.assertEqual(self.window.rc12_tab, "Напоминания")
         self.assertEqual(interval.text(), "45, 0")
-        self.click(page, "Сохранить")
+        self.click(self.window, "Сохранить настройки")
         self.assertEqual(Store(self.db.path).settings(11)["intervals"], [45, 0])
         self.assertEqual(self.db.settings(22)["intervals"], [60, 30, 15, 5, 0])
         interval.setText("13")
@@ -130,6 +147,31 @@ class RC12WorkspaceAcceptance(TestCase):
                        lambda: self.window.open_rc12_route("Обзор"))
         self.assertEqual(self.window.rc12_section, "Обзор")
         self.assertEqual(self.db.settings(11)["intervals"], [45, 0])
+
+    def test_b04_b05_selected_day_utc_midnight_and_preview_without_publication(self):
+        class Frozen(datetime):
+            @classmethod
+            def now(cls,tz=None):
+                moment=cls(2030,1,2,23,58,tzinfo=timezone.utc)
+                return moment.astimezone(tz) if tz is not None else moment.replace(tzinfo=None)
+
+        self.db.update_settings(11,zone="UTC")
+        with patch("datetime.datetime",Frozen):
+            self.window.event_form({"event_type":"regular","title":"Проверка предпросмотра","roles":[30]},day=date(2030,1,5))
+            editor=self.window.stack.currentWidget()
+            clock=editor.findChild(PageDateTimeEdit)
+            self.assertEqual(clock.date().toPython(),date(2030,1,5))
+            for amount in (5,10,15,30):
+                self.click(editor,f"+{amount} мин")
+                self.assertEqual(clock.date().toPython(),date(2030,1,3))
+                self.assertEqual((clock.time().hour(),clock.time().minute()),(0,amount-2))
+            self.click(self.window,"Предпросмотр")
+        captions=[field.text() for field in editor.findChildren(QLabel) if field.isVisible()]
+        self.assertTrue(any("Проверка предпросмотра" in line for line in captions),captions)
+        self.assertTrue(any("CRAMER" in line for line in captions),captions)
+        self.assertFalse(self.db.event_cards(11))
+        self.window.rc12_editor["timer"].stop()
+        self.window.rc12_editor=None
 
     def test_g16_closed_rank_rule_crud_and_persisted_order(self):
         window = self.window

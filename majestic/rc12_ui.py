@@ -1167,7 +1167,7 @@ class RC12Pages:
             right.addWidget(self.button("Владелец Cramer",self.system_owner_dialog))
             return
         if target=="Автоматизация RC12":
-            return self.reminder_settings(panel(area.layout_box,tab),tab,area=area)
+            return self.reminder_settings(area.layout_box,tab,area=area)
         if target=="Операции с данными":
             if tab=="Копии":
                 columns=Columns(area.layout_box)
@@ -1229,8 +1229,20 @@ class RC12Pages:
         collapsed=self.rc12_collapsed or self.width()<800
         size=64 if collapsed else 182 if self.width()<1070 else 202 if self.width()<1280 else 228
         self.main_sidebar.setFixedWidth(size)
-        for widget in (self.rc12_brand,self.rc12_server_hint,self.server,self.rc12_connection_label,self.rc12_owner_label):
+        for widget in (self.rc12_brand,self.rc12_server_hint,self.rc12_connection_label,self.rc12_owner_label):
             widget.setVisible(not collapsed)
+        in_topbar=self.rc12_top_layout.indexOf(self.server)>=0
+        if collapsed and not in_topbar:
+            self.rc12_server_menu.removeWidget(self.server)
+            self.rc12_top_layout.insertWidget(1,self.server)
+            self.server.setMaximumWidth(150)
+            self.server.show()
+        elif not collapsed and in_topbar:
+            self.rc12_top_layout.removeWidget(self.server)
+            self.rc12_server_menu.insertWidget(2,self.server)
+            self.server.setMaximumWidth(16777215)
+            self.server.show()
+        self.rc12_breadcrumb.setVisible(not collapsed or self.width()>690)
         for group,heading in self.rc12_nav_labels:
             heading.setHidden(collapsed)
         for index,section in enumerate(SECTIONS):
@@ -1371,10 +1383,19 @@ class RC12Pages:
             shortcut.addWidget(self.button(f"+{minutes} мин",lambda minutes=minutes:set_time(
                 (datetime.now(timezone.utc)+timedelta(minutes=minutes,seconds=59)).astimezone(zone))))
         form.insertRow(3,shortcut)
+        material=QWidget()
+        material_box=QVBoxLayout(material)
+        material_box.setContentsMargins(12,9,12,12)
+        preview.addWidget(material)
+        material_box.addWidget(label("Cramer Helper · БОТ","muted"))
         sample=note()
-        preview.addWidget(sample)
-        preview_buttons=note()
-        preview.addWidget(preview_buttons)
+        sample.setObjectName("title")
+        details_preview=note()
+        material_box.addWidget(sample)
+        material_box.addWidget(details_preview)
+        preview_buttons=QGridLayout()
+        preview.addLayout(preview_buttons)
+        shown_buttons=()
         check_box=panel(right,"Проверка перед публикацией")
         status=note("Проверьте дату, канал и доступ участников.")
         check_box.addWidget(status)
@@ -1421,13 +1442,17 @@ class RC12Pages:
             return details
 
         def draw():
+            nonlocal shown_buttons
             try:
                 details=fields_snapshot()
             except ValueError:
                 details=None
             if details is None:
                 sample.setText("Введите название и время мероприятия.")
-                preview_buttons.clear()
+                details_preview.clear()
+                if shown_buttons:
+                    clear(preview_buttons)
+                    shown_buttons=()
                 return
             row={"id":event or 0,"organizer":owner,"state":"active"}|original|details
             config={"closed":False,"rc4_finish_minutes":details.get("finish_minutes",5)}|dict(existing)|details
@@ -1440,10 +1465,22 @@ class RC12Pages:
                 payload["description"]=display(payload["description"])
             for field in payload.get("fields", ()):
                 field["value"]=display(field["value"])
-            embed_preview(sample,payload)
+            sample.setText(payload.get("title",""))
+            lines=[payload.get("description",""),*(f"{item['name']}\n{item['value']}" for item in payload.get("fields",()))]
+            details_preview.setText("\n\n".join(part.replace("**","") for part in lines if part))
+            material.setStyleSheet(f"border-left: 4px solid #{payload.get('color',0xc52d46):06x};")
+            for child in material.findChildren(QLabel):
+                child.setStyleSheet("border: none;")
             buttons=publication_buttons(kind,theme,modern=details["event_type"] if config.get("rc4_finish_minutes") else None,
                                         capture=details["event_type"]=="capt")
-            preview_buttons.setText("   ".join(button[1] for button in buttons))
+            captions=tuple(button[1] for button in buttons)
+            if captions!=shown_buttons:
+                clear(preview_buttons)
+                shown_buttons=captions
+                for index,caption in enumerate(captions):
+                    button=self.button(caption,lambda:None)
+                    button.setEnabled(False)
+                    preview_buttons.addWidget(button,index//2,index%2)
         from PySide6.QtCore import QTimer
         ticker=QTimer(columns,interval=200)
         ticker.timeout.connect(draw)

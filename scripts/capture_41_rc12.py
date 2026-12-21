@@ -92,7 +92,7 @@ def capture(folder,width,height):
                     return
                 screen=dialog.screen().availableGeometry()
                 size=dialog.frameGeometry().size()
-                visible=[button for button in dialog.findChildren(QPushButton) if button.isVisible()]
+                visible=[button for button in dialog.findChildren(QPushButton) if not button.visibleRegion().isEmpty()]
                 actions=[button.text() for button in visible]
                 inside=all(dialog.rect().contains(button.mapTo(dialog,button.rect().bottomRight()))
                            for button in visible)

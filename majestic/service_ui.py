@@ -45,13 +45,21 @@ class ServicePages(RecruitmentPages):
         elif section=="questions":
             host=area
             columns=Columns(area.layout_box)
-            questions=columns.add("Вопросы анкеты",3)
-            right=columns.add("Оформление набора",2)
-            form=form_for(right)
+            left=columns.add("",3)
+            right=columns.add("Предпросмотр",2)
+            questions=QVBoxLayout()
+            left.addWidget(label("Вопросы анкеты","title"))
+            left.addLayout(questions)
+            left.addWidget(label("Оформление набора","title"))
+            form=form_for(left)
             shortcuts=QHBoxLayout()
             for title, page, tab in (("Каналы набора","Discord","Каналы"),("Роли рекрутинга","Роли и права","Полномочия")):
                 shortcuts.addWidget(self.button(title,lambda s=page,t=tab:self.open_rc12_route(s,t)))
-            right.addLayout(shortcuts)
+            left.addLayout(shortcuts)
+            panel_preview=label("","card")
+            panel_preview.setTextFormat(Qt.TextFormat.PlainText)
+            panel_preview.setWordWrap(True)
+            right.addWidget(panel_preview)
             preview=QVBoxLayout()
             right.addLayout(preview)
             builder=QuestionBuilder(self,options.get("questions",QUESTIONS),preview_layout=preview,settings_form=form)
@@ -133,6 +141,17 @@ class ServicePages(RecruitmentPages):
             accent = QLineEdit(options.get("color", "#ff5365"))
             accent.setMaxLength(7)
             form.addRow("Акцент карточки", accent)
+            if section=="questions" and area is not None:
+                from .service_discord import service_embed
+                from .rc12_ui import embed_preview
+                def refresh_preview():
+                    color=accent.text().strip()
+                    safe_color=color if re.fullmatch(r"#[0-9A-Fa-f]{6}",color) else "#ff5365"
+                    embed=service_embed(kind,options|{"description":description.text(),"color":safe_color})
+                    embed_preview(panel_preview,embed.to_dict())
+                description.textChanged.connect(refresh_preview)
+                accent.textChanged.connect(refresh_preview)
+                refresh_preview()
 
         def snapshot():
             fields = ([(item.currentData(), item.currentText()) for item in pickers.values()],
