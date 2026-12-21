@@ -144,7 +144,7 @@ class FamilyPage:
         rows = [p for p in players if query in f"{member_name(p)} {p['name']} {p['static_id'] or ''} {p['member']} {p['real_name'] or ''}".casefold()
                 and (not selected_role or selected_role in p["role_map"])]
         if (self.rc12_section,self.rc12_tab)==("Состав семьи","Руководство"):
-            leaders={str(role) for role in settings["access"]["lead"] if role!=guild}
+            leaders={str(role) for role in settings["access"].get("lead",[]) if role!=guild}
             rows=[player for player in rows if leaders.intersection(player["role_map"])]
         order = self.family_sort.currentData()
         def sort_key(player):

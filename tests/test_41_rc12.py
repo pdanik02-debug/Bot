@@ -189,6 +189,8 @@ class RC12Windows(unittest.TestCase):
             self.assertEqual(window.stats_event_type.currentData(),"capt")
             window.open_rc12_route("Статистика","Явки")
             self.assertEqual(window.stats_event_type.currentData(),"regular")
+            window.open_rc12_route("Состав семьи","Руководство")
+            self.assertEqual(window.family_table.rowCount(),0)
             window.timer.stop()
             window.hide()
 
