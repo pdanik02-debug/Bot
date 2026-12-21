@@ -182,9 +182,15 @@ async def collect(store):
 def render(screen, result):
     if result.get("modal"):
         title=escape(result["title"])
-        body="".join(f"<p><strong>{escape(widget.get('label',widget.get('component',{}).get('label','Поле')))}</strong>"
-                     "</p><p>________________________________</p>" for widget in result["modal"])
-        content=f"<article><h1>{title}</h1>{body}</article>"
+        widgets=[child for item in result["modal"] for child in item.get("components",[item.get("component",item)])]
+        details=[]
+        for item in widgets:
+            label=escape(item.get("label","Поле"))
+            hint=escape(item.get("placeholder",""))
+            value=escape(item.get("value",""))
+            details.append(f"<p><strong>{label}</strong></p><p>{value or hint or '____________________________'}</p>")
+        content=f"<article><h1>{title}</h1>{''.join(details)}</article>"
+
     else:
         card=result["embed"]
         blocks="".join('<div class="'+("inline" if field["inline"] else "block")+'"><h2>'+markup(field["name"])

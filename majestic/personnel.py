@@ -461,6 +461,14 @@ class Personnel:
             raise ValueError("Взыскание недоступно.")
         return dict(row) | {"terms": json.loads(row["terms"])}
 
+    def discipline_counts(self, guild, member=None):
+        with self.db() as db:
+            result=db.execute("""SELECT count(*) AS active,
+                coalesce(sum((SELECT count(*) FROM rc11_claims c WHERE c.sanction=s.id AND c.state='pending')),0) AS pending
+                FROM rc11_sanctions s WHERE s.guild=? AND (? IS NULL OR s.member=?) AND s.state='active'
+                AND (s.ends IS NULL OR s.ends>?)""",(guild,member,member,int(time.time()))).fetchone()
+            return dict(result)
+
     def sanction(self, guild, number):
         with self.db() as db:
             return self._rc11_sanction(db, guild, number)

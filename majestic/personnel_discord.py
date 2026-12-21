@@ -300,11 +300,18 @@ async def personal_profile(bot, interaction, scope):
     card.set_thumbnail(url=member.display_avatar.url)
     card.add_field(name="Текущий ранг", value=RANKS[progress["rank"]])
     card.add_field(name="Обязанности", value=" / ".join(duties) or "—")
-    card.add_field(name="Блокирующие взыскания", value=str(progress["blocks"]))
+    if progress["blocks"]:
+        card.add_field(name="Активные блокировки",value=str(progress["blocks"]))
     if progress["target"]:
         card.add_field(name="Следующий ранг", value=RANKS[progress["target"]], inline=False)
-        card.add_field(name="Семейные мероприятия", value=(f"{progress['count']}/{progress['required']}"
-            if progress["since"] is not None else "Начало отсчёта не установлено"), inline=False)
+        if progress["required"]:
+            level=progress["count"]
+            total=progress["required"]
+            bar="▰"*min(10,level*10//total)+"▱"*max(0,10-level*10//total)
+            card.add_field(name="Мероприятия с получения ранга",value=(f"{bar}  {level}/{total}"
+                if progress["since"] is not None else "Начало отсчёта не установлено"),inline=False)
+    if not progress["blocks"]:
+        card.add_field(name="Активные блокировки",value="Нет")
     view = SafeView(timeout=900)
 
     async def promote(current):
@@ -395,8 +402,17 @@ async def promotion_profile(bot, interaction, scope, *, status=False):
         if not progress["reason"] and (not current or current["state"] not in ("pending", "sync")):
             show_button(view, "Подать заявку", submit_dialog, primary=True)
         show_button(view, "Моя заявка", own)
+        if progress["blocks"]:
+            from .discipline_discord import my_sanctions
+            show_button(view,"Мои взыскания",lambda current:my_sanctions(bot,current,scope))
     show_button(view, "Назад", back)
-    await wizard_reply(interaction, None, view, embed=embed("МОЯ ЗАЯВКА" if status else "ПОВЫШЕНИЕ", body))
+    card=embed("МОЯ ЗАЯВКА" if status else "ПОВЫШЕНИЕ",body)
+    if status and current:
+        card.add_field(name="Текущий → целевой",value=f"{current['rank']-1} → {current['rank']}")
+        if progress["required"]:
+            card.add_field(name="Мероприятия",value=f"{progress['count']}/{progress['required']}")
+        card.add_field(name="Проверка",value=STATUS[current["state"]])
+    await wizard_reply(interaction,None,view,embed=card)
 
 
 class PromotionButton(discord.ui.DynamicItem[discord.ui.Button], template=r"cramer:p:(?P<key>[a-z]+):(?P<id>[0-9]+)"):

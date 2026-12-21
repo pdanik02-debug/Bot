@@ -2,7 +2,7 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialogButtonBox, QFormLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QFormLayout, QGridLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .personnel import PANELS, RANKS
@@ -56,10 +56,52 @@ def section_field(window, form, name, options, value):
     return combo
 
 
+def _responsive_filter(dialog, callback):
+    from PySide6.QtCore import QObject, QEvent
+
+    class ResizeFilter(QObject):
+        def eventFilter(self, obj, event):
+            if event.type() in (QEvent.Type.Resize,QEvent.Type.Show):
+                callback()
+            return False
+
+    event_filter=ResizeFilter(dialog)
+    dialog.resize_filter=event_filter
+    return event_filter
+
+
 def settings_dialog(window, guild, area, inventory, baseline):
     dialog, form = window.form_dialog(TITLES[area], key=f"rc11-{area}", size=(730,655))
     dialog.setObjectName(f"rc11-{area}")
     form.addRow(text_label(f"Сервер · {inventory.get('name', guild)}   /   Настройки по серверу"))
+    content_scroll=dialog.layout().takeAt(0).widget()
+    header=QLabel(TITLES[area])
+    header.setObjectName("title")
+    dialog.layout().addWidget(header)
+    content=QHBoxLayout()
+    content.setContentsMargins(0,0,0,0)
+    menu=QFrame()
+    menu.setObjectName("card")
+    menu.setMaximumWidth(162)
+    nav=QVBoxLayout(menu)
+    nav.addWidget(text_label("НАСТРОЙКИ"))
+    for key,title in TITLES.items():
+        def switch(section=key):
+            if section==area:
+                return
+            if draft_changed() and not window.confirm_dialog("Несохранённые настройки","Отменить изменения и открыть другой раздел?"):
+                return
+            dialog.next_section=section
+            dialog.reject()
+        button=window.button(title,switch,key==area)
+        nav.addWidget(button)
+    nav.addStretch()
+    content.addWidget(menu)
+    content.addWidget(content_scroll,1)
+    dialog.layout().addLayout(content,1)
+    def responsive():
+        menu.setVisible(dialog.width()>=650)
+    dialog.installEventFilter(_responsive_filter(dialog,responsive))
     roles = list(inventory.get("roles", []))
     channels = [(row[0], "#" + row[1]) for row in inventory.get("channels", ())]
     channel_choices = [(0, "Не выбран"), *channels]
@@ -69,9 +111,23 @@ def settings_dialog(window, guild, area, inventory, baseline):
     thresholds, ranks, templates = {}, {}, []
     if area == "logs":
         heading(form, "Журналы Discord")
-        for key in named:
+        block=QWidget()
+        columns=QGridLayout(block)
+        columns.setContentsMargins(0,0,0,0)
+        for index,key in enumerate(named):
             value = baseline["legacy"].get(key,0) if key in ("membership_log","recruitment_log") else baseline[key]
-            field[key] = section_field(window, form, named[key], channel_choices, value)
+            slot=QVBoxLayout()
+            slot.addWidget(text_label(named[key]))
+            widget=window.combo([(label,identifier) for identifier,label in channel_choices])
+            if widget.findData(value)<0:
+                widget.addItem(f"Недоступно · ID {value}",value)
+            widget.setCurrentIndex(widget.findData(value))
+            slot.addWidget(widget)
+            field[key]=widget
+            columns.addLayout(slot,index//2,index%2)
+        columns.setColumnStretch(0,1)
+        columns.setColumnStretch(1,1)
+        form.addRow(block)
         form.addRow(text_label("Проверьте права бота на просмотр и отправку. Пустое поле отключает доставку."))
     else:
         enabled = QCheckBox({"promotion": "Включить повышение", "discipline": "Включить дисциплину",
@@ -97,9 +153,23 @@ def settings_dialog(window, guild, area, inventory, baseline):
             form.addRow(named["destinations"], field["destinations"])
         if area == "promotion":
             heading(form, "Ранговые роли")
+            mapping=QWidget()
+            table=QGridLayout(mapping)
+            table.setContentsMargins(0,0,0,0)
+            for col,title in enumerate(("Ранг","Название","Discord-роль")):
+                table.addWidget(text_label(title),0,col)
+            table.setColumnStretch(2,1)
             for rank in range(1,10):
-                key = str(rank)
-                ranks[key] = section_field(window,form,f"{rank} · {RANKS[rank]}",role_choices,baseline["ranks"][key])
+                key=str(rank)
+                table.addWidget(QLabel(key),rank,0)
+                table.addWidget(text_label(RANKS[rank]),rank,1)
+                widget=ranks[key]=window.combo([(name,role) for role,name in role_choices])
+                value=baseline["ranks"][key]
+                if widget.findData(value)<0:
+                    widget.addItem(f"Недоступно · ID {value}",value)
+                widget.setCurrentIndex(widget.findData(value))
+                table.addWidget(widget,rank,2)
+            form.addRow(mapping)
             heading(form, "Обязанности и права")
             for key in ("caller", "recruiter"):
                 field[key] = section_field(window,form,named[key],role_choices,baseline[key])
@@ -159,12 +229,16 @@ def settings_dialog(window, guild, area, inventory, baseline):
                                     "только при явной публикации."))
     message = text_label("Изменения ещё не сохранены")
     form.addRow(message)
-    footer = QDialogButtonBox()
-    check = footer.addButton("Проверить",QDialogButtonBox.ButtonRole.ActionRole)
-    cancel = footer.addButton("Отмена",QDialogButtonBox.ButtonRole.RejectRole)
-    save = footer.addButton("Сохранить",QDialogButtonBox.ButtonRole.AcceptRole)
-    save.setObjectName("primary")
-    cancel.clicked.connect(dialog.reject)
+    footer=QWidget()
+    footer.setObjectName("rc11-footer")
+    actions=QHBoxLayout(footer)
+    actions.setContentsMargins(0,0,0,0)
+    actions.addStretch()
+    check=window.button("Проверить",lambda:apply(False))
+    cancel=window.button("Отмена",dialog.reject)
+    save=window.button("Сохранить",lambda:apply(True),True)
+    for button in (check,cancel,save):
+        actions.addWidget(button)
     dialog.layout().addWidget(footer)
 
     def data():
@@ -183,11 +257,19 @@ def settings_dialog(window, guild, area, inventory, baseline):
             values["templates"] = templates
         return values
 
+    import copy
+    initial=copy.deepcopy(data())
+
+    def draft_changed():
+        return data()!=initial
+
     def apply(commit):
         if guild != window.current_guild():
             message.setText("Выбран другой сервер. Откройте настройки заново.")
             return
-        if not window.inventory.get(guild,{}).get("available"):
+        worker=window.worker
+        if (not window.inventory.get(guild,{}).get("available")
+                or not getattr(window,"remote_connection",None) and (not worker or not worker.loop or not worker.bot)):
             message.setText("Discord недоступен. Сохранённые настройки доступны для просмотра.")
             return
         snapshot=data()
@@ -222,8 +304,6 @@ def settings_dialog(window, guild, area, inventory, baseline):
             action=lambda worker:worker.personnel_settings(guild,area,snapshot,baseline["revision"],save=commit)
         window.network(action,complete,failed,operation=TITLES[area])
 
-    check.clicked.connect(lambda:apply(False))
-    save.clicked.connect(lambda:apply(True))
     return dialog
 
 
@@ -240,7 +320,10 @@ def open_settings(window, area):
 
     def ready(baseline):
         if guild == window.current_guild() and baseline:
-            settings_dialog(window,guild,area,window.inventory.get(guild,{}),baseline).exec()
+            dialog=settings_dialog(window,guild,area,window.inventory.get(guild,{}),baseline)
+            dialog.exec()
+            if section:=getattr(dialog,"next_section",None):
+                open_settings(window,section)
 
     window.submit(read,ready,on_error=window.warn,operation=TITLES[area])
 

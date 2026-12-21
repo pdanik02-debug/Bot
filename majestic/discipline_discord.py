@@ -108,8 +108,16 @@ async def personal_sanction(bot, interaction, scope, number, history, offset):
 
         fields = [("Комментарий" if kind == "transfer" else "Причина апелляции", "", 550, kind == "appeal")]
         if kind == "transfer":
-            fields.append(("Количество", "", 10, True))
-        await clicked.response.send_modal(Form("Передача ресурсов" if kind == "transfer" else "Апелляция", fields, submit))
+            remaining=case["terms"]["amount"]-case["confirmed"]
+            fields.insert(0,("Количество", "", 10, True))
+            async def reordered(current, value, note):
+                await submit(current,note,value)
+            remaining=f"Осталось подтвердить: {remaining} · {case['terms']['resource']}"
+            modal=Form("Передал ресурсы",fields,reordered)
+            modal.inputs[0].placeholder=remaining[:100]
+        else:
+            modal=Form("Обжалование взыскания",fields,submit)
+        await clicked.response.send_modal(modal)
 
     async def transfer(current):
         await claim(current, "transfer")
@@ -125,6 +133,10 @@ async def personal_sanction(bot, interaction, scope, number, history, offset):
             show_button(view, "Передал ресурсы", transfer, primary=True)
         if config["appeals"] and not any(row["kind"] == "appeal" and row["state"] == "pending" for row in claims):
             show_button(view, "Обжаловать", appeal)
+    async def archive(current):
+        await my_sanctions(bot,current,scope,history=True)
+
+    show_button(view, "История", archive)
     show_button(view, "Назад", back)
     content = case_text(case) + f"\nОтветственный: <@{case['actor']}>"
     if case["decision"]:
@@ -208,9 +220,13 @@ async def discipline_panel(bot, interaction, scope, *, mode="active", member=Non
                                  ("Поиск", search, 3), ("Выдать взыскание", issue, 3)):
         show_button(view, title, callback, row=row, primary=title=="Выдать взыскание")
     heading = {"active": "Активные", "history": "История", "claims": "Ожидают проверки"}[mode]
-    await wizard_reply(interaction, None, view, embed=embed("ДИСЦИПЛИНА",
-        "**" + heading + "**" + (f" · <@{member}>" if member else "") + "\n" +
-        ("\n".join(lines) or "Записей пока нет.")))
+    counts=await bot.call("discipline_counts",scope[0],member)
+    card=embed("ДИСЦИПЛИНА",f"<@{member}>" if member else "")
+    card.add_field(name="Активные",value=str(counts["active"]))
+    card.add_field(name="На проверке",value=str(counts["pending"]))
+    card.add_field(name="Участники с активными взысканиями" if mode=="active" else heading,
+                   value="\n".join(lines) or "Записей пока нет.",inline=False)
+    await wizard_reply(interaction,None,view,embed=card)
 
 
 async def discipline_targets(bot, interaction, scope, query, *, mode, page=0):
@@ -297,7 +313,7 @@ async def issue_form(bot, interaction, scope, member):
             async def back(confirmed):
                 await issue_form(bot, confirmed, scope, member)
 
-            show_button(decision, "Выдать взыскание", save, primary=True)
+            show_button(decision, "Подтвердить выдачу", save, primary=True)
             show_button(decision, "Отмена", back)
             await wizard_reply(current, None, decision, embed=embed("ПРЕДПРОСМОТР ВЗЫСКАНИЯ",
                 f"<@{member}> · **{terms['title']}**\n{escaped(reason)}\n"

@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtWidgets import QApplication, QDialogButtonBox, QScrollArea
+from PySide6.QtWidgets import QApplication, QScrollArea, QWidget
 from majestic.app import configure_fonts
 from majestic.personnel import RANKS
 from majestic.personnel_ui import settings_dialog
@@ -47,7 +47,7 @@ def capture(folder):
             for _ in range(4):
                 app.processEvents()
             scroll=dialog.findChild(QScrollArea)
-            bar=dialog.findChild(QDialogButtonBox)
+            bar=dialog.findChild(QWidget,"rc11-footer")
             if not bar.isVisible() or bar.geometry().bottom()>dialog.rect().bottom():
                 raise RuntimeError(f"{area}: кнопки скрыты за пределами окна")
             if scroll.horizontalScrollBar().maximum():
