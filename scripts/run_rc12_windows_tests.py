@@ -2,6 +2,9 @@
 import faulthandler
 import sys
 import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 workspace_only = sys.argv[1:] == ["workspace"]
 faulthandler.dump_traceback_later(105 if workspace_only else 510, exit=True)
