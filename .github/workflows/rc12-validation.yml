@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   windows-regression:
+    if: "!contains(github.event.head_commit.message, '[inspect-rc12-tests]')"
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
@@ -45,6 +46,7 @@ jobs:
           path: output/Windows-tests.txt
 
   windows:
+    if: "!contains(github.event.head_commit.message, '[inspect-rc12-tests]')"
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -113,6 +115,7 @@ jobs:
           if-no-files-found: error
 
   ubuntu:
+    if: "!contains(github.event.head_commit.message, '[inspect-rc12-tests]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -182,3 +185,24 @@ jobs:
           (cd output && sha256sum -- * > ../SHA256SUMS.txt)
           mv SHA256SUMS.txt output/
           gh release upload "$tag" output/*
+
+  inspect-regression:
+    if: contains(github.event.head_commit.message, '[inspect-rc12-tests]')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50997867583
+          name: CramerHelper-RC12-Windows-Tests
+      - name: Последние строки прерванного прогона
+        run: |
+          python - <<'PYLOG'
+          import pathlib
+          data=pathlib.Path("Windows-tests.txt").read_text(encoding="utf-8-sig",errors="replace")
+          lines="\n".join(data.splitlines()[-55:])
+          print("::notice title=Windows regression tail::"+lines.replace("%","%25").replace("\r","%0D").replace("\n","%0A"))
+          PYLOG
