@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   windows-regression:
+    if: "!contains(github.event.head_commit.message, '[attach-rc12-report]')"
     runs-on: windows-latest
     timeout-minutes: 16
     steps:
@@ -50,6 +51,7 @@ jobs:
           path: output/Windows-tests.txt
 
   windows:
+    if: "!contains(github.event.head_commit.message, '[attach-rc12-report]')"
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -118,6 +120,7 @@ jobs:
           if-no-files-found: error
 
   ubuntu:
+    if: "!contains(github.event.head_commit.message, '[attach-rc12-report]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -187,3 +190,51 @@ jobs:
           (cd output && sha256sum -- * > ../SHA256SUMS.txt)
           mv SHA256SUMS.txt output/
           gh release upload "$tag" output/*
+
+  attach-acceptance:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[attach-rc12-report]')
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Добавить отчёт и пары одинакового размера к черновику
+        shell: pwsh
+        run: |
+          $tag = 'v4.1.0-rc.12'
+          $draft = gh release view $tag --json isDraft,targetCommitish | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $draft.isDraft) { throw 'Ожидался неопубликованный черновик' }
+          git diff --exit-code $draft.targetCommitish HEAD -- majestic deploy
+          if ($LASTEXITCODE -ne 0) { throw 'Исходники приложения отличаются от сборки в черновике' }
+          gh release download $tag --pattern CramerHelper-RC12-HTML-Windows.zip --dir original
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive original/CramerHelper-RC12-HTML-Windows.zip -DestinationPath original/pairs
+          $dims = python -c "import struct; from pathlib import Path; print(*struct.unpack('>2I', Path('original/pairs/01-Windows.png').read_bytes()[16:24]))"
+          $width,$height = $dims -split ' '
+          New-Item -ItemType Directory -Force native,output | Out-Null
+          Get-ChildItem original/pairs/*-Windows.png | ForEach-Object {
+            Copy-Item $_.FullName ("native/" + $_.Name.Replace('-Windows.png','-экран.png'))
+          }
+          npm install --no-save --no-package-lock playwright
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/capture_rc12_reference.cjs docs/rc12/approved.html reference $width $height
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/pair_rc12_windows.py reference native matched
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path matched/* -DestinationPath "output/RC12-HTML-Windows-${width}x${height}.zip"
+          Copy-Item docs/CRAMER_4_1_RC12_REPORT_RU.md output/
+          Get-FileHash -Algorithm SHA256 -Path output/* |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content -Encoding ascii output/SHA256SUMS-Report.txt
+          gh release upload $tag output/*
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release edit $tag --notes "Кандидат RC12 Rev2 для TEST. Сборка $($draft.targetCommitish). Приёмка — 82 PASS, 1 FAIL, 29 NOT RUN. F08 остаётся открытым. Живой Discord проверяется отдельно. Приложены отчёт, инструкции, контрольные суммы и нативные пары одинакового размера."
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

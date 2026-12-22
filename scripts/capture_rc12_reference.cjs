@@ -1,11 +1,11 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
-const [source,output] = process.argv.slice(2);
+const [source,output,width="1600",height="900"] = process.argv.slice(2);
 (async () => {
   fs.mkdirSync(output,{recursive:true});
   const browser=await chromium.launch({channel:'msedge',args:['--no-sandbox','--disable-dev-shm-usage']});
-  const page=await browser.newPage({viewport:{width:1600,height:900},offline:true});
+  const page=await browser.newPage({viewport:{width:Number(width),height:Number(height)},offline:true});
   await page.route('**/*',route=>route.abort());
   await page.setContent(fs.readFileSync(source,'utf8'));
   const items=await page.evaluate(()=>[
