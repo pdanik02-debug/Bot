@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLabel, QLineEdit, QPushButton, QTableWidget, QTextEdit
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton, QTableWidget, QTextEdit
 
 from majestic.family_features import QUESTIONS
 from majestic.question_builder import QuestionBuilder
@@ -284,9 +284,9 @@ class RC12WorkspaceAcceptance(TestCase):
         self.assertEqual(Store(self.db.path).settings(11)["finance"]["exclude_users"], [800,85])
         self.assertNotIn("exclude_users",self.db.settings(22).get("finance",{}))
         page = self.route("Финансы", "Калькулятор")
-        recipients = next(item for item in page.findChildren(QTableWidget) if item.isVisible())
-        self.assertEqual(recipients.rowCount(),1)
-        recipients.item(0,0).setCheckState(Qt.CheckState.Checked)
+        recipients = [item for item in page.findChildren(QCheckBox) if item.isVisible()]
+        self.assertEqual(len(recipients),1)
+        recipients[0].setChecked(True)
         self.click(self.window, "Предпросмотр расчёта")
         shown = [item.text() for item in page.findChildren(QLabel) if item.isVisible()]
         self.assertTrue(any("Фонд 350000" in item and "Каждому 350000" in item for item in shown),shown)

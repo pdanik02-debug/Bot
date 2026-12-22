@@ -3,7 +3,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtCore import QSignalBlocker, QTimer, Qt
-from PySide6.QtWidgets import QFileDialog, QLineEdit, QHBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QGridLayout, QLineEdit, QHBoxLayout, QScrollArea, QWidget
 
 from .capt_ui import SHEET_STATES
 from .compact_stats import RoundAvatar
@@ -26,28 +26,57 @@ class PayoutPages:
             form=form_for(columns.add("Параметры выплаты",3))
             result_box=columns.add("Результат",2)
         values={}
-        for key,caption,initial in (("amount","Общая сумма","1000000"),("percent","Процент","35"),
-                                     ("comment","Причина","Премия")):
+        for key,caption,initial in (("comment","Причина","Премия"),("amount","Фонд / прибыль, $","1000000"),
+                                     ("percent","Процент","35")):
             edit=QLineEdit(initial)
             edit.setMaxLength(500 if key=="comment" else 25)
-            form.addRow(caption,edit)
+            edit.setAccessibleName(caption)
+            if area is None:
+                form.addRow(caption,edit)
             values[key]=edit
+        if area is not None:
+            form.addRow("Причина",values["comment"])
+            amounts=QGridLayout()
+            for column,key in enumerate(("amount","percent")):
+                amounts.addWidget(label(values[key].accessibleName()),0,column)
+                amounts.addWidget(values[key],1,column)
+            form.addRow(amounts)
+            form.addRow(label("Участники","title"))
         search=QLineEdit()
         search.setPlaceholderText("Ник или Static ID")
         form.addRow(search)
         selected=set()
         summary=label("Выберите получателей.","title")
         request=uuid4().hex
-        rows=[]
-        for p in people:
-            avatar=RoundAvatar((p["nickname"] or "—")[:1].upper(),objectName="avatar")
-            avatar.setFixedSize(34,34)
-            self.show_avatar(avatar,p["avatar"])
-            rows.append(("",avatar,p["nickname"] or "Без имени",p["static_id"] or "Не указан"))
-        table=self.detail_table(("Выбор","Фото","Игрок","Static ID"),rows,accessible_name="Получатели независимой выплаты")
-        for index in range(len(rows)):
-            table.item(index,0).setCheckState(Qt.CheckState.Unchecked)
-        form.addRow(table)
+        chips=[]
+        if area is not None:
+            container=QWidget()
+            choices=QGridLayout(container)
+            choices.setContentsMargins(2,2,2,2)
+            choices.setSpacing(7)
+            for person in people:
+                name=person["nickname"] or "Без имени"
+                chip=QCheckBox(name)
+                chip.setToolTip(f"{name} · Static ID {person['static_id'] or '—'}")
+                chip.setStyleSheet("QCheckBox {background:#242831;border:1px solid #343944;border-radius:7px;padding:6px;}")
+                chips.append(chip)
+            scroll=QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(container)
+            scroll.setFixedHeight(135)
+            form.addRow(scroll)
+            form.addRow(label("Состав и исключения проверяются по текущим правилам.","muted"))
+        else:
+            rows=[]
+            for p in people:
+                avatar=RoundAvatar((p["nickname"] or "—")[:1].upper(),objectName="avatar")
+                avatar.setFixedSize(34,34)
+                self.show_avatar(avatar,p["avatar"])
+                rows.append(("",avatar,p["nickname"] or "Без имени",p["static_id"] or "Не указан"))
+            table=self.detail_table(("Выбор","Фото","Игрок","Static ID"),rows,accessible_name="Получатели независимой выплаты")
+            for index in range(len(rows)):
+                table.item(index,0).setCheckState(Qt.CheckState.Unchecked)
+            form.addRow(table)
         if area is None:
             form.addRow(summary)
         else:
@@ -78,21 +107,49 @@ class PayoutPages:
                 else:
                     selected.discard(member)
                 timer.start()
-        table.itemChanged.connect(changed)
+        def toggle(member,enabled):
+            if enabled:
+                selected.add(member)
+            else:
+                selected.discard(member)
+            timer.start()
+        if area is None:
+            table.itemChanged.connect(changed)
+        else:
+            for person,chip in zip(people,chips):
+                chip.toggled.connect(lambda enabled, member=person["member"]:toggle(member,enabled))
         for edit in values.values():
             edit.textChanged.connect(lambda _:timer.start())
+
         def filter_rows(term):
+            visible=0
             for index,p in enumerate(people):
                 haystack=f"{p['nickname']} {p['static_id']}".casefold()
-                table.setRowHidden(index,not all(word in haystack for word in term.casefold().split()))
+                matches=all(word in haystack for word in term.casefold().split())
+                if area is None:
+                    table.setRowHidden(index,not matches)
+                else:
+                    chip=chips[index]
+                    choices.removeWidget(chip)
+                    chip.setVisible(matches)
+                    if matches:
+                        choices.addWidget(chip,visible//2,visible%2)
+                        visible+=1
         search.textChanged.connect(filter_rows)
+        filter_rows("")
+
         def all_members(enabled):
             selected.clear()
             if enabled:
                 selected.update(p["member"] for p in people)
-            with QSignalBlocker(table):
-                for index in range(len(rows)):
-                    table.item(index,0).setCheckState(Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked)
+            if area is None:
+                with QSignalBlocker(table):
+                    for index in range(len(rows)):
+                        table.item(index,0).setCheckState(Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked)
+            else:
+                for chip in chips:
+                    with QSignalBlocker(chip):
+                        chip.setChecked(enabled)
             calculate()
 
         tools=QWidget()

@@ -85,6 +85,16 @@ jobs:
           Get-FileHash -Algorithm SHA256 -Path output/*.exe,output/*.zip |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content -Encoding ascii output/SHA256SUMS-Windows.txt
+      - name: Сопоставить HTML и нативные снимки Windows
+        shell: pwsh
+        run: |
+          npm install --no-save --no-package-lock playwright
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/capture_rc12_reference.cjs docs/rc12/approved.html reference
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/pair_rc12_windows.py reference ui/100 comparison
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path comparison/* -DestinationPath output/CramerHelper-RC12-HTML-Windows.zip
       - uses: actions/upload-artifact@v4
         if: always()
         with:

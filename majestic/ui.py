@@ -2888,7 +2888,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             root.setContentsMargins(0,0,0,0)
             body.addWidget(card)
             columns=Columns(root)
-            titles={"Каналы":("Мероприятия","Рекрутинг и служебные каналы"),
+            titles={"Каналы":("Мероприятия","Рекрутинг"),
                     "Голосовые":("Мероприятия","Собеседования"),
                     "Панели":("Family Hub","Другие панели"),
                     "Журналы":("Служебный аудит","Журналы сервиса"),
@@ -2897,6 +2897,10 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             left,right=(columns.add(title) for title in titles[name])
             cards[name]=card,left,right
             self.rc12_channel_extras[name]=right
+            if name=="Каналы":
+                secondary=Columns(root)
+                self.rc12_channel_groups=(right,secondary.add("Персонал"),secondary.add("Публикации и выплаты"))
+
         self.rc12_route_controls={name:card for name,(card,_,_) in cards.items()}
         self.rc12_channel_bodies={name:root for name,card in self.rc12_route_controls.items()
                                   if (root:=card.layout()) is not None}

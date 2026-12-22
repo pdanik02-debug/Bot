@@ -1092,22 +1092,32 @@ class RC12Pages:
             return self.service_settings("recruitment",area=WorkArea(self,tail),section="voice")
         if tab=="Журналы":
             return open_settings(self,"logs",host=WorkArea(self,tail))
+        recruitment, personnel, publication = self.rc12_channel_groups
+        for group in (personnel, publication):
+            while group.count()>1:
+                item=group.takeAt(1)
+                if item.widget() is not None:
+                    item.widget().hide()
+                    item.widget().deleteLater()
         guild=self.current_guild()
         if not guild:
-            tail.addWidget(note("Выберите Discord-сервер."))
+            recruitment.addWidget(note("Выберите Discord-сервер."))
             return
-        hosts={key:WorkArea(self,panel(tail,title)) for key,title in (
-            ("recruitment","Рекрутинг"),("promotion","Персонал"),
-            ("discipline","Дисциплина"),("publication","Публикации и выплаты"))}
+        hosts={key:WorkArea(self,group) for key,group in (
+            ("recruitment",recruitment),("promotion",personnel),
+            ("discipline",personnel),("publication",publication))}
         def read():
             return (self.store.settings(guild).get("recruitment",{}),
                     {key:self.store.people_config(guild,key) for key in ("promotion","discipline","publication")})
         def loaded(data):
-            recruitment,configs=data
-            self.service_settings("recruitment",(recruitment,()),area=hosts["recruitment"],section="channels")
+            recruitment_options,configs=data
+            self.service_settings("recruitment",(recruitment_options,()),area=hosts["recruitment"],section="channels")
             for key,config in configs.items():
                 open_settings(self,key,section="channels",host=hosts[key],baseline=config)
-            tail.addWidget(self.button("Настроить канал выплат",lambda:self.open_rc12_route("Роли и права","Доступ к финансам")))
+            recruitment.addWidget(self.button("Редактор анкеты",lambda:self.open_rc12_route("Рекрутинг","Анкета и панель")))
+            personnel.addWidget(self.button("Журнал персонала",lambda:self.open_rc12_route("Discord","Журналы")))
+            publication.addWidget(self.button("Канал выплат",lambda:self.open_rc12_route("Роли и права","Доступ к финансам")))
+            publication.addWidget(self.button("Права публикации",lambda:self.open_rc12_route("Роли и права","Полномочия")))
         self.load_dialog_data(read,guarded(area,loaded))
 
     def draw_rc12_settings(self,target,section,tab):

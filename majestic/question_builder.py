@@ -2,7 +2,7 @@
 from PySide6.QtCore import QMimeData, QRegularExpression, QTimer, Qt
 from PySide6.QtGui import QDrag, QRegularExpressionValidator
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QFormLayout, QHBoxLayout, QLineEdit,
+    QApplication, QCheckBox, QFormLayout, QGridLayout, QHBoxLayout, QLineEdit,
     QScrollArea, QTabWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -71,8 +71,12 @@ class QuestionList(QWidget):
             return
         key = bytes(event.mimeData().data(MIME)).decode("utf-8")
         position = event.position().y()
+        def row(index):
+            if self.builder.inline_preview:
+                return self.builder.question_grid.itemAtPosition(index+1,1).widget()
+            return self.cards.itemAt(index).widget()
         destination = next((i for i in range(len(self.builder.questions))
-                            if position < self.cards.itemAt(i).widget().geometry().center().y()),
+                            if position < row(i).mapTo(self,row(i).rect().center()).y()),
                            len(self.builder.questions))
         if self.builder.move(key, destination):
             event.acceptProposedAction()
@@ -152,6 +156,11 @@ class QuestionBuilder(QWidget):
 
         clear(self.list.cards)
         self.count.setText(f"Вопросов: {len(self.questions)}")
+        if self.inline_preview:
+            self.render_grid()
+            self.add_question.setEnabled(len(self.questions) < 25)
+            self.refresh_preview()
+            return
         for number, question in enumerate(self.questions, 1):
             card, box = frame()
             heading = label(f"{number}. {question['label']}", "title")
@@ -164,8 +173,8 @@ class QuestionBuilder(QWidget):
             box.addLayout(top)
             meta = label(ANSWER_TYPES[question["type"]], "muted")
             actions = QHBoxLayout()
-            (top if self.inline_preview else box).addWidget(meta)
-            actions.addWidget(self.window.button("Изменить" if self.inline_preview else "Редактировать",
+            box.addWidget(meta)
+            actions.addWidget(self.window.button("Редактировать",
                                                  lambda q=question: self.edit(q)), 1)
             handle = DragHandle()
             handle.key = question["id"]
@@ -175,34 +184,63 @@ class QuestionBuilder(QWidget):
             handle.setAccessibleName(f"Перетащить вопрос {number}")
             handle.setCursor(Qt.CursorShape.OpenHandCursor)
             actions.addWidget(handle)
-            if self.inline_preview:
-                up=self.window.button("↑",lambda q=question,i=number:self.move(q["id"],i-2))
-                down=self.window.button("↓",lambda q=question,i=number:self.move(q["id"],i+1))
-                up.setAccessibleName("Переместить вопрос вверх")
-                down.setAccessibleName("Переместить вопрос вниз")
-                up.setEnabled(number>1)
-                down.setEnabled(number<len(self.questions))
-                up.setFixedWidth(30)
-                down.setFixedWidth(30)
-                actions.addWidget(up)
-                actions.addWidget(down)
-            remove = self.window.button("×" if self.inline_preview else "Удалить", lambda q=question: self.remove(q))
+            remove = self.window.button("Удалить", lambda q=question: self.remove(q))
             remove.setAccessibleName("Удалить вопрос")
-            if self.inline_preview:
-                remove.setFixedWidth(30)
             remove.setEnabled(question["id"] not in IDENTITY_KEYS)
             if not remove.isEnabled():
                 remove.setToolTip("Ключ используется ботом при обработке заявки")
             actions.addWidget(remove)
-            if self.inline_preview:
-                top.addLayout(actions)
-            else:
-                box.addLayout(actions)
+            box.addLayout(actions)
             self.list.cards.addWidget(card)
         self.add_question.setEnabled(len(self.questions) < 25)
         self.list.cards.addStretch()
-        if self.inline_preview:
-            self.refresh_preview()
+
+    def render_grid(self):
+        from .ui import label
+
+        panel = QWidget()
+        grid = self.question_grid = QGridLayout(panel)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(5)
+        grid.setColumnStretch(1, 1)
+        for column, title in enumerate(("Порядок", "Вопрос", "Обязательный", "")):
+            grid.addWidget(label(title, "muted"), 0, column)
+        for index, question in enumerate(self.questions, 1):
+            handle = DragHandle()
+            handle.key = question["id"]
+            handle.setText(str(index))
+            handle.setAccessibleName(f"Порядок вопроса {index}. Перетащить")
+            handle.setCursor(Qt.CursorShape.OpenHandCursor)
+            grid.addWidget(handle, index, 0, Qt.AlignmentFlag.AlignLeft)
+            heading = label(question["label"])
+            heading.setWordWrap(True)
+            heading.setToolTip(f'{question["id"]} · {ANSWER_TYPES[question["type"]]}')
+            grid.addWidget(heading, index, 1)
+            required = label("Да" if question["required"] else "Нет")
+            if question["required"]:
+                required.setStyleSheet("background:#214039;color:#8ee6ba;border-radius:6px;padding:3px 8px;")
+            grid.addWidget(required, index, 2, Qt.AlignmentFlag.AlignLeft)
+            controls = QHBoxLayout()
+            controls.setSpacing(3)
+            controls.addWidget(self.window.button("Изменить", lambda q=question: self.edit(q)))
+            for caption, name, destination, enabled in (
+                ("↑", "Вверх", index-2, index>1),
+                ("↓", "Вниз", index+1, index<len(self.questions)),
+            ):
+                button = self.window.button(caption, lambda q=question,d=destination:self.move(q["id"],d))
+                button.setAccessibleName(f"{name} · {question['label']}")
+                button.setEnabled(enabled)
+                button.setFixedWidth(27)
+                controls.addWidget(button)
+            remove = self.window.button("×", lambda q=question:self.remove(q))
+            remove.setAccessibleName(f"Удалить · {question['label']}")
+            remove.setEnabled(question["id"] not in IDENTITY_KEYS)
+            remove.setFixedWidth(27)
+            controls.addWidget(remove)
+            grid.addLayout(controls, index, 3)
+        self.list.cards.addWidget(panel)
+        self.list.cards.addStretch()
 
     def remove(self, question):
         if question["id"] in IDENTITY_KEYS or question not in self.questions:
