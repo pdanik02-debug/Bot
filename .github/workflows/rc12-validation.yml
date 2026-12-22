@@ -234,7 +234,8 @@ jobs:
           Get-FileHash -Algorithm SHA256 -Path output/* |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content -Encoding ascii output/SHA256SUMS-Report.txt
-          gh release upload $tag output/*
+          $files = (Get-ChildItem -Path output -File).FullName
+          gh release upload $tag @files
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh release edit $tag --notes "Кандидат RC12 Rev2 для TEST. Сборка $($draft.targetCommitish). Приёмка — 82 PASS, 1 FAIL, 29 NOT RUN. F08 остаётся открытым. Живой Discord проверяется отдельно. Приложены отчёт, инструкции, контрольные суммы и нативные пары одинакового размера."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
