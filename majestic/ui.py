@@ -2908,14 +2908,31 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         groups={"public":"Каналы","capt":"Каналы","history":"Каналы","control":"Каналы","stats":"Панели",
                 "dashboard":"Панели","audit":"Журналы","voice":"Голосовые","capt_voice":"Голосовые"}
         headings={"control":"Служебный канал и файлы оформления","dashboard":"Канал Family Hub"}
+        events_box=cards["Каналы"][1]
+        main_channels=QGridLayout()
+        events_box.addLayout(main_channels)
+        additional=QWidget()
+        additional_box=QVBoxLayout(additional)
+        additional_box.setContentsMargins(0,0,0,0)
+        additional.hide()
+        advanced=self.button("Дополнительные / прежние привязки",lambda:additional.setVisible(not additional.isVisible()))
+        advanced.setCheckable(True)
+        events_box.addWidget(advanced)
+        events_box.addWidget(additional)
         for key in groups:
-            box=cards[groups[key]][2 if key=="stats" else 1]
-            box.addWidget(label(headings.get(key,CHANNEL_KEYS[key])))
+            box=additional_box if key in ("history","control") else cards[groups[key]][2 if key=="stats" else 1]
+            caption=label(headings.get(key,CHANNEL_KEYS[key]))
             picker=self.channels[key]=self.combo([])
             picker.setEditable(True)
             picker.completer().setFilterMode(Qt.MatchFlag.MatchContains)
             picker.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-            box.addWidget(picker)
+            if key in ("public","capt"):
+                index=int(key=="capt")
+                main_channels.addWidget(caption,0,index)
+                main_channels.addWidget(picker,1,index)
+            else:
+                box.addWidget(caption)
+                box.addWidget(picker)
         self.rc12_priority_columns=cards["Приоритеты"][1:]
         service_box=cards["Журналы"][1]
         self.log_channels={}
