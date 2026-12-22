@@ -261,6 +261,7 @@ def settings_dialog(window, guild, area, inventory, baseline, *, host=None, sect
         dialog.layout().addWidget(footer)
     else:
         host.layout_box.addWidget(footer)
+        footer.setVisible(section!="channels")
 
     def data():
         values = {}
@@ -287,7 +288,7 @@ def settings_dialog(window, guild, area, inventory, baseline, *, host=None, sect
     def draft_changed():
         return data()!=initial
 
-    def apply(commit):
+    def apply(commit,*,finished=None):
         if guild != window.current_guild():
             message.setText("Выбран другой сервер. Откройте настройки заново.")
             return
@@ -296,7 +297,7 @@ def settings_dialog(window, guild, area, inventory, baseline, *, host=None, sect
                 or not getattr(window,"remote_connection",None) and (not worker or not worker.loop or not worker.bot)):
             message.setText("Discord недоступен. Сохранённые настройки доступны для просмотра.")
             return
-        snapshot=data()
+        snapshot=copy.deepcopy(data())
         check.setEnabled(False)
         save.setEnabled(False)
         cancel.setEnabled(False)
@@ -324,10 +325,15 @@ def settings_dialog(window, guild, area, inventory, baseline, *, host=None, sect
                         baseline["revision"]=result["revision"]
                     if "revisions" in result:
                         baseline["revisions"]=result["revisions"]
-                    initial=copy.deepcopy(data())
+                    initial=copy.deepcopy(snapshot)
+                    for key in ("revision","revisions"):
+                        if key in baseline:
+                            initial[key]=baseline[key]
                     message.setText("Настройки сохранены.")
             else:
                 message.setText("Проверка прав и привязок пройдена.")
+            if finished:
+                finished()
 
         def failed(error):
             release()
@@ -341,6 +347,8 @@ def settings_dialog(window, guild, area, inventory, baseline, *, host=None, sect
 
     if host is not None:
         host.guard(draft_changed,lambda:apply(True))
+        if section=="channels":
+            host.channel_action=lambda commit, done:apply(commit,finished=done)
     return dialog
 
 

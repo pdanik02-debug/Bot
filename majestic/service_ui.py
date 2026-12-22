@@ -204,7 +204,7 @@ class ServicePages(RecruitmentPages):
         host_layout.addWidget(status)
         host_layout.addLayout(footer)
 
-        def apply(operation):
+        def apply(operation, *, finished=None):
             nonlocal options, initial
             if guild!=self.current_guild() or area is not None and not area.active:
                 return
@@ -229,10 +229,16 @@ class ServicePages(RecruitmentPages):
                 initial = saved_snapshot
                 status.setText("Настройки /финансы сохранены." if kind == "finance" else
                                "Настройки сохранены. Панель можно опубликовать отдельно.")
+                if finished:
+                    finished()
 
             if operation == "check":
+                def checked(_):
+                    status.setText("Права Discord проверены.")
+                    if finished:
+                        finished()
                 self.network(lambda worker: worker.check_service(guild, kind, data),
-                             guarded(area,lambda _: status.setText("Права Discord проверены.")), self.warn,
+                             guarded(area,checked), self.warn,
                              operation="Проверка прав Discord")
             elif operation == "publish":
                 if snapshot() != initial or not options:
@@ -270,6 +276,8 @@ class ServicePages(RecruitmentPages):
                                  ("Сохранить настройки",lambda:apply("save"),True))
                 if section!="questions":
                     self.rc12_header_actions.addWidget(self.button("Проверить права",lambda:apply("check")))
+            elif section=="channels":
+                area.channel_action=lambda commit, done:apply("save" if commit else "check",finished=done)
             else:
                 tools=QHBoxLayout()
                 tools.addWidget(self.button("Проверить права",lambda:apply("check")))

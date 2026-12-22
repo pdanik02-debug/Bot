@@ -3305,7 +3305,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             raise ValueError("Выберите канал из выпадающего списка или снимите привязку.")
         return {key: item.currentData() or 0 for key, item in self.channels.items()}
 
-    def check_permissions(self):
+    def check_permissions(self, *, continuation=None):
         guild = self.current_guild()
         try:
             requested = self.channel_values()
@@ -3316,12 +3316,17 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             self.warn("Выберите сервер Discord.")
             return
         if not any(requested.values()):
-            self.channel_feedback("Выберите хотя бы один канал для проверки.", failed=True)
+            if continuation:
+                continuation()
+            else:
+                self.channel_feedback("Выберите хотя бы один канал для проверки.", failed=True)
             return
         roles = {key: self.checked_roles(item) for key,item in self.role_pickers.items()}
-        self.network(lambda worker: worker.check_routes(guild, requested, roles),
-                     lambda result: self.channel_feedback("\n".join(result) or "Права настроенных каналов проверены.",
-                                                          failed=bool(result)),
+        def checked(result):
+            self.channel_feedback("\n".join(result) or "Права настроенных каналов проверены.", failed=bool(result))
+            if continuation:
+                continuation()
+        self.network(lambda worker: worker.check_routes(guild, requested, roles), checked,
                      lambda error: self.channel_feedback(error, failed=True), operation="Проверка прав")
 
     def save_channels(self, *, continuation=None):

@@ -1118,6 +1118,33 @@ class RC12Pages:
             personnel.addWidget(self.button("Журнал персонала",lambda:self.open_rc12_route("Discord","Журналы")))
             publication.addWidget(self.button("Канал выплат",lambda:self.open_rc12_route("Роли и права","Доступ к финансам")))
             publication.addWidget(self.button("Права публикации",lambda:self.open_rc12_route("Роли и права","Полномочия")))
+            def run_groups(commit):
+                if self.job is not None:
+                    return self.channel_feedback("Дождитесь завершения текущей операции.")
+                steps=[host.channel_action for host in hosts.values()
+                       if host.channel_action and (not commit or host.changed())]
+                def proceed():
+                    if not area.active:
+                        return
+                    if self.job is not None:
+                        self.job_continuation=proceed
+                        return
+                    if steps:
+                        steps.pop(0)(commit,proceed)
+                    elif commit and not base_changed:
+                        self.channel_feedback("Изменённые группы сохранены.")
+                base_changed=commit and changed()
+                if base_changed:
+                    self.save_channels(continuation=proceed)
+                elif not commit:
+                    self.check_permissions(continuation=proceed)
+                else:
+                    proceed()
+
+            clear(self.rc12_header_actions)
+            self.rc12_header_actions.addWidget(self.button("Проверить права",lambda:run_groups(False)))
+            self.rc12_footer(("Отменить",cancel,False),("Сохранить настройки",lambda:run_groups(True),True))
+
         self.load_dialog_data(read,guarded(area,loaded))
 
     def draw_rc12_settings(self,target,section,tab):

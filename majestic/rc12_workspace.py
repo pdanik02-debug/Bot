@@ -56,6 +56,7 @@ class WorkArea(QWidget):
         self.layout_box.setSpacing(12)
         self.changed = None
         self.save = None
+        self.channel_action = None
         self.disposed = False
         layout.addWidget(self)
         if title:

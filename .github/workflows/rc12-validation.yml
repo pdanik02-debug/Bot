@@ -67,8 +67,18 @@ jobs:
             throw 'Приложение не завершило дымовой запуск'
           }
           if ($process.ExitCode -ne 0) { throw "EXE вернул $($process.ExitCode)" }
-          Copy-Item dist/CramerHelper.exe output/
-          Compress-Archive -Path output/CramerHelper.exe,docs/CRAMER_4_1_RC12_UPGRADE_RU.md,CHANGELOG.md -DestinationPath output/CramerHelper-4.1.0-rc.12-Windows.zip
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --collect-data tzdata run_manager.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ssh.exe -V
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $manager = Start-Process -FilePath dist/CramerServerManager.exe -ArgumentList '--smoke-test' -PassThru
+          if (-not $manager.WaitForExit(90000)) {
+            Stop-Process -Id $manager.Id
+            throw 'Server Manager не завершил дымовую проверку'
+          }
+          if ($manager.ExitCode -ne 0) { throw "Server Manager вернул $($manager.ExitCode)" }
+          Copy-Item dist/CramerHelper.exe,dist/CramerServerManager.exe output/
+          Compress-Archive -Path output/CramerHelper.exe,output/CramerServerManager.exe,docs/CRAMER_4_1_RC12_UPGRADE_RU.md,CHANGELOG.md -DestinationPath output/CramerHelper-Windows.zip
       - name: Снять фактический интерфейс Windows
         shell: pwsh
         env:
@@ -82,9 +92,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           Compress-Archive -Path ui/* -DestinationPath output/CramerHelper-RC12-Windows-Screenshots.zip
-          Get-FileHash -Algorithm SHA256 -Path output/*.exe,output/*.zip |
-            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
-            Set-Content -Encoding ascii output/SHA256SUMS-Windows.txt
       - name: Сопоставить HTML и нативные снимки Windows
         shell: pwsh
         run: |
@@ -95,6 +102,9 @@ jobs:
           python scripts/pair_rc12_windows.py reference ui/100 comparison
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path comparison/* -DestinationPath output/CramerHelper-RC12-HTML-Windows.zip
+          Get-FileHash -Algorithm SHA256 -Path output/*.exe,output/*.zip |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content -Encoding ascii output/SHA256SUMS-Windows.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -121,11 +131,50 @@ jobs:
           python scripts/check_41_rc7_upgrade.py "$previous" 4.1.0-rc.11 > output/rc11-to-rc12.json
       - name: Сборка Ubuntu
         run: |
-          git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC12_UPGRADE_RU.md scripts/server_backup.py scripts/manager_helper.py | gzip -n > output/CramerHelper-4.1.0-rc.12-Ubuntu.tar.gz
+          git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC12_UPGRADE_RU.md scripts/server_backup.py scripts/manager_helper.py | gzip -n > output/CramerHelper-Ubuntu.tar.gz
           cd output
-          sha256sum CramerHelper-4.1.0-rc.12-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
+          sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
+      - name: Проверить пакет через Server Manager
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y age python3-venv
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin cramer-stage
+          sudo install -d -m 0755 /opt/cramer-manager-ci
+          sudo /usr/bin/python3 -m venv /opt/cramer-manager-ci/runtime-venv
+          sudo /opt/cramer-manager-ci/runtime-venv/bin/pip install -r deploy/ubuntu/requirements.txt
+          sudo /usr/bin/python3 scripts/check_manager_ubuntu.py /opt/cramer-manager-ci v4.1.0-rc.12 output/CramerHelper-Ubuntu.tar.gz output/SHA256SUMS-Ubuntu.txt > output/manager-ubuntu-results.json
       - uses: actions/upload-artifact@v4
         with:
           name: CramerHelper-RC12-Ubuntu
           path: output/*
           if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[stage-rc12]')
+    needs: [windows, windows-regression, ubuntu]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: output
+          pattern: CramerHelper-RC12-*
+          merge-multiple: true
+      - name: Сохранить файлы в неопубликованном черновике
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=v4.1.0-rc.12
+          if gh release view "$tag" --json isDraft,targetCommitish > existing.json 2>/dev/null; then
+            jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' existing.json >/dev/null
+          else
+            gh release create "$tag" --draft --prerelease --target "$GITHUB_SHA" \
+              --title "Cramer Helper 4.1.0-rc.12 Rev2" \
+              --notes "Черновик для ручной приёмки. Сборка $GITHUB_SHA. Живые проверки Discord требуют отдельного TEST-сервера."
+          fi
+          cp docs/CRAMER_4_1_RC12_UPGRADE_RU.md docs/CRAMER_4_1_RC12_DISCORD_ACCEPTANCE_RU.md output/
+          (cd output && sha256sum -- * > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt output/
+          gh release upload "$tag" output/*

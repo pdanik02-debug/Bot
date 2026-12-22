@@ -9,6 +9,16 @@ from .capt_ui import SHEET_STATES
 from .compact_stats import RoundAvatar
 
 
+class RecipientScroll(QScrollArea):
+    """Wrap compact recipient choices to the available workspace width."""
+    relayout = None
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.relayout:
+            self.relayout()
+
+
 class PayoutPages:
     def payout_calculator(self, people=None, *, area=None):
         from .ui import horizontal,label
@@ -56,14 +66,17 @@ class PayoutPages:
             choices.setSpacing(7)
             for person in people:
                 name=person["nickname"] or "Без имени"
-                chip=QCheckBox(name)
+                chip=QCheckBox()
+                chip.setText(chip.fontMetrics().elidedText(name,Qt.TextElideMode.ElideRight,88))
+                chip.setAccessibleName(name)
                 chip.setToolTip(f"{name} · Static ID {person['static_id'] or '—'}")
                 chip.setStyleSheet("QCheckBox {background:#242831;border:1px solid #343944;border-radius:7px;padding:6px;}")
                 chips.append(chip)
-            scroll=QScrollArea()
+            scroll=RecipientScroll()
             scroll.setWidgetResizable(True)
             scroll.setWidget(container)
-            scroll.setFixedHeight(135)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setFixedHeight(99)
             form.addRow(scroll)
             form.addRow(label("Состав и исключения проверяются по текущим правилам.","muted"))
         else:
@@ -123,6 +136,7 @@ class PayoutPages:
 
         def filter_rows(term):
             visible=0
+            columns=max(1,scroll.viewport().width()//130) if area is not None else 1
             for index,p in enumerate(people):
                 haystack=f"{p['nickname']} {p['static_id']}".casefold()
                 matches=all(word in haystack for word in term.casefold().split())
@@ -133,9 +147,11 @@ class PayoutPages:
                     choices.removeWidget(chip)
                     chip.setVisible(matches)
                     if matches:
-                        choices.addWidget(chip,visible//2,visible%2)
+                        choices.addWidget(chip,visible//columns,visible%columns,Qt.AlignmentFlag.AlignLeft)
                         visible+=1
         search.textChanged.connect(filter_rows)
+        if area is not None:
+            scroll.relayout=lambda:filter_rows(search.text())
         filter_rows("")
 
         def all_members(enabled):

@@ -313,3 +313,36 @@ class RC12WorkspaceAcceptance(TestCase):
             self.click(self.window,"Опубликовать панель")
         self.assertIn("Канал: мероприятия",preview.call_args.args[1])
         self.assertIsNone(self.db.service_panel(11,"recruitment"))
+
+
+    def test_channel_footer_saves_only_changed_groups_in_order(self):
+        from types import SimpleNamespace
+
+        page=self.route("Discord","Каналы")
+        actions=[area for area in self.window.rc12_form_guards if area.channel_action]
+        self.assertEqual(len(actions),4)
+        recruitment, promotion, _, _=actions
+        for area in (recruitment,promotion):
+            picker=next(widget for widget in area.findChildren(QComboBox)
+                        if widget.isVisible() and widget.findData(61)>=0)
+            picker.setCurrentIndex(picker.findData(61))
+        self.assertEqual([area.changed() for area in actions],[True,True,False,False])
+        calls=[]
+        db=self.db
+
+        class Transport:
+            def configure_service(self,guild,kind,data,expected):
+                calls.append((guild,kind))
+                db.save_service_options(guild,kind,data,1,expected=expected)
+
+            def personnel_settings(self,guild,kind,data,revision,*,save):
+                calls.append((guild,kind))
+                return db.save_people_config(guild,1,kind,data,revision)
+
+        self.window.worker=SimpleNamespace(bot=True,loop=True)
+        self.addCleanup(setattr,self.window,"worker",None)
+        with patch.object(self.window,"network",side_effect=lambda task,done,*a,**kw:done(task(Transport()))):
+            self.click(self.window,"Сохранить настройки")
+        self.assertEqual(calls,[(11,"recruitment"),(11,"promotion")])
+        self.assertEqual(self.window.stack.currentWidget(),page)
+        self.assertEqual([area.changed() for area in actions],[False]*4)
