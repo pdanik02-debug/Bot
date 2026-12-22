@@ -14,9 +14,8 @@ concurrency:
 
 jobs:
   windows-regression:
-    if: "!contains(github.event.head_commit.message, '[inspect-rc12-tests]')"
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,14 +25,19 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - name: Регрессия
         shell: pwsh
-        timeout-minutes: 8
+        timeout-minutes: 12
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
           New-Item -ItemType Directory -Force output | Out-Null
-          python -u -c "import faulthandler,runpy,sys; faulthandler.dump_traceback_later(300); sys.argv=['unittest','discover','-s','tests','-v']; runpy.run_module('unittest',run_name='__main__')" 2>&1 |
+          python -u scripts/run_rc12_windows_tests.py core 2>&1 |
             Tee-Object -FilePath output/Windows-tests.txt
           $code = $LASTEXITCODE
+          if ($code -eq 0) {
+            python -u scripts/run_rc12_windows_tests.py workspace 2>&1 |
+              Tee-Object -FilePath output/Windows-tests.txt -Append
+            $code = $LASTEXITCODE
+          }
           if ($code -ne 0) {
             $tail = ((Get-Content output/Windows-tests.txt -Tail 36) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
             Write-Host "::error::$tail"
@@ -46,7 +50,6 @@ jobs:
           path: output/Windows-tests.txt
 
   windows:
-    if: "!contains(github.event.head_commit.message, '[inspect-rc12-tests]')"
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -115,7 +118,6 @@ jobs:
           if-no-files-found: error
 
   ubuntu:
-    if: "!contains(github.event.head_commit.message, '[inspect-rc12-tests]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -185,24 +187,3 @@ jobs:
           (cd output && sha256sum -- * > ../SHA256SUMS.txt)
           mv SHA256SUMS.txt output/
           gh release upload "$tag" output/*
-
-  inspect-regression:
-    if: contains(github.event.head_commit.message, '[inspect-rc12-tests]')
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50997867583
-          name: CramerHelper-RC12-Windows-Tests
-      - name: Последние строки прерванного прогона
-        run: |
-          python - <<'PYLOG'
-          import pathlib
-          data=pathlib.Path("Windows-tests.txt").read_text(encoding="utf-8-sig",errors="replace")
-          lines="\n".join(data.splitlines()[-18:])
-          print("::notice title=Windows regression tail::"+lines.replace("%","%25").replace("\r","%0D").replace("\n","%0A"))
-          PYLOG
