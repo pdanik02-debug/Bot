@@ -24,14 +24,15 @@ jobs:
         run: |
           $apps = @{ CramerHelper = 'run.py'; CramerStaff = 'run_staff.py'; CramerServerManager = 'run_manager.py' }
           foreach ($app in $apps.Keys) {
-            python -m PyInstaller --noconfirm --clean --onefile --windowed --name $app --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --collect-data tzdata $apps[$app]
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $process = Start-Process -FilePath "dist/$app.exe" -ArgumentList '--smoke-test' -PassThru
-            if (!$process.WaitForExit(45000)) {
-              Stop-Process -Id $process.Id -Force
-              throw "$app smoke test timeout"
+            $entry = $apps[$app]
+            $buildLog = python -m PyInstaller --noconfirm --clean --onefile --windowed --name $app --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --collect-data tzdata $entry 2>&1
+            $code = $LASTEXITCODE
+            $buildLog | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0) {
+              $detail = ($buildLog | Select-Object -Last 8) -join " | "
+              Write-Host "::error::PyInstaller failed for ${app}: $detail"
+              exit $code
             }
-            if ($process.ExitCode -ne 0) { throw "$app smoke test failed: $($process.ExitCode)" }
           }
           Get-ChildItem dist/*.exe | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
@@ -43,6 +44,23 @@ jobs:
             dist/*.exe
             dist/SHA256SUMS-Windows.txt
           if-no-files-found: error
+      - name: Smoke test packaged Windows executables
+        shell: pwsh
+        run: |
+          foreach ($name in @('CramerHelper','CramerStaff','CramerServerManager')) {
+            $binary = (Resolve-Path "dist/$name.exe").Path
+            $process = Start-Process -FilePath $binary -ArgumentList '--smoke-test' -PassThru
+            if (!$process.WaitForExit(45000)) {
+              Stop-Process -Id $process.Id -Force
+              Write-Host "::error::${name}: smoke test timeout"
+              exit 1
+            }
+            $process.Refresh()
+            if ($process.ExitCode -ne 0) {
+              Write-Host "::error::${name}: smoke test failed with exit code $($process.ExitCode)"
+              exit 1
+            }
+          }
       - name: RC13 Windows regression
         timeout-minutes: 5
         run: python -u -m unittest discover -s tests -p "test_rc13*.py" -v
