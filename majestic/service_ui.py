@@ -46,17 +46,16 @@ class ServicePages(RecruitmentPages):
         elif section=="questions":
             host=area
             columns=Columns(area.layout_box)
-            left=columns.add("",3)
+            from .rc12_ui import panel
+            left=columns.add("",3,card=False)
             right=columns.add("Предпросмотр",2)
-            questions=QVBoxLayout()
-            left.addWidget(label("Вопросы анкеты","title"))
-            left.addLayout(questions)
-            left.addWidget(label("Оформление набора","title"))
-            form=form_for(left)
+            questions=panel(left,"Вопросы анкеты")
+            appearance=panel(left,"Оформление набора")
+            form=form_for(appearance)
             shortcuts=QHBoxLayout()
             for title, page, tab in (("Каналы набора","Discord","Каналы"),("Роли рекрутинга","Роли и права","Полномочия")):
                 shortcuts.addWidget(self.button(title,lambda s=page,t=tab:self.open_rc12_route(s,t)))
-            left.addLayout(shortcuts)
+            appearance.addLayout(shortcuts)
             panel_preview=label("","card")
             panel_preview.setTextFormat(Qt.TextFormat.PlainText)
             panel_preview.setWordWrap(True)
@@ -277,8 +276,8 @@ class ServicePages(RecruitmentPages):
                                  ("Сохранить настройки",lambda:apply("save"),True))
                 if section!="questions":
                     self.rc12_header_actions.addWidget(self.button("Проверить права",lambda:apply("check")))
-            elif section=="channels":
-                area.channel_action=lambda commit, done:apply("save" if commit else "check",finished=done)
+            elif area.shared_actions:
+                area.settings_action=lambda commit, done:apply("save" if commit else "check",finished=done)
             else:
                 tools=QHBoxLayout()
                 tools.addWidget(self.button("Проверить права",lambda:apply("check")))

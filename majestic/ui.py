@@ -1547,6 +1547,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             stamp_value = activity.get(player["member"])
             stamp = self.local_date(stamp_value).strftime("%d.%m %H:%M") if stamp_value else "—"
             records.append((player["nickname"] or player["name"],stat,len(owned),counts["completed"],percentage(rate),stamp))
+        self.rc12_caller_export=(("Коллер","Static ID","Создано","Проведено","Явка","Активность"),records)
         if records:
             def open_profile(index):
                 profile,owned,_=output[index]
@@ -1558,6 +1559,19 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                                           if listing.currentRow()>=0 else None))
         else:
             ranking.addWidget(label("Коллеры не найдены.", "muted"))
+
+    def export_callers(self):
+        self.draw_list("Коллеры")
+        report=getattr(self,"rc12_caller_export",None)
+        if not report:
+            return self.warn("Нет данных для экспорта.")
+        path,_=QFileDialog.getSaveFileName(self,"Сохранить отчёт","callers.csv","CSV (*.csv)")
+        if path:
+            headers,rows=report
+            with open(path,"w",encoding="utf-8-sig",newline="") as stream:
+                writer=csv.writer(stream,delimiter=";")
+                writer.writerow(headers)
+                writer.writerows([self.safe_csv(value) for value in row] for row in rows)
 
     def list_filter_dialog(self, page):
         current = self.filters[page]
@@ -2784,7 +2798,8 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         if self.rc12_editor and not self.rc12_leave_event():
             event.ignore()
             return
-        self.preferences.setValue("window/geometry",self.saveGeometry())
+        if self.preferences.value("window/remember",True,type=bool):
+            self.preferences.setValue("window/geometry",self.saveGeometry())
         super().closeEvent(event)
 
     def resizeEvent(self, event):
@@ -3055,7 +3070,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         redraw()
         initial=enabled.isChecked(),list(ordered)
         status=label("","muted")
-        def save():
+        def save(*,finished=None):
             applied=enabled.isChecked(),list(ordered)
             options = {"capt": True} if capt else {}
             def saved(_):
@@ -3063,6 +3078,8 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 initial=applied
                 status.setText("Приоритеты сохранены.")
                 self.channel_feedback("Приоритеты рангов сохранены.")
+                if finished:
+                    finished()
             self.network(lambda worker: worker.save_rank_priorities(guild,*applied,**options),
                          guarded(area,saved), self.warn,
                          operation="Сохранение приоритетов рангов")
@@ -3071,7 +3088,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 save()
         else:
             form.addRow(status)
-            form.addRow(self.button("Сохранить приоритеты",save,True))
+            area.settings_action=lambda commit,done:save(finished=done)
             area.guard(lambda:(enabled.isChecked(),ordered)!=initial,save)
 
     def copy_channel_details(self):
@@ -3461,8 +3478,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         buttons=QGridLayout()
         body.addLayout(buttons)
         for index,(caption, callback) in enumerate((
-                ("Загрузить", self.load_variant), ("Копировать", self.save_variant), ("Удалить", self.delete_variant),
-                ("Сохранить", self.style_save), ("Отправить тест", self.style_test))):
+                ("Загрузить", self.load_variant), ("Копировать", self.save_variant), ("Удалить", self.delete_variant))):
             buttons.addWidget(self.button(caption, callback, caption == "Сохранить"),index//3,index%3)
         self.design_notice = label("", "muted")
         body.addWidget(self.design_notice)
@@ -3807,6 +3823,12 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             self.design_presets.setCurrentText(name)
         self.store_write(update,saved)
 
+    def style_revert(self):
+        if self.style_loaded is not None:
+            self.style_drafts.pop(self.style_key,None)
+            self.apply_style(self.style_loaded)
+            self.design_notice.setText("Черновик оформления отменён.")
+
     def style_save(self):
         guild, kind = self.current_guild(), self.design_kind.currentData()
         if not guild:
@@ -4120,7 +4142,10 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             original=auto.isChecked()
         if area:
             area.guard(lambda:auto.isChecked()!=original,save)
-        if box is not None:
+        if area is not None:
+            self.rc12_footer(("Отменить",self.rc12_reload_area,False),("Сохранить настройки",save,True))
+            form.addRow(status)
+        elif box is not None:
             form.addRow(self.button("Сохранить",save,True))
             form.addRow(status)
         elif self.accept(dialog,form):

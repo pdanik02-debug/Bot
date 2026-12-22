@@ -276,7 +276,7 @@ def settings_dialog(window, guild, area, inventory, baseline, *, host=None, sect
         dialog.layout().addWidget(footer)
     else:
         host.layout_box.addWidget(footer)
-        footer.setVisible(section!="channels")
+        footer.setVisible(not host.shared_actions)
 
     def data():
         values = {}
@@ -362,8 +362,8 @@ def settings_dialog(window, guild, area, inventory, baseline, *, host=None, sect
 
     if host is not None:
         host.guard(draft_changed,lambda:apply(True))
-        if section=="channels":
-            host.channel_action=lambda commit, done:apply(commit,finished=done)
+        if host.shared_actions:
+            host.settings_action=lambda commit, done:apply(commit,finished=done)
     return dialog
 
 

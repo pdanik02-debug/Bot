@@ -14,16 +14,16 @@ class Columns(QWidget):
         self.columns.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         parent.addWidget(self)
 
-    def add(self, title, stretch=1):
+    def add(self, title, stretch=1, *, card=True):
         from .ui import label
 
-        card = QFrame(objectName="card")
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(14, 12, 14, 12)
+        container = QFrame(objectName="card") if card else QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(*((14, 12, 14, 12) if card else (0, 0, 0, 0)))
         layout.setSpacing(8)
         if title:
             layout.addWidget(label(title, "title"))
-        self.columns.addWidget(card, stretch, Qt.AlignmentFlag.AlignTop)
+        self.columns.addWidget(container, stretch, Qt.AlignmentFlag.AlignTop)
         return layout
 
     def resizeEvent(self, event):
@@ -56,7 +56,8 @@ class WorkArea(QWidget):
         self.layout_box.setSpacing(12)
         self.changed = None
         self.save = None
-        self.channel_action = None
+        self.settings_action = None
+        self.shared_actions = False
         self.disposed = False
         layout.addWidget(self)
         if title:

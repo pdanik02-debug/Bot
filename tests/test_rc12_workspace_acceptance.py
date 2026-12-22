@@ -320,7 +320,7 @@ class RC12WorkspaceAcceptance(TestCase):
 
         self.db.save_service_options(11,"finance",{"channel":0,"roles":[30],"exclude_users":[800]},1)
         page=self.route("Discord","Каналы")
-        actions=[area for area in self.window.rc12_form_guards if area.channel_action]
+        actions=[area for area in self.window.rc12_form_guards if area.settings_action]
         self.assertEqual(len(actions),5)
         recruitment,promotion,_,_,finance=actions
         for area in (recruitment,promotion,finance):
@@ -348,3 +348,14 @@ class RC12WorkspaceAcceptance(TestCase):
         self.assertEqual(self.window.stack.currentWidget(),page)
         self.assertEqual([area.changed() for area in actions],[False]*5)
         self.assertEqual(self.db.settings(11)["finance"],{"channel":61,"roles":[30],"exclude_users":[800]})
+
+    def test_w17_saves_local_window_preferences_without_touching_guild(self):
+        page=self.route("Приложение","Интерфейс")
+        controls={widget.text():widget for widget in page.findChildren(QCheckBox) if widget.isVisible()}
+        controls["Запоминать размер окна"].setChecked(False)
+        controls["Свернуть боковое меню"].setChecked(True)
+        before=self.db.settings(11)
+        self.click(self.window,"Сохранить настройки")
+        self.assertFalse(self.window.preferences.value("window/remember",True,type=bool))
+        self.assertTrue(self.window.preferences.value("rc12/sidebar_collapsed",False,type=bool))
+        self.assertEqual(self.db.settings(11),before)

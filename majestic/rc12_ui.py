@@ -912,6 +912,12 @@ class RC12Pages:
             choices=[("Настроить ранги",lambda:self.open_rc12_route("Роли и права","Ранги"),False)]
         elif route==("Discord","Подключение"):
             choices=[("Пригласить бота",self.invite_bot,False)]
+        elif route==("Публикации","Оформление"):
+            choices=[("Отправить тест",self.style_test,True)]
+        elif route==("Статистика","Коллеры"):
+            choices=[("Экспорт CSV",self.export_callers,True)]
+        elif route==("Правила семьи","Повышения"):
+            choices=[("Иерархия",lambda:self.open_rc12_route("Роли и права","Ранги"),False)]
         elif route==("Публикации","История"):
             choices=[("Создать сообщение",lambda:self.open_rc12_route("Публикации"),True)]
         elif route==("Управление данными","Периоды"):
@@ -929,7 +935,9 @@ class RC12Pages:
             self.rc12_header_actions.insertWidget(0,self.overview_period)
             self.overview_period.show()
         self.rc12_footer()
-        if route==("Discord","Подключение"):
+        if route==("Публикации","Оформление"):
+            self.rc12_footer(("Отменить",self.style_revert,False),("Сохранить настройки",self.style_save,True))
+        elif route==("Discord","Подключение"):
             self.rc12_footer(("Проверить подключение",self.run_diagnostics,True))
         elif route==("Discord","Family Hub"):
             self.rc12_footer(("К настройкам панели",lambda:self.open_rc12_route("Discord","Панели"),False),
@@ -1042,20 +1050,50 @@ class RC12Pages:
         self.rc12_form_guards=[]
         self.open_rc12_route(self.rc12_section,self.rc12_tab)
 
+    def rc12_settings_sequence(self, area, groups, commit, *, before=None, complete=None):
+        if self.job is not None:
+            return self.channel_feedback("Дождитесь завершения текущей операции.")
+        steps=[host.settings_action for host in groups
+               if host.settings_action and (not commit or host.changed())]
+        def proceed():
+            if not area.active:
+                return
+            if self.job is not None:
+                self.job_continuation=proceed
+            elif steps:
+                steps.pop(0)(commit,proceed)
+            elif complete:
+                complete()
+        if before:
+            before(proceed)
+        else:
+            proceed()
+
+    def rc12_settings_actions(self, area, groups, *, check=False):
+        def run(commit):
+            self.rc12_settings_sequence(area,groups,commit)
+        if check:
+            self.rc12_header_actions.addWidget(self.button("Проверить права",lambda:run(False)))
+        self.rc12_footer(("Отменить",self.rc12_reload_area,False),("Сохранить настройки",lambda:run(True),True))
+
     def rc12_channel_settings(self,tab):
         from .personnel_ui import open_settings
         from .ui import clear
 
         self.rc12_form_guards=[]
         if tab=="Приоритеты":
-            for layout in self.rc12_priority_columns:
+            hosts=[]
+            for index,layout in enumerate(self.rc12_priority_columns):
                 while layout.count()>1:
                     item=layout.takeAt(1)
                     if item.widget() is not None:
                         item.widget().hide()
                         item.widget().deleteLater()
-            for capt,layout in enumerate(self.rc12_priority_columns):
-                self.rank_priorities(capt=bool(capt),area=WorkArea(self,layout))
+                host=WorkArea(self,layout)
+                host.shared_actions=True
+                hosts.append(host)
+                self.rank_priorities(capt=bool(index),area=host)
+            self.rc12_settings_actions(hosts[0],hosts)
             return
 
         def cancel():
@@ -1106,6 +1144,8 @@ class RC12Pages:
         hosts={key:WorkArea(self,group) for key,group in (
             ("recruitment",recruitment),("promotion",personnel),
             ("discipline",personnel),("publication",publication),("finance",publication))}
+        for host in hosts.values():
+            host.shared_actions=True
         def read():
             settings=self.store.settings(guild)
             return (settings.get("recruitment",{}),settings.get("finance",{}),
@@ -1120,27 +1160,15 @@ class RC12Pages:
             self.service_settings("finance",(finance_options,()),area=hosts["finance"],section="channels")
             publication.addWidget(self.button("Права публикации",lambda:self.open_rc12_route("Роли и права","Полномочия")))
             def run_groups(commit):
-                if self.job is not None:
-                    return self.channel_feedback("Дождитесь завершения текущей операции.")
-                steps=[host.channel_action for host in hosts.values()
-                       if host.channel_action and (not commit or host.changed())]
-                def proceed():
-                    if not area.active:
-                        return
-                    if self.job is not None:
-                        self.job_continuation=proceed
-                        return
-                    if steps:
-                        steps.pop(0)(commit,proceed)
-                    elif commit and not base_changed:
-                        self.channel_feedback("Изменённые группы сохранены.")
                 base_changed=commit and changed()
                 if base_changed:
-                    self.save_channels(continuation=proceed)
+                    before=lambda done:self.save_channels(continuation=done)
                 elif not commit:
-                    self.check_permissions(continuation=proceed)
+                    before=lambda done:self.check_permissions(continuation=done)
                 else:
-                    proceed()
+                    before=None
+                self.rc12_settings_sequence(area,hosts.values(),commit,before=before,
+                    complete=(lambda:self.channel_feedback("Изменённые группы сохранены.")) if commit and not base_changed else None)
 
             clear(self.rc12_header_actions)
             self.rc12_header_actions.addWidget(self.button("Проверить права",lambda:run_groups(False)))
@@ -1175,6 +1203,8 @@ class RC12Pages:
             extra=columns.add(sub,2)
             destination="Апелляции" if tab=="Апелляции" else "Передача ресурсов"
             extra.addWidget(self.button("Открыть очередь",lambda:self.open_rc12_route("Персонал",destination)))
+            form.shared_actions=True
+            self.rc12_settings_actions(area,[form])
             return open_settings(self,"discipline",host=form,section="appeal" if tab=="Апелляции" else None)
         if target=="Полномочия":
             if tab=="Обязанности":
@@ -1182,13 +1212,19 @@ class RC12Pages:
                 box=columns.add("Коллеры и рекрутеры",3)
                 notes=columns.add("Действующие должности",2)
                 notes.addWidget(self.button("Открыть список",lambda:self.open_rc12_route("Персонал","Должности")))
-                return open_settings(self,"promotion",host=WorkArea(self,box),section="duties")
+                host=WorkArea(self,box)
+                host.shared_actions=True
+                self.rc12_settings_actions(area,[host])
+                return open_settings(self,"promotion",host=host,section="duties")
             columns=Columns(area.layout_box,breakpoint=850)
             left=columns.add("",1)
             right=columns.add("",1)
             hosts={kind:WorkArea(self,panel(column,title)) for column,kind,title in (
                 (left,"recruitment","Рекрутинг"),(left,"promotion","Повышения и должности"),
                 (right,"discipline","Дисциплина"),(right,"publication","Публикации"))}
+            for host in hosts.values():
+                host.shared_actions=True
+            self.rc12_settings_actions(area,hosts.values(),check=True)
             guild=area.guild
             if guild:
                 def load():
@@ -1237,7 +1273,25 @@ class RC12Pages:
                 appearance.addWidget(note("Тема · Графитовая\nЯзык · Русский\nМасштаб · системные настройки Windows"))
                 navigation=columns.add("Навигация")
                 navigation.addWidget(self.button("Найти настройку",self.global_search.setFocus))
-                navigation.addWidget(self.button("Свернуть / раскрыть меню",self.toggle_rc12_sidebar))
+                remember=QCheckBox("Запоминать размер окна")
+                remember.setChecked(self.preferences.value("window/remember",True,type=bool))
+                compact=QCheckBox("Свернуть боковое меню")
+                compact.setChecked(self.rc12_collapsed)
+                appearance.addWidget(remember)
+                appearance.addWidget(compact)
+                navigation.addWidget(self.button("Сбросить вид",lambda:(compact.setChecked(False),remember.setChecked(True))))
+                def changed():
+                    return (remember.isChecked()!=self.preferences.value("window/remember",True,type=bool)
+                            or compact.isChecked()!=self.rc12_collapsed)
+                def save():
+                    self.preferences.setValue("window/remember",remember.isChecked())
+                    if not remember.isChecked():
+                        self.preferences.remove("window/geometry")
+                    if compact.isChecked()!=self.rc12_collapsed:
+                        self.toggle_rc12_sidebar()
+                    self.statusBar().showMessage("Настройки интерфейса сохранены.",5000)
+                area.guard(changed,save)
+                self.rc12_footer(("Отменить",self.rc12_reload_area,False),("Сохранить настройки",save,True))
             elif tab=="Обновления":
                 columns=Columns(area.layout_box)
                 content=columns.add("Версия приложения")
