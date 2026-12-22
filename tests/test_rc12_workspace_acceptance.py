@@ -318,15 +318,16 @@ class RC12WorkspaceAcceptance(TestCase):
     def test_channel_footer_saves_only_changed_groups_in_order(self):
         from types import SimpleNamespace
 
+        self.db.save_service_options(11,"finance",{"channel":0,"roles":[30],"exclude_users":[800]},1)
         page=self.route("Discord","Каналы")
         actions=[area for area in self.window.rc12_form_guards if area.channel_action]
-        self.assertEqual(len(actions),4)
-        recruitment, promotion, _, _=actions
-        for area in (recruitment,promotion):
+        self.assertEqual(len(actions),5)
+        recruitment,promotion,_,_,finance=actions
+        for area in (recruitment,promotion,finance):
             picker=next(widget for widget in area.findChildren(QComboBox)
                         if widget.isVisible() and widget.findData(61)>=0)
             picker.setCurrentIndex(picker.findData(61))
-        self.assertEqual([area.changed() for area in actions],[True,True,False,False])
+        self.assertEqual([area.changed() for area in actions],[True,True,False,False,True])
         calls=[]
         db=self.db
 
@@ -343,6 +344,7 @@ class RC12WorkspaceAcceptance(TestCase):
         self.addCleanup(setattr,self.window,"worker",None)
         with patch.object(self.window,"network",side_effect=lambda task,done,*a,**kw:done(task(Transport()))):
             self.click(self.window,"Сохранить настройки")
-        self.assertEqual(calls,[(11,"recruitment"),(11,"promotion")])
+        self.assertEqual(calls,[(11,"recruitment"),(11,"promotion"),(11,"finance")])
         self.assertEqual(self.window.stack.currentWidget(),page)
-        self.assertEqual([area.changed() for area in actions],[False]*4)
+        self.assertEqual([area.changed() for area in actions],[False]*5)
+        self.assertEqual(self.db.settings(11)["finance"],{"channel":61,"roles":[30],"exclude_users":[800]})

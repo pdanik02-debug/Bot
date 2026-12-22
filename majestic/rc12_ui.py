@@ -1105,18 +1105,19 @@ class RC12Pages:
             return
         hosts={key:WorkArea(self,group) for key,group in (
             ("recruitment",recruitment),("promotion",personnel),
-            ("discipline",personnel),("publication",publication))}
+            ("discipline",personnel),("publication",publication),("finance",publication))}
         def read():
-            return (self.store.settings(guild).get("recruitment",{}),
+            settings=self.store.settings(guild)
+            return (settings.get("recruitment",{}),settings.get("finance",{}),
                     {key:self.store.people_config(guild,key) for key in ("promotion","discipline","publication")})
         def loaded(data):
-            recruitment_options,configs=data
+            recruitment_options,finance_options,configs=data
             self.service_settings("recruitment",(recruitment_options,()),area=hosts["recruitment"],section="channels")
             for key,config in configs.items():
                 open_settings(self,key,section="channels",host=hosts[key],baseline=config)
             recruitment.addWidget(self.button("Редактор анкеты",lambda:self.open_rc12_route("Рекрутинг","Анкета и панель")))
             personnel.addWidget(self.button("Журнал персонала",lambda:self.open_rc12_route("Discord","Журналы")))
-            publication.addWidget(self.button("Канал выплат",lambda:self.open_rc12_route("Роли и права","Доступ к финансам")))
+            self.service_settings("finance",(finance_options,()),area=hosts["finance"],section="channels")
             publication.addWidget(self.button("Права публикации",lambda:self.open_rc12_route("Роли и права","Полномочия")))
             def run_groups(commit):
                 if self.job is not None:

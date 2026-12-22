@@ -24,6 +24,7 @@ class ServicePages(RecruitmentPages):
                 area.layout_box.addWidget(label("Выберите доступный сервер Discord.","muted"))
                 return
             return self.warn("Настройки доступны владельцу Cramer.")
+        finance_details=kind=="finance" and section!="channels"
         if data is None:
             def load():
                 return self.store.settings(guild).get(kind,{}),self.store.payout_candidates(guild) if kind=="finance" else ()
@@ -37,7 +38,7 @@ class ServicePages(RecruitmentPages):
         if area is None:
             dialog,form=self.form_dialog(title,size=(690,440) if kind=="finance" else (760,720))
             host=dialog
-        elif kind=="finance":
+        elif finance_details:
             host=area
             columns=Columns(area.layout_box)
             form=form_for(columns.add("Доступ",3))
@@ -82,7 +83,7 @@ class ServicePages(RecruitmentPages):
             form=form_for(area.layout_box)
         if kind == "finance":
             channels = (("channel", "Закрытый канал выплат"),)
-            roles = (("roles", "Доступ к выплатам"), ("exclude_roles", "Исключаемые роли"))
+            roles = (("roles", "Доступ к выплатам"), ("exclude_roles", "Исключаемые роли")) if finance_details else ()
         else:
             channels = (("public", "Канал набора"), ("review", "Закрытый канал заявок"), *VOICE_FIELDS)
             roles = (("recruiter_roles", "Рекрутеры"), ("lead_roles", "Руководство"), ("grant_roles", "Роли при принятии"))
@@ -116,7 +117,7 @@ class ServicePages(RecruitmentPages):
         for key, title in roles:
             role_lists[key] = self.role_picker(inventory.get("roles", []), options.get(key, []))
             (exclusions if area is not None and key=="exclude_roles" else form).addRow(title,role_lists[key])
-        if kind == "finance":
+        if finance_details:
             form=exclusions if area is not None else form
             names = {row["member"]: row["server_nickname"] or row["nickname"] for row in people}
             details = {row["member"]: " · ".join(value for value in (
@@ -171,7 +172,7 @@ class ServicePages(RecruitmentPages):
                       [self.checked_roles(item) for item in role_lists.values()])
             if builder is not None:
                 return fields + (builder.read(), description.text(), accent.text())
-            return fields + (list(excluded.selected),) if kind=="finance" else fields
+            return fields + (list(excluded.selected),) if finance_details else fields
 
         initial = snapshot()
         if dialog is not None:
@@ -198,7 +199,7 @@ class ServicePages(RecruitmentPages):
             footer.addWidget(publish, 1)
         elif section=="questions":
             self.rc12_header_actions.addWidget(publish)
-        if kind == "finance":
+        if finance_details:
             form.addRow(label("Команда /финансы открывает личное меню в выбранном канале.", "muted"))
         host_layout=dialog.layout() if dialog is not None else area.layout_box
         host_layout.addWidget(status)
@@ -213,7 +214,7 @@ class ServicePages(RecruitmentPages):
                     raise ValueError("Выберите канал из результатов поиска.")
                 data = options | {key: picker.currentData() for key, picker in pickers.items()}
                 data.update({key: self.checked_roles(widget) for key, widget in role_lists.items()})
-                if kind == "finance":
+                if finance_details:
                     data["exclude_users"] = list(excluded.selected)
                 elif builder is not None:
                     if not re.fullmatch(r"#[0-9A-Fa-f]{6}", accent.text().strip()):
