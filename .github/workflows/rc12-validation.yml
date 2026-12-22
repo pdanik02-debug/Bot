@@ -203,6 +203,6 @@ jobs:
           python - <<'PYLOG'
           import pathlib
           data=pathlib.Path("Windows-tests.txt").read_text(encoding="utf-8-sig",errors="replace")
-          lines="\n".join(data.splitlines()[-55:])
+          lines="\n".join(data.splitlines()[-18:])
           print("::notice title=Windows regression tail::"+lines.replace("%","%25").replace("\r","%0D").replace("\n","%0A"))
           PYLOG
