@@ -107,13 +107,26 @@ class QuestionBuilder(QWidget):
         questions_layout.addWidget(self.question_scroll, 1)
         self.add_question = self.window.button("＋ Добавить вопрос", lambda: self.edit(None))
         self.add_question.setStyleSheet("QPushButton { border: 1px dashed #ff5365; padding: 10px; }")
-        questions_layout.addWidget(self.add_question)
+        self.ordering=False
         if preview_layout is not None:
+            toolbar=QHBoxLayout()
+            toolbar.addStretch()
+            self.add_question.setStyleSheet("")
+            toolbar.addWidget(self.add_question)
+            order=self.window.button("Порядок вопросов",lambda:None)
+            order.setCheckable(True)
+            def change_order(enabled):
+                self.ordering=enabled
+                self.render()
+            order.toggled.connect(change_order)
+            toolbar.addWidget(order)
+            questions_layout.addLayout(toolbar)
             self.question_scroll.setMinimumHeight(250)
             self.preview=preview_layout
             self.settings_form=settings_form
             layout.addWidget(questions_tab)
         else:
+            questions_layout.addWidget(self.add_question)
             self.tabs = QTabWidget()
             self.tabs.setMinimumHeight(430)
             layout.addWidget(self.tabs)
@@ -233,11 +246,13 @@ class QuestionBuilder(QWidget):
                 button.setEnabled(enabled)
                 button.setFixedWidth(27)
                 controls.addWidget(button)
+                button.setVisible(self.ordering)
             remove = self.window.button("×", lambda q=question:self.remove(q))
             remove.setAccessibleName(f"Удалить · {question['label']}")
             remove.setEnabled(question["id"] not in IDENTITY_KEYS)
             remove.setFixedWidth(27)
             controls.addWidget(remove)
+            remove.setVisible(self.ordering)
             grid.addLayout(controls, index, 3)
         self.list.cards.addWidget(panel)
         self.list.cards.addStretch()

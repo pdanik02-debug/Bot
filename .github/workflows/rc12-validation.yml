@@ -131,7 +131,7 @@ jobs:
           python scripts/check_41_rc7_upgrade.py "$previous" 4.1.0-rc.11 > output/rc11-to-rc12.json
       - name: Сборка Ubuntu
         run: |
-          git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC12_UPGRADE_RU.md scripts/server_backup.py scripts/manager_helper.py | gzip -n > output/CramerHelper-Ubuntu.tar.gz
+          git archive HEAD majestic deploy/ubuntu docs/CRAMER_4_1_RC12_UPGRADE_RU.md scripts/server_backup.py scripts/manager_helper.py scripts/check_headless_rc5.py | gzip -n > output/CramerHelper-Ubuntu.tar.gz
           cd output
           sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
       - name: Проверить пакет через Server Manager
@@ -142,7 +142,11 @@ jobs:
           sudo install -d -m 0755 /opt/cramer-manager-ci
           sudo /usr/bin/python3 -m venv /opt/cramer-manager-ci/runtime-venv
           sudo /opt/cramer-manager-ci/runtime-venv/bin/pip install -r deploy/ubuntu/requirements.txt
-          sudo /usr/bin/python3 scripts/check_manager_ubuntu.py /opt/cramer-manager-ci v4.1.0-rc.12 output/CramerHelper-Ubuntu.tar.gz output/SHA256SUMS-Ubuntu.txt > output/manager-ubuntu-results.json
+          if ! sudo /usr/bin/python3 scripts/check_manager_ubuntu.py /opt/cramer-manager-ci v4.1.0-rc.12 output/CramerHelper-Ubuntu.tar.gz output/SHA256SUMS-Ubuntu.txt > output/manager-ubuntu-results.json 2> manager-error.txt; then
+            message=$(tail -8 manager-error.txt | tr '\n' ' ')
+            echo "::error::${message}"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: CramerHelper-RC12-Ubuntu

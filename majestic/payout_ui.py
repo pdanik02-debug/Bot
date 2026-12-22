@@ -93,12 +93,24 @@ class PayoutPages:
         if area is None:
             form.addRow(summary)
         else:
+            results=form_for(result_box)
+            result_count=label("0")
+            result_amount=label("—")
+            result_fund=label("—")
+            results.addRow("Выбранные участники",result_count)
+            results.addRow("Сумма фонда",result_amount)
+            results.addRow("Распределяемая сумма",result_fund)
             result_box.addWidget(summary)
+            result_box.addWidget(label("Экспорт TXT не означает оплату.","muted"))
 
         def payload():
             return {key:edit.text() for key,edit in values.items()}|{"members":sorted(selected)}
 
         def calculate():
+            if area is not None:
+                result_count.setText(str(len(selected)))
+                result_amount.setText("—")
+                result_fund.setText("—")
             if not selected:
                 summary.setText("Выберите получателей.")
                 return
@@ -106,6 +118,9 @@ class PayoutPages:
             def show(result):
                 if payload()!=params:
                     return
+                if area is not None:
+                    result_amount.setText(f"{params['amount']} $")
+                    result_fund.setText(f"{result['fund']} $")
                 summary.setText(f"Фонд {result['fund']} $ · Каждому {result['each']} $ · Получателей {len(selected)}\n"
                                 f"Остаток фонда {result['fund_remainder']} $ · Остаток суммы {result['remainder']} $\n"
                                 +"\n".join(result["problems"][:5]))

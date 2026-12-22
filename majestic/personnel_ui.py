@@ -3,7 +3,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QFormLayout, QGridLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+    QHeaderView, QLabel, QLineEdit, QPushButton, QRadioButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .personnel import PANELS, RANKS
 from .widgets import MultiChoice, PageSpinBox
@@ -157,6 +157,21 @@ def settings_dialog(window, guild, area, inventory, baseline, *, host=None, sect
             form.addRow("Доступ к назначениям",field["policy"])
             field["destinations"] = MultiChoice(channels,baseline["destinations"],title="Выбор каналов",noun="каналы")
             form.addRow(named["destinations"], field["destinations"])
+            if section=="channels":
+                policy=field["policy"]
+                options=QWidget()
+                row=QVBoxLayout(options)
+                row.setContentsMargins(0,0,0,0)
+                for caption,key in (("Любой доступный текстовый канал","all"),("Только выбранные каналы","selected")):
+                    choice=QRadioButton(caption,options)
+                    choice.setChecked(policy.currentData()==key)
+                    choice.toggled.connect(lambda enabled,k=key:enabled and policy.setCurrentIndex(policy.findData(k)))
+                    row.addWidget(choice)
+                form.insertRow(form.getWidgetPosition(policy)[0],"Где разрешена публикация",options)
+                form.setRowVisible(policy,False)
+                policy.currentIndexChanged.connect(lambda:form.setRowVisible(field["destinations"],policy.currentData()=="selected"))
+                form.setRowVisible(field["destinations"],policy.currentData()=="selected")
+
         if area == "promotion" and "catalog" not in baseline and host is None:
             heading(form, "Ранговые роли")
             mapping=QWidget()
