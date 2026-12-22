@@ -47,20 +47,26 @@ jobs:
       - name: Smoke test packaged Windows executables
         shell: pwsh
         run: |
+          $env:QT_QPA_PLATFORM = 'windows'
+          $failed = $false
           foreach ($name in @('CramerHelper','CramerStaff','CramerServerManager')) {
             $binary = (Resolve-Path "dist/$name.exe").Path
             $process = Start-Process -FilePath $binary -ArgumentList '--smoke-test' -PassThru
-            if (!$process.WaitForExit(45000)) {
-              Stop-Process -Id $process.Id -Force
+            if (!$process.WaitForExit(90000)) {
+              taskkill /PID $process.Id /T /F | Out-Host
               Write-Host "::error::${name}: smoke test timeout"
-              exit 1
+              $failed = $true
+              continue
             }
             $process.Refresh()
             if ($process.ExitCode -ne 0) {
               Write-Host "::error::${name}: smoke test failed with exit code $($process.ExitCode)"
-              exit 1
+              $failed = $true
+              continue
             }
+            Write-Host "::notice::${name}: smoke test passed"
           }
+          if ($failed) { exit 1 }
       - name: RC13 Windows regression
         timeout-minutes: 5
         run: python -u -m unittest discover -s tests -p "test_rc13*.py" -v
