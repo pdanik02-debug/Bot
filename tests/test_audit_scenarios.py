@@ -127,6 +127,9 @@ class AuditScenarios(unittest.TestCase):
                 for new_command in ("сообщение","дисциплина"):
                     with self.assertRaisesRegex(ValueError,"отключена|доступа"):
                         await command(new_command)
+                with patch("majestic.leave_discord.leave_menu", new_callable=AsyncMock) as leave_menu:
+                    await command("отпуск")
+                    leave_menu.assert_awaited_once()
                 self.assertIsNone(bot.tree.get_command("анкета_фото"))
                 self.assertEqual(invoked, {item.name for item in bot.tree.get_commands()})
         asyncio.run(run())

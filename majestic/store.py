@@ -10,6 +10,9 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from .registration import Registration
+from .leave import LeaveData
+from .custom_panels import CustomPanels
+from .voice_audit import VoiceAuditData
 from .event_operations import EventOperations
 from .family_features import FamilyFeatures
 from .workspace import WorkspaceData
@@ -119,7 +122,7 @@ from .rank_catalog import RankCatalog
 from .publications import Publications
 
 
-class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data, StatisticsAdmin, FamilyHubData, FullStatisticsReset, DiscordRC7Data, FinanceAdministration, Personnel, Publications, RankCatalog):
+class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data, StatisticsAdmin, FamilyHubData, FullStatisticsReset, DiscordRC7Data, FinanceAdministration, Personnel, Publications, RankCatalog, LeaveData, VoiceAuditData, CustomPanels):
     def __init__(self, path):
         self.path = path
         self.migrate()
@@ -135,6 +138,9 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
         self.migrate_rc6()
         self.migrate_rc7()
         self.migrate_personnel()
+        self.migrate_leave()
+        self.migrate_voice_audit()
+        self.migrate_custom_panels()
         self.migrate_publications()
         self.migrate_rank_catalog()
         with self.db() as db:

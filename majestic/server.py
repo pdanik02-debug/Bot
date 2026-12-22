@@ -47,7 +47,7 @@ class Server(DiscordDesktopActions):
         self.state = "Остановлен"
         self.bot = None
 
-    def app(self):
+    def app(self, staff=None):
         @web.middleware
         async def authenticate(request, handler):
             expected = ("Bearer " + self.secret).encode()
@@ -67,6 +67,8 @@ class Server(DiscordDesktopActions):
         app.router.add_get("/v1/health", self.health)
         app.router.add_get("/v1/probe",self.probe)
         app.router.add_post("/v1/rpc", self.rpc)
+        if staff is not None:
+            app.router.add_post("/v1/staff/revoke", staff.revoke_all)
         return app
 
     def gateway_latency(self):
@@ -187,7 +189,22 @@ async def serve(args, token, secret, profile):
     ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
     ssl_context.load_cert_chain(args.cert, args.key)
-    runner = web.AppRunner(service.app(), access_log=None)
+    staff = None
+    staff_runner = None
+    if args.staff_config:
+        from .staff_server import StaffServer
+        config = json.loads(args.staff_config.read_text(encoding="utf-8"))
+        roles = {}
+        for guild, bindings in config["guilds"].items():
+            deputy, leader = (int(bindings[key]) for key in ("deputy", "leader"))
+            if min(int(guild), deputy, leader) <= 0 or len({int(guild), deputy, leader}) != 3:
+                raise ValueError("Укажите отдельные Discord ID сервера, Deputy и Leader.")
+            roles[int(guild)] = frozenset((deputy, leader))
+        credential_dir = Path(os.environ["CREDENTIALS_DIRECTORY"])
+        client_secret = (credential_dir / "staff-oauth-secret").read_text().strip()
+        staff = StaffServer(service, str(config["client_id"]), client_secret, config["redirect_uri"], roles)
+        staff_runner = web.AppRunner(staff.app(), access_log=None)
+    runner = web.AppRunner(service.app(staff), access_log=None)
     await runner.setup()
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -197,7 +214,11 @@ async def serve(args, token, secret, profile):
                          test_guild=profile.guild_id if profile else None) as bot:
         try:
             service.bot = bot
+            bot.staff_access_api = staff
             await web.TCPSite(runner, args.host, args.port, ssl_context=ssl_context).start()
+            if staff_runner:
+                await staff_runner.setup()
+                await web.TCPSite(staff_runner, args.staff_host, args.staff_port, ssl_context=ssl_context).start()
             service.state = "Подключение"
             start = profile.connect(bot, token, reconnect=True) if profile else bot.start(token, reconnect=True)
             gateway = asyncio.create_task(start)
@@ -215,6 +236,8 @@ async def serve(args, token, secret, profile):
                 directory_refresh.cancel()
                 await asyncio.gather(gateway, shutdown, directory_refresh, return_exceptions=True)
         finally:
+            if staff_runner:
+                await staff_runner.cleanup()
             await runner.cleanup()
 
 
@@ -227,6 +250,9 @@ def main():
     parser.add_argument("--key", type=Path, required=True)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8443)
+    parser.add_argument("--staff-config", type=Path)
+    parser.add_argument("--staff-host", default="127.0.0.1")
+    parser.add_argument("--staff-port", type=int, default=8444)
     parser.add_argument("--test-guild", type=int)
     parser.add_argument("--test-bot", type=int)
     args = parser.parse_args()

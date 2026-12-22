@@ -1,9 +1,10 @@
 """Private discipline panels and resource-transfer workflows."""
+from io import BytesIO
 from uuid import uuid4
 
 import discord
 
-from .control import SafeView, wizard_reply
+from .control import QUIET, SafeView, add_button, wizard_reply
 from .personnel import clean_text, sanction_terms
 from .personnel_discord import (Form, acknowledge, assert_person, authorized, check_family, checked_channel, embed,
     escaped, is_family, roles_of, search_form, show_button)
@@ -100,21 +101,32 @@ async def personal_sanction(bot, interaction, scope, number, history, offset):
     async def claim(clicked, kind):
         assert_person(clicked, scope)
 
-        async def submit(current, note, value=""):
+        async def submit(current, note, value="", evidence=None):
             await check_family(bot, current, scope, fresh=True)
             count = decimal_entry(value, "Количество") if kind == "transfer" else 0
-            await bot.call("sanction_claim", scope[0], number, scope[1], kind, count, note)
+            await bot.call("sanction_claim", scope[0], number, scope[1], kind, count, note, evidence=evidence)
             await personal_sanction(bot, current, scope, number, history, offset)
 
         fields = [("Комментарий" if kind == "transfer" else "Причина апелляции", "", 550, kind == "appeal")]
         if kind == "transfer":
             remaining=case["terms"]["amount"]-case["confirmed"]
             fields.insert(0,("Количество", "", 10, True))
+            upload = discord.ui.FileUpload(min_values=1, max_values=1)
+
             async def reordered(current, value, note):
-                await submit(current,note,value)
+                from .evidence import MAX_BYTES
+                await check_family(bot, current, scope, fresh=True)
+                if len(upload.values) != 1:
+                    raise ValueError("Прикрепите скриншот передачи.")
+                attachment = upload.values[0]
+                if attachment.size > MAX_BYTES or attachment.content_type not in ("image/png", "image/jpeg"):
+                    raise ValueError("Прикрепите скриншот PNG или JPEG до 4 МБ.")
+                await current.response.defer(ephemeral=True)
+                await submit(current, note, value, await attachment.read())
             remaining=f"Осталось подтвердить: {remaining} · {case['terms']['resource']}"
             modal=Form("Передал ресурсы",fields,reordered)
             modal.inputs[0].placeholder=remaining[:100]
+            modal.add_item(discord.ui.Label(text="Скриншот передачи на склад", component=upload))
         else:
             modal=Form("Обжалование взыскания",fields,submit)
         await clicked.response.send_modal(modal)
@@ -165,6 +177,19 @@ async def staff_access(bot, interaction, scope, right=None):
                                     context=(interaction.channel_id, contexts))
     await checked_channel(interaction.guild, interaction.channel_id, closed=True)
     return actor, config
+
+
+
+def persistent_discipline_view(bot):
+    from .service_discord import validate_panel
+
+    async def open_panel(interaction):
+        await validate_panel(bot, interaction, "discipline")
+        await discipline_panel(bot, interaction, (interaction.guild_id, interaction.user.id))
+
+    view = SafeView(timeout=None)
+    add_button(view, "Открыть дисциплину", open_panel, custom_id="cramer:discipline:open")
+    return view
 
 
 async def discipline_panel(bot, interaction, scope, *, mode="active", member=None, offset=0):
@@ -357,8 +382,12 @@ async def staff_case(bot, interaction, scope, number):
     if case["state"] == "active" and roles_of(actor).intersection(config["remove"]):
         show_button(view, "Снять взыскание", remove, primary=True)
     show_button(view, "Назад", back)
+    notification = await bot.call("discipline_dm_status", scope[0], number)
+    caption = {"pending": "В очереди", "uncertain": "Доставка не подтверждена",
+               "delivered": "Доставлено", "forbidden": "ЛС недоступны"}
     await wizard_reply(interaction, None, view, embed=embed("ВЗЫСКАНИЕ", f"<@{case['member']}>\n" + case_text(case) +
-                       (f"\nРешение: {escaped(case['decision'])}" if case["decision"] else "")))
+                       (f"\nРешение: {escaped(case['decision'])}" if case["decision"] else "")
+                       + (f"\nУведомление: {caption[notification['state']]}" if notification else "")))
 
 
 async def review_claim(bot, interaction, scope, record):
@@ -392,6 +421,34 @@ async def review_claim(bot, interaction, scope, record):
         show_button(view, "Уточнить количество", lambda current: decide(current, True, adjust=True))
     show_button(view, "Отклонить", lambda current: decide(current, False))
     show_button(view, "Назад", back)
-    await wizard_reply(interaction, None, view, embed=embed("ПРОВЕРКА ПЕРЕДАЧИ" if right == "verify" else "АПЕЛЛЯЦИЯ",
+    evidence = await bot.call("sanction_evidence", scope[0], record["id"]) if right == "verify" else None
+    file = discord.File(BytesIO(evidence), filename="proof.png") if evidence else None
+    await wizard_reply(interaction, None, view, file=file, embed=embed("ПРОВЕРКА ПЕРЕДАЧИ" if right == "verify" else "АПЕЛЛЯЦИЯ",
         f"<@{case['member']}>\n{case_text(case)}\n" + (f"Отчёт: {record['amount']}\n" if right == "verify" else "")
-        + escaped(record["note"], 550)))
+        + escaped(record["note"], 550)
+        + ("\nАрхивная запись без скриншота." if right == "verify" and not evidence else "")))
+
+
+async def deliver_discipline_notifications(bot, guild):
+    for number in await bot.call("discipline_dm_pending", guild.id):
+        case = await bot.call("sanction", guild.id, number)
+        if not await bot.call("discipline_dm_claim", guild.id, number):
+            continue
+        try:
+            member = await guild.fetch_member(case["member"])
+            view = None
+            panel = await bot.call("service_panel", guild.id, "family_hub")
+            if panel and panel["message"]:
+                view = discord.ui.View()
+                view.add_item(discord.ui.Button(label="Открыть Family Hub",
+                    url=f"https://discord.com/channels/{guild.id}/{panel['channel']}/{panel['message']}"))
+            text = f"{case_text(case)}\nОтветственный: <@{case['actor']}>"
+            message = await member.send(embed=embed("ВЫДАНО ВЗЫСКАНИЕ", text), view=view,
+                                        allowed_mentions=QUIET, nonce=f"sanction:{number}")
+        except (discord.Forbidden, discord.NotFound):
+            await bot.call("discipline_dm_record", guild.id, number, "forbidden")
+        except (discord.HTTPException, OSError):
+            # Delivery may have succeeded before the connection failed.
+            continue
+        else:
+            await bot.call("discipline_dm_record", guild.id, number, "delivered", message.id)

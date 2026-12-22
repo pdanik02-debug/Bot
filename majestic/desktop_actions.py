@@ -492,6 +492,88 @@ class DesktopActions:
             await self.check_service(guild_id, kind, current)
             await install_panel(self.bot, guild, kind, options=current)
 
+    async def desktop_work_journal(self, guild_id, category, query=""):
+        import asyncio
+        from .work_journal import work_journal
+        guild = self.resolve_guild(guild_id)
+        await self.operator(guild, administrator=True)
+        areas = {"administration", "events", "recruitment", "promotion", "discipline", "publication", "voice", "leave"}
+        if category:
+            if category not in areas:
+                raise ValueError("Неизвестная категория журнала.")
+            areas = {category}
+        return await asyncio.to_thread(work_journal, self.bot.store, guild.id, areas, query[:100])
+
+    async def desktop_custom_panels(self, guild_id, action="list", panel=None, revision=None, data=None):
+        from .custom_panels import publish_custom_panel
+        guild = self.resolve_guild(guild_id)
+        await self.operator(guild, administrator=True)
+        if action == "list":
+            return await self.bot.call("custom_panels", guild.id)
+        if action == "publish":
+            return await publish_custom_panel(self.bot, guild, panel, revision, data)
+        if action != "remove":
+            raise ValueError("Неизвестная операция.")
+        async with self.bot.event_lock(("custom-panel", guild.id, panel)):
+            previous = await self.bot.call("custom_panel", guild.id, panel)
+            if not previous or previous["revision"] != revision:
+                raise ValueError("Панель изменилась. Обновите список.")
+            await self.bot.call("custom_panel_disable", guild.id, panel, revision)
+            try:
+                channel = await guild.fetch_channel(previous["config"]["channel"])
+                if channel.guild.id == guild.id:
+                    await channel.get_partial_message(previous["message"]).delete()
+            except discord.NotFound:
+                pass
+            except (discord.HTTPException, OSError):
+                return {"message": "Панель отключена. Удалить сообщение в Discord не удалось."}
+            return {"message": "Панель удалена."}
+
+    async def desktop_leave_policy(self, guild_id, options=None):
+        guild = self.resolve_guild(guild_id)
+        actor, _ = await self.operator(guild, administrator=True)
+        if options is None:
+            return await self.bot.call("leave_policy", guild.id)
+        if "channel" in options:
+            raise ValueError("Выберите канал через публикацию панели отпуска.")
+        if options.get("role"):
+            from .leave_discord import validate_leave_role
+            await validate_leave_role(self.bot, guild, options["role"])
+        return await self.bot.call("save_leave_policy", guild.id, actor.id, options)
+
+    async def desktop_leave_rows(self, guild_id):
+        guild = self.resolve_guild(guild_id)
+        await self.operator(guild, administrator=True)
+        return await self.bot.call("leave_rows", guild.id)
+
+    async def desktop_leave_action(self, guild_id, number, action, revision, reason, end_date=None):
+        guild = self.resolve_guild(guild_id)
+        actor, _ = await self.operator(guild, administrator=True)
+        return await self.bot.call("leave_action", guild.id, number, actor.id, action, revision,
+                                   reason, staff=True, end_date=end_date)
+
+    async def desktop_voice_audit(self, guild_id, channel=None, member=None, before=None):
+        guild = self.resolve_guild(guild_id)
+        actor, _ = await self.operator(guild, administrator=True)
+        if channel is not None:
+            from .voice_audit import voice_destination
+            if channel:
+                await voice_destination(self.bot, guild, channel)
+            previous = await self.bot.call("voice_route", guild.id)
+            await self.bot.call("save_voice_route", guild.id, actor.id, channel)
+            if channel and not previous:
+                active = {member.id: member.voice.channel.id for member in guild.members
+                          if not member.bot and member.voice and member.voice.channel}
+                await self.bot.call("voice_reconcile", guild.id, active)
+        return {"channel": await self.bot.call("voice_route", guild.id),
+                "rows": await self.bot.call("voice_logs", guild.id, member, before=before)}
+
+    async def desktop_publish_leave(self, guild_id, channel):
+        from .leave_discord import publish_leave
+        guild = self.resolve_guild(guild_id)
+        actor, _ = await self.operator(guild, administrator=True)
+        await publish_leave(self.bot, guild, actor.id, channel)
+
     async def publish_statistics(self,guild_id):
         from .service_discord import install_panel
         guild=self.resolve_guild(guild_id)

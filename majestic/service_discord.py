@@ -377,11 +377,11 @@ async def refresh_recruitment_panel(bot,guild):
 
 
 async def install_panel(bot,guild,kind,*,options=None):
-    if kind not in ("recruitment","finance","statistics"):
+    if kind not in ("recruitment","finance","statistics","discipline","staff_statistics"):
         raise ValueError("Неизвестная панель.")
     await bot.require_guild(guild.id)
     config = options if options is not None else (await bot.call("settings",guild.id)).get(kind,{})
-    identifier=config.get("public" if kind=="recruitment" else "channel")
+    identifier = config.get({"recruitment": "public", "discipline": "panel"}.get(kind, "channel"))
     channel=await configured_text_channel(bot,guild,identifier,kind)
     if kind=="recruitment":
         await review_channel(bot,guild,config)
@@ -390,6 +390,24 @@ async def install_panel(bot,guild,kind,*,options=None):
         from .finance_rc4 import finance_view
         private_channel(channel,guild,set(config.get("roles",[])),"выплат")
         embed,view=card("ФИНАНСЫ",""),finance_view(bot,persistent=True)
+    elif kind == "discipline":
+        from .discipline_discord import persistent_discipline_view
+        roles = {role for right in ("issue", "remove", "verify", "appeal") for role in config[right]}
+        if not config["enabled"] or not roles:
+            raise ValueError("Включите дисциплину и назначьте права руководства.")
+        private_channel(channel, guild, roles, "дисциплины")
+        embed = card("ДИСЦИПЛИНА", "Откройте закрытую панель взысканий.")
+        embed.set_footer(text="cramer:discipline:panel")
+        view = persistent_discipline_view(bot)
+    elif kind == "staff_statistics":
+        from .staff_statistics import statistics_staff_view
+        staff = getattr(bot, "staff_access_api", None)
+        if staff is None or guild.id not in staff.roles:
+            raise ValueError("Сначала задайте роли Deputy и Leader для этого сервера.")
+        private_channel(channel, guild, staff.roles[guild.id], "статистики руководства")
+        embed = card("СТАТИСТИКА РУКОВОДСТВА", "Откройте меню для просмотра показателей.")
+        embed.set_footer(text="cramer:staff_statistics:panel")
+        view = statistics_staff_view(bot)
     else:
         from .statistics_rc4 import statistics_embed, statistics_view
         embed,view=await statistics_embed(bot,guild.id),statistics_view(bot)
@@ -777,7 +795,8 @@ async def decide(bot,interaction,action,reason=""):
     await wizard_reply(interaction,None,embed=card(title,f"**{application_name(row)}**\n{status}"))
 
 
-async def process_application(bot, guild, number, actor, action, reason="", *, authorize, on_commit=lambda:None):
+async def process_application(bot, guild, number, actor, action, reason="", *, authorize,
+                              on_commit=lambda:None, validate_grants=None):
     async with bot.event_lock(("application", guild.id, number)):
         config = await authorize()
         row = await bot.call("recruitment_row", guild.id, number)
@@ -813,6 +832,8 @@ async def process_application(bot, guild, number, actor, action, reason="", *, a
                 raise ValueError("Проверьте настроенные роли выдачи и их положение ниже роли бота.")
             if grant_initial and guild.get_role(initial).permissions.administrator:
                 raise ValueError("Начальный ранг не может давать права администратора.")
+            if validate_grants is not None:
+                await validate_grants(member, roles)
             missing = [role for role in roles if role.id not in existing]
             if missing and not me.guild_permissions.manage_roles:
                 raise ValueError("Боту требуется право «Управлять ролями».")

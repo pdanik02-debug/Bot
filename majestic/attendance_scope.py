@@ -74,4 +74,10 @@ def scope_totals(db, event, *, role=None, member=None, statistics=False):
             return (0 if known else None, 0 if known else None, set())
         scoped.difference_update(excluded)
         marks.difference_update(excluded)
+        if scoped:
+            excused = {row[0] for row in db.execute("""SELECT l.member FROM rc13_leave l
+                JOIN events e ON e.guild=l.guild AND e.id=?
+                WHERE l.excuse=1 AND l.state IN ('approved','completed')
+                  AND l.starts<=e.starts AND l.ends>e.starts""", (event,))}
+            scoped.difference_update(excused - marks)
     return (len(scoped) if known else None, len(marks & scoped) if known else None, marks)

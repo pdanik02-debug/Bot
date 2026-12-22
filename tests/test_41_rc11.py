@@ -1,5 +1,8 @@
 """RC11 acceptance regressions with isolated SQLite and Discord doubles."""
 import asyncio
+from io import BytesIO
+
+from PIL import Image
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,6 +17,12 @@ from majestic.personnel import DISCIPLINE, THRESHOLDS, normalize_config
 from majestic.personnel_discord import family_pages, synchronize_promotion, validate_role_assignment
 from majestic.publication_discord import deliver_publication, managed_attachment, message_payload
 from majestic.store import Store
+
+
+def sample_proof():
+    image = BytesIO()
+    Image.new("RGB", (12, 8), "red").save(image, format="PNG")
+    return image.getvalue()
 
 
 def promotion_settings():
@@ -148,13 +157,13 @@ class DataTests(unittest.TestCase):
         config=discipline_settings()|{"templates":[row|{"amount":200} for row in DISCIPLINE]}
         store.save_people_config(10,99,"discipline",config,1)
         self.assertEqual(store.sanction(10,case)["terms"]["amount"],150)
-        first=store.sanction_claim(10,case,15,"transfer",60,"Первая передача")
+        first=store.sanction_claim(10,case,15,"transfer",60,"Первая передача",evidence=sample_proof())
         self.assertEqual(store.sanction(10,case)["confirmed"],0)
         store.sanction_review(10,first,99,True,"")
         self.assertEqual(store.sanction(10,case)["confirmed"],60)
         self.assertEqual(store.sanction(10,case)["state"],"active")
         store=Store(self.path)
-        second_transfer=store.sanction_claim(10,case,15,"transfer",90,"Вторая передача")
+        second_transfer=store.sanction_claim(10,case,15,"transfer",90,"Вторая передача",evidence=sample_proof())
         store.sanction_review(10,second_transfer,99,True,"")
         self.assertEqual((store.sanction(10,case)["confirmed"],store.sanction(10,case)["state"]),(150,"fulfilled"))
         self.assertEqual(store.people_progress(10,15,{30,105})["blocks"],1)
@@ -168,16 +177,16 @@ class DataTests(unittest.TestCase):
         case=self.case()
         for amount in (0,-1,0.5,151):
             with self.assertRaises(ValueError):
-                store.sanction_claim(10,case,15,"transfer",amount,"")
+                store.sanction_claim(10,case,15,"transfer",amount,"",evidence=sample_proof())
         for guild, member in ((10,16),(11,15)):
             with self.assertRaises(ValueError):
-                store.sanction_claim(guild,case,member,"transfer",1,"")
+                store.sanction_claim(guild,case,member,"transfer",1,"",evidence=sample_proof())
         gate=threading.Barrier(2)
 
         def send():
             gate.wait(timeout=5)
             try:
-                return store.sanction_claim(10,case,15,"transfer",100,"")
+                return store.sanction_claim(10,case,15,"transfer",100,"",evidence=sample_proof())
             except ValueError:
                 return None
 
@@ -199,13 +208,40 @@ class DataTests(unittest.TestCase):
         store.save_people_config(10,99,"discipline",discipline_settings()|{"appeals":False},1)
         with self.assertRaises(ValueError):
             store.sanction_claim(10,case,15,"appeal",0,"Апелляция выключена")
-        pending=store.sanction_claim(10,case,15,"transfer",50,"")
+        pending=store.sanction_claim(10,case,15,"transfer",50,"",evidence=sample_proof())
         for actor,reason in ((15,"Своё"),(99,"")):
             with self.assertRaises(ValueError):
                 store.sanction_remove(10,case,actor,reason)
         store.sanction_remove(10,case,99,"Принято решение")
         self.assertEqual(store.sanction(10,case)["confirmed"],35)
         self.assertIn(pending,[row["id"] for row in store.sanction_claims(10,sanction=case) if row["state"]=="closed"])
+
+    def test_transfer_requires_real_screenshot_and_keeps_it_private(self):
+        case = self.store.sanction_issue(10, 99, 15, 1, "Причина", {}, 1)
+        for evidence in (None, b"not an image"):
+            with self.assertRaises(ValueError):
+                self.store.sanction_claim(10, case, 15, "transfer", 20, "", evidence=evidence)
+        self.assertEqual(self.store.sanction_claims(10, sanction=case), [])
+        claim = self.store.sanction_claim(10, case, 15, "transfer", 20, "", evidence=sample_proof())
+        reopened = Store(self.path)
+        self.assertIsNone(reopened.sanction_evidence(11, claim))
+        self.assertEqual(reopened.sanction_evidence(10, claim), sample_proof())
+        self.assertEqual(reopened.sanction(10, case)["confirmed"], 0)
+        reopened.sanction_review(10, claim, 99, True, "")
+        self.assertEqual(reopened.sanction(10, case)["confirmed"], 20)
+
+    def test_discipline_notice_is_claimed_once_across_restarts(self):
+        first = self.store.sanction_issue(10, 99, 15, 1, "Причина", {}, 1, operation="issue-1")
+        restarted = Store(self.path)
+        self.assertEqual(restarted.sanction_issue(10, 99, 15, 1, "Причина", {}, 1, operation="issue-1"), first)
+        self.assertFalse(restarted.discipline_dm_claim(11, first))
+        self.assertEqual(restarted.discipline_dm_pending(10), [first])
+        self.assertTrue(restarted.discipline_dm_claim(10, first))
+        self.assertFalse(Store(self.path).discipline_dm_claim(10, first))
+        self.assertEqual(restarted.discipline_dm_status(10, first)["state"], "uncertain")
+        restarted.discipline_dm_record(10, first, "forbidden")
+        self.assertEqual(Store(self.path).discipline_dm_status(10, first)["state"], "forbidden")
+        self.assertEqual(restarted.sanction(10, first)["state"], "active")
 
     def test_t51_t53_settings_concurrency_audit_and_disable(self):
         store=self.store
@@ -227,8 +263,38 @@ class DataTests(unittest.TestCase):
         self.assertEqual(current["legacy"]["membership_log"],73)
         self.assertEqual(store.people_config(10,"discipline")["audit"],71)
         self.assertEqual(store.people_config(10,"promotion")["approve"],[109])
-        self.assertTrue(store.people_audit_pending(10))
+        self.assertFalse(store.people_audit_pending(10))
+        rows = Store(self.path).people_audit(10)
+        self.assertEqual({row["area"] for row in rows}, {"administration"})
+        self.assertEqual(sum(row["action"] == "Канал журнала изменён" for row in rows), 3)
+        self.assertTrue(all("редакция" in row["detail"] for row in rows))
         self.assertFalse(store.people_audit_pending(11))
+
+    def test_legacy_administration_history_is_preserved_but_not_queued(self):
+        with self.store.db() as db:
+            db.executemany(
+                """INSERT INTO rc11_audit(guild,area,actor,member,action,detail,stamp,channel)
+                   VALUES(10, ?, 99, NULL, ?, ?, ?, 71)""",
+                [
+                    ("promotion", "Настройки изменены", "3", self.now),
+                    ("discipline", "Настройки изменены", "1", self.now),
+                    ("promotion", "Подана заявка на повышение", "2", self.now),
+                ],
+            )
+        reopened = Store(self.path)
+        history = reopened.people_audit(10)
+        pending = reopened.people_audit_pending(10)
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["action"], "Подана заявка на повышение")
+        self.assertEqual(reopened.people_audit_pending(11), [])
+        reopened.people_audit_delivered(10, pending[0]["id"], 701)
+        reopened.people_audit_delivered(10, pending[0]["id"], 702)
+
+        reopened = Store(self.path)
+        self.assertEqual(reopened.people_audit_pending(10), [])
+        updated = reopened.people_audit(10)
+        self.assertEqual(updated[0]["delivery"], 701)
+        self.assertEqual(updated[1:], history[1:])
 
     def test_t12_t16_persistent_card_queue_and_reminder_deduplication(self):
         store=self.store

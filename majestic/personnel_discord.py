@@ -378,7 +378,12 @@ async def personal_profile(bot, interaction, scope):
         from .family_hub import hub_private
         await hub_private(bot, current, *scope)
 
-    for label, callback in (("Повышение", promote), ("Мои взыскания", discipline), ("История", history), ("Назад", back)):
+    async def leave(current):
+        from .leave_discord import leave_menu
+        await leave_menu(bot, current, owner=scope[1])
+
+    for label, callback in (("Повышение", promote), ("Мои взыскания", discipline), ("Мой отпуск", leave),
+                            ("История", history), ("Назад", back)):
         show_button(view, label, callback)
     await wizard_reply(interaction, None, view, embed=card)
 
@@ -400,7 +405,14 @@ def progress_text(progress,page=0):
         for rule in checks[page*12:(page+1)*12]:
             value=rule["value"]
             condition=f" · {value} {rule['operator']} {rule['threshold']}" if value is not None else ""
-            lines.append(f"• {escaped(rule['title'],100)} · {statuses[rule['status']]}{condition}")
+            deadline = f" · до <t:{rule['cycle_deadline']}:f>" if "cycle_deadline" in rule else ""
+            if rule.get("cycle_waiting"):
+                deadline = " · отсчёт начнётся с первого посещения"
+            if rule.get("cycle_retained"):
+                deadline = " · выполнение сохранено до решения"
+            if rule.get("cycle_paused") and not rule.get("cycle_retained"):
+                deadline = f" · пауза, осталось {rule['cycle_remaining'] // 3600} ч."
+            lines.append(f"• {escaped(rule['title'],100)} · {statuses[rule['status']]}{condition}{deadline}")
     elif target and not progress.get("catalog_revision"):
         lines.extend(f"• {criterion} · ручная проверка" for criterion in CRITERIA.get(target,()))
         if target == 4:
@@ -538,6 +550,12 @@ async def review_promotion(bot, interaction, number, action):
     catalog_revision=catalog_of(config)["revision"]
     setting_revision=config["revision"]
     manual=[item for item in target_rank["rules"] if item["kind"]=="manual" and item.get("enabled",True)] if target_rank else []
+    image_count = sum(item.get("evidence", "").endswith("image") for item in manual) if action == "accept" else 0
+    upload = None
+    if image_count:
+        if image_count > 10:
+            raise ValueError("Discord принимает не более десяти файлов в форме.")
+        upload = discord.ui.FileUpload(min_values=image_count, max_values=image_count)
 
     async def submit(current, detail, answers="", duties=""):
         if not manual or not catalog_revision:
@@ -562,8 +580,10 @@ async def review_promotion(bot, interaction, number, action):
                     evidence={}
                     for index,(rule,answer) in enumerate(zip(manual,lines)):
                         value=answer.strip()
-                        mode=rule.get("evidence","check")
-                        if mode=="check" and value.casefold()=="да":
+                        mode=rule.get("evidence","check").removesuffix("_image")
+                        if mode=="image" and value=="-":
+                            evidence[str(index)]=True
+                        elif mode=="check" and value.casefold()=="да":
                             evidence[str(index)]=True
                         elif mode=="number" and value.isascii() and value.isdecimal() and len(value)<=9:
                             evidence[str(index)]=int(value)
@@ -572,8 +592,15 @@ async def review_promotion(bot, interaction, number, action):
                         else:
                             raise ValueError(f"Проверьте формат подтверждения для условия {index+1}.")
                     plan["evidence"]=evidence
+                proof = []
+                if upload is not None:
+                    from .evidence import MAX_BYTES
+                    files = upload.values
+                    if len(files) != image_count or sum(item.size for item in files) > MAX_BYTES:
+                        raise ValueError("Прикрепите все скриншоты общим размером до 4 МБ.")
+                    proof = [await item.read() for item in files]
                 await bot.call("promotion_decide", guild.id, number, fresh.id, "accept", detail,
-                               plan=plan, roles=roles_of(target))
+                               plan=plan, roles=roles_of(target), **({"proof": proof} if upload else {}))
                 try:
                     await synchronize_promotion(bot, guild, number)
                 except (discord.HTTPException, OSError, ValueError):
@@ -589,7 +616,11 @@ async def review_promotion(bot, interaction, number, action):
     checklist=CRITERIA.get(row["rank"]) if action=="accept" and not catalog_revision else None
     if action=="accept" and manual and catalog_revision:
         fields.append(("Доказательства · по строке на условие","",3500,True))
-    await interaction.response.send_modal(Form("Решение по повышению",fields,submit,choices=choices,checklist=checklist))
+    modal = Form("Решение по повышению",fields,submit,choices=choices,checklist=checklist)
+    if upload is not None:
+        modal.add_item(discord.ui.Label(text="Скриншоты в порядке условий", component=upload,
+                                      description="Для условия только со скриншотом введите - в строке ответа."))
+    await interaction.response.send_modal(modal)
 
 
 async def promotion_plan(guild, actor, candidate, config, row, duties):
@@ -768,6 +799,17 @@ async def maintenance(bot, guild, now):
     from .rc12_discord import reconcile_rank_operations
     await reconcile_rank_operations(bot,guild)
     await bot.call("sanctions_expire", guild.id, now)
+    await bot.call("leave_expire", guild.id, now)
+    from .leave_discord import notify_leave, sync_leave_roles
+    await notify_leave(bot, guild)
+    try:
+        await sync_leave_roles(bot, guild, now)
+    except (discord.HTTPException, OSError):
+        LOG.warning("Не удалось сверить роли отпуска на сервере %s", guild.id)
+    from .voice_audit import flush_voice_logs
+    await flush_voice_logs(bot, guild)
+    from .discipline_discord import deliver_discipline_notifications
+    await deliver_discipline_notifications(bot, guild)
     for row in await bot.call("promotion_queue", guild.id):
         if row["state"] == "sync":
             try:

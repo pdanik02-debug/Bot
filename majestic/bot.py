@@ -155,6 +155,16 @@ class FamilyBot(commands.Bot):
         from .statistics_rc4 import statistics_view
         self.add_view(finance_view(self,persistent=True))
         self.add_view(statistics_view(self))
+        from .discipline_discord import persistent_discipline_view
+        self.add_view(persistent_discipline_view(self))
+        from .staff_statistics import statistics_staff_view
+        self.add_view(statistics_staff_view(self))
+        from .leave_discord import leave_view
+        self.add_view(leave_view(self))
+        from .custom_panels import panel_view
+        for panel in await self.call("custom_panels", self.test_guild):
+            self.add_view(panel_view(self, panel["id"], panel["config"], panel["revision"]),
+                          message_id=panel["message"])
         from .family_hub import hub_view
         self.add_view(hub_view(self))
         self.add_view(ReviewPanel(self))
@@ -216,6 +226,9 @@ class FamilyBot(commands.Bot):
     async def on_voice_state_update(self,member,before,after):
         if member.bot or member.guild.unavailable or not await self.call("guild_enabled",member.guild.id):
             return
+        previous, current = (getattr(item.channel, "id", None) for item in (before, after))
+        if previous != current:
+            await self.call("voice_transition", member.guild.id, member.id, previous, current)
         config=(await self.call("settings",member.guild.id)).get("recruitment",{})
         waiting=config.get("waiting_voice") or config.get("voice")
         was=getattr(before.channel,"id",None)==waiting
@@ -274,6 +287,10 @@ class FamilyBot(commands.Bot):
             await self.call("remember_guild", guild.id, guild.name)
             if not await self.call("guild_enabled", guild.id):
                 continue
+            if not guild.unavailable and await self.call("voice_route", guild.id):
+                current = {member.id: member.voice.channel.id for member in guild.members
+                           if not member.bot and member.voice and member.voice.channel}
+                await self.call("voice_reconcile", guild.id, current)
             if guild.chunked and not guild.unavailable:
                 await self.sync_rank_members(guild)
                 await self.reconcile_recruitment_membership(guild,guild.members)
@@ -880,8 +897,17 @@ def register(bot):
 
     @tree.command(name="статистика", description="Общие или индивидуальные итоги сборов")
     @app_commands.guild_only()
+    @app_commands.describe(канал_панели="Опубликовать закрытую панель в этом канале")
     async def statistics(interaction: discord.Interaction, участник: discord.Member | None = None,
-                         дней: app_commands.Range[int, 1, 365] | None = None):
+                         дней: app_commands.Range[int, 1, 365] | None = None,
+                         канал_панели: discord.TextChannel | None = None):
+        if канал_панели is not None:
+            from .service_discord import install_panel
+            await bot.require_owner(interaction.user.id)
+            await interaction.response.defer(ephemeral=True)
+            await install_panel(bot, interaction.guild, "staff_statistics", options={"channel": канал_панели.id})
+            await feedback(interaction, "Закрытая панель статистики опубликована.")
+            return
         if await bot.tier(interaction) == 0:
             участник = interaction.user
         from .workspace import month_window, percentage
@@ -972,9 +998,30 @@ def register(bot):
 
     @tree.command(name="дисциплина", description="Открыть закрытую панель взысканий")
     @app_commands.guild_only()
-    async def discipline_command(interaction: discord.Interaction):
+    @app_commands.describe(опубликовать="Обновить постоянную карточку в настроенном канале")
+    async def discipline_command(interaction: discord.Interaction, опубликовать: bool = False):
         from .discipline_discord import discipline_panel
+        if опубликовать:
+            from .service_discord import install_panel
+            await bot.require_owner(interaction.user.id)
+            await interaction.response.defer(ephemeral=True)
+            config = await bot.call("people_config", interaction.guild_id, "discipline")
+            await install_panel(bot, interaction.guild, "discipline", options=config)
+            await feedback(interaction, "Панель дисциплины опубликована.")
+            return
         await discipline_panel(bot,interaction,(interaction.guild_id,interaction.user.id))
+
+    @tree.command(name="отпуск", description="Открыть личный отпуск или опубликовать панель")
+    @app_commands.guild_only()
+    async def leave_command(interaction: discord.Interaction, канал_панели: discord.TextChannel | None = None):
+        from .leave_discord import leave_menu, publish_leave
+        if канал_панели is None:
+            await leave_menu(bot, interaction)
+        else:
+            await bot.require_owner(interaction.user.id)
+            await interaction.response.defer(ephemeral=True)
+            await publish_leave(bot, interaction.guild, interaction.user.id, канал_панели.id)
+            await feedback(interaction, "Панель отпуска опубликована.")
 
     @tree.command(name="помощь", description="Справка по командам Cramer Helper")
     @app_commands.guild_only()

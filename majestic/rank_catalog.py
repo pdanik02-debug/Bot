@@ -2,6 +2,8 @@
 import json
 import math
 import time
+from datetime import datetime, time as midnight, timedelta
+from zoneinfo import ZoneInfo
 
 NAMES = ("Без назначенного ранга", "Новичок", "Участник", "Боец", "Проверенный",
          "Старший состав", "Коллер/Рекрут", "Помощник", "Дэп", "Лидер")
@@ -15,9 +17,9 @@ LEGACY_MANUAL = {
 METRICS = {"visits": "Все посещения", "regular": "Обычные сборы", "capt": "Капты",
            "rate": "Процент посещаемости", "family_days": "Дней в семье", "rank_days": "Дней в ранге",
            "clear": "Нет блокирующего взыскания", "manual": "Ручная проверка",
-           "recommend": "Рекомендация старшего состава", "leader": "Решение лидера"}
+           "recommend": "Рекомендация старшего состава", "leader": "Решение руководства"}
 PERIODS = {"rank": "С получения ранга", "family": "С вступления в семью", "all": "Вся история",
-           "days": "Последние дни", "statistics": "Текущий статистический период"}
+           "days": "Последние дни", "cycle": "Цикл от получения ранга", "cycle_first": "Цикл от первого посещения", "cycle_week": "Цикл от календарной недели", "statistics": "Текущий статистический период"}
 OPS = {">=": "Не менее", "<=": "Не более", "=": "Равно"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rc12_rank_catalog(
@@ -102,13 +104,20 @@ def normalize_rule(rule):
     period=rule.get("period","rank")
     operator=rule.get("operator",">=")
     evidence=rule.get("evidence","check")
-    if kind not in METRICS or period not in PERIODS or operator not in OPS or evidence not in ("check","number","text"):
+    if kind not in METRICS or period not in PERIODS or operator not in OPS or evidence not in ("check","number","text","image","check_image","number_image","text_image"):
         raise ValueError("Выберите поддерживаемый вид, период, сравнение и проверку.")
-    return dict(title=_text(rule.get("title"),100,"Требование"),kind=kind,period=period,operator=operator,
+    if period in ("cycle", "cycle_first", "cycle_week") and (kind not in ("visits", "regular", "capt") or operator != ">="):
+        raise ValueError("Цикл доступен только для количества посещений со сравнением «Не менее».")
+    threshold = _integer(rule.get("threshold", 0), 100 if kind == "rate" else 100000, "Порог",
+                         minimum=int(period in ("cycle", "cycle_first", "cycle_week")))
+    normalized = dict(title=_text(rule.get("title"),100,"Требование"),kind=kind,period=period,operator=operator,
                 evidence=evidence, days=_integer(rule.get("days",30),3650,"Дней",1),
-                threshold=_integer(rule.get("threshold",0),100 if kind=="rate" else 100000,"Порог"),
+                threshold=threshold,
                 detail=_text(rule.get("detail",""),400,"Описание",empty=True),
                 enabled=rule.get("enabled",True) is True)
+    if period in ("cycle", "cycle_first", "cycle_week") and rule.get("retain") is True:
+        normalized["retain"] = True
+    return normalized
 
 
 def normalize_catalog(data, before, guild, reserved_roles=()):
@@ -154,7 +163,33 @@ def normalize_catalog(data, before, guild, reserved_roles=()):
     return {"revision":before["revision"]+1,"initial":initial,"next_id":successor,"rows":result}
 
 
-def criterion_progress(db,guild,member,rule,*,since,joined,blocks,now):
+def calendar_cycle(zone, since, days, now, spans):
+    tz = ZoneInfo(zone)
+    rank_day = datetime.fromtimestamp(since, tz).date()
+    monday = rank_day - timedelta(days=rank_day.weekday())
+
+    def index(stamp):
+        paused = sum(max(0, min(stamp, end) - start) for start, end in spans)
+        local_day = datetime.fromtimestamp(stamp - paused, tz).date()
+        return (local_day - monday).days // days
+
+    def boundary(position, *, deadline):
+        day = monday + timedelta(days=position * days)
+        wall = max(since, int(datetime.combine(day, midnight.min, tz).timestamp()))
+        for start, end in spans:
+            if start < wall or (deadline and start == wall):
+                wall += end - start
+        return wall
+
+    current = index(now)
+    start = boundary(current, deadline=False)
+    end = boundary(current+1, deadline=True)
+    paused = any(begin <= now < finish for begin, finish in spans)
+    left = end - now - sum(max(0, finish - max(now, begin)) for begin, finish in spans)
+    return start, end, paused, left, index
+
+
+def criterion_progress(db,guild,member,rule,*,since,joined,blocks,now,zone="UTC"):
     kind=rule["kind"]
     period=rule.get("period","rank")
     days=rule.get("days",30)
@@ -164,7 +199,47 @@ def criterion_progress(db,guild,member,rule,*,since,joined,blocks,now):
         return rule | {"value":None,"status":"review"}
     if kind=="clear":
         return rule | {"value":blocks,"status":"passed" if not blocks else "failed"}
-    if kind in ("family_days","rank_days"):
+    cycle = {}
+    if period in ("cycle", "cycle_first", "cycle_week"):
+        if since is None or now < since:
+            value = None
+        else:
+            from .leave import pause_spans, promotion_clock
+            cutoff = since
+            if rule.get("retain") and db is not None:
+                reviewed = db.execute("""SELECT MAX(stamp) FROM rc11_audit WHERE guild=? AND member=?
+                    AND area='promotion' AND action='В повышении отказано'""", (guild, member)).fetchone()[0]
+                cutoff = max(since, reviewed + 1 if reviewed is not None else since)
+            marks = (attendance_marks(db, guild, member, kind, since, now)
+                     if period == "cycle_first" or rule.get("retain") else None)
+            anchor = marks[0] if period == "cycle_first" and marks else since
+            if period == "cycle_first" and not marks:
+                return rule | {"value": 0, "status": "failed", "cycle_waiting": True}
+            length = days * 86400
+            spans = pause_spans(db, guild, member, anchor, now) if rule.get("retain") or period == "cycle_week" else ()
+            if period == "cycle_week":
+                start, deadline, paused, remaining, cohort_index = calendar_cycle(zone, since, days, now, spans)
+            else:
+                start, deadline, paused, remaining = promotion_clock(db, guild, member, anchor, now, length)
+
+                def cohort_index(mark):
+                    paused_time = sum(max(0, min(mark, end) - begin) for begin, end in spans)
+                    return (mark - anchor - paused_time) // length
+            cycle = {"cycle_start": start, "cycle_deadline": deadline, "cycle_paused": paused,
+                     "cycle_remaining": remaining}
+            if rule.get("retain"):
+                cohorts = {}
+                for mark in marks:
+                    if mark < max(anchor, cutoff):
+                        continue
+                    cohort = cohort_index(mark)
+                    cohorts[cohort] = cohorts.get(cohort, 0) + 1
+                value = sum(mark >= max(start, cutoff) for mark in marks)
+                if max(cohorts.values(), default=0) >= rule["threshold"]:
+                    return rule | cycle | {"value": max(cohorts.values()), "status": "passed", "cycle_retained": True}
+            else:
+                value = attendance_requirement(db, guild, member, kind, "cycle", start, now)
+    elif kind in ("family_days","rank_days"):
         stamp=joined if kind=="family_days" else since
         value=math.floor(max(0,now-stamp)/86400) if stamp is not None else None
     else:
@@ -176,24 +251,36 @@ def criterion_progress(db,guild,member,rule,*,since,joined,blocks,now):
     operator=rule.get("operator",">=")
     passed=value is not None and ((operator==">=" and value>=target) or (operator=="<=" and value<=target) or
                                   (operator=="=" and value==target))
-    return rule | {"value":value,"status":"unknown" if value is None else "passed" if passed else "failed"}
+    return rule | cycle | {"value":value,"status":"unknown" if value is None else "passed" if passed else "failed"}
 
 
-def attendance_requirement(db,guild,member,kind,period,start,now):
-    from .attendance_scope import scope_totals
-
-    statistics=period=="statistics" or kind=="rate"
-    events=db.execute("""SELECT e.id FROM rc6_visible_events e
-        WHERE e.guild=:guild AND e.state='completed' AND coalesce(e.completed_at,e.starts)>:start
+def attendance_events(db, guild, member, kind, start, now, *, statistics, inclusive):
+    return db.execute("""SELECT e.id, coalesce(e.completed_at,e.starts) AS stamp FROM rc6_visible_events e
+        WHERE e.guild=:guild AND e.state='completed' AND coalesce(e.completed_at,e.starts)>:start-:inclusive
         AND coalesce(e.completed_at,e.starts)<=:end AND (:kind NOT IN ('regular','capt') OR e.event_type=:kind)
         AND NOT EXISTS(SELECT 1 FROM hidden_events h WHERE h.event=e.id)
         AND NOT EXISTS(SELECT 1 FROM purged_events p WHERE p.event=e.id)
         AND (:statistics=0 OR NOT EXISTS(SELECT 1 FROM statistics_reset x WHERE x.event=e.id))
         AND NOT EXISTS(SELECT 1 FROM rc5_stat_exclusions x WHERE x.guild=e.guild AND x.subject=e.id
-            AND x.category=e.event_type AND x.member IN (0,:member))""",
-        dict(guild=guild,member=member,start=start,end=now,kind=kind,statistics=statistics))
+            AND x.category=e.event_type AND x.member IN (0,:member))
+        ORDER BY stamp, e.id""", dict(guild=guild,member=member,start=start,end=now,kind=kind,
+                                      statistics=statistics,inclusive=int(inclusive)))
+
+
+def attendance_marks(db, guild, member, kind, start, now):
+    from .attendance_scope import scope_totals
+
+    rows = attendance_events(db, guild, member, kind, start, now, statistics=False, inclusive=True)
+    return [stamp for event, stamp in rows if member in scope_totals(db, event, member=member, statistics=True)[2]]
+
+
+def attendance_requirement(db,guild,member,kind,period,start,now):
+    from .attendance_scope import scope_totals
+
+    events = attendance_events(db, guild, member, kind, start, now, statistics=period=="statistics" or kind=="rate",
+                               inclusive=period=="cycle")
     eligible=attended=visits=0
-    for (event,) in events:
+    for event, _ in events:
         scope,marks_in_scope,marks=scope_totals(db,event,member=member,statistics=True)
         if kind=="rate" and scope is None:
             return None
@@ -275,7 +362,8 @@ class RankCatalog:
                                (guild,player["member"],player["rank_id"],player["add"],int(time.time())))
             db.execute("UPDATE rc12_rank_operations SET status='saved' WHERE guild=? AND operation=?",(guild,operation))
             db.execute("UPDATE rc11_promotions SET changed=NULL WHERE guild=? AND state='pending'",(guild,))
-            self._rc11_audit(db,guild,"promotion",row["actor"],None,"Изменён каталог рангов",str(data["revision"]))
+            self._rc11_audit(db, guild, "administration", row["actor"], None, "Изменён каталог рангов",
+                             f"Редакция {data['revision'] - 1} → {data['revision']}")
             return self._rank_operation(db,guild,operation)
 
     def promotion_snapshot(self,guild,number):

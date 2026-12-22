@@ -1,0 +1,66 @@
+name: RC13 validation artifacts
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/4.1-rc13]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - run: python -m unittest discover -s tests
+      - shell: pwsh
+        run: |
+          $apps = @{ CramerHelper = 'run.py'; CramerStaff = 'run_staff.py'; CramerServerManager = 'run_manager.py' }
+          foreach ($app in $apps.Keys) {
+            python -m PyInstaller --noconfirm --clean --onefile --windowed --name $app --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --collect-data tzdata $apps[$app]
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $process = Start-Process -FilePath "dist/$app.exe" -ArgumentList '--smoke-test' -PassThru
+            if (!$process.WaitForExit(45000)) {
+              Stop-Process -Id $process.Id -Force
+              throw "$app smoke test timeout"
+            }
+            if ($process.ExitCode -ne 0) { throw "$app smoke test failed: $($process.ExitCode)" }
+          }
+          Get-ChildItem dist/*.exe | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content -Encoding ascii dist/SHA256SUMS-Windows.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RC13-Windows-validation
+          path: |
+            dist/*.exe
+            dist/SHA256SUMS-Windows.txt
+          if-no-files-found: error
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r deploy/ubuntu/requirements.txt
+      - run: python scripts/check_headless_rc5.py
+      - run: |
+          tar --exclude='__pycache__' --exclude='*.pyc' -czf CramerHelper-Ubuntu.tar.gz -C . majestic deploy/ubuntu scripts/server_backup.py scripts/manager_helper.py
+          sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RC13-Ubuntu-validation
+          path: |
+            CramerHelper-Ubuntu.tar.gz
+            SHA256SUMS-Ubuntu.txt
+          if-no-files-found: error

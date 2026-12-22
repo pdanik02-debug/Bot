@@ -82,7 +82,7 @@ class RC12WorkspaceAcceptance(TestCase):
 
     def test_a01_routes_and_inline_calculator_rates_history_and_permissions(self):
         window = self.window
-        self.assertEqual([len(SECTIONS[section]) for section in SECTIONS], [1, 6, 3, 4, 5, 5, 4, 3, 7, 5, 4, 2, 5, 3, 4])
+        self.assertEqual([len(SECTIONS[section]) for section in SECTIONS], [1, 6, 3, 4, 6, 5, 4, 3, 8, 5, 4, 2, 5, 5, 4])
         for group, tabs in SECTIONS.items():
             for tab, target in tabs.items():
                 self.route(group, tab)
@@ -224,6 +224,9 @@ class RC12WorkspaceAcceptance(TestCase):
             self.in_dialog("Подтвердить изменения каталога", lambda dialog: self.click(dialog, "Сохранить"),
                            lambda: window.rc12_catalog_save("Требования"))
         stored = Store(self.db.path).rank_catalog(11)
+        self.assertEqual(window.rc12_views["Требования"][2].text(),
+                         f"Сохранение подтверждено · редакция {stored['revision']}")
+        self.assertEqual(window.rc12_catalog_session["source"], stored)
         row = next(item for item in stored["rows"] if item["id"] == 10)
         self.assertFalse(row["application"])
         self.assertEqual(row["role"], 110)
@@ -291,6 +294,20 @@ class RC12WorkspaceAcceptance(TestCase):
         shown = [item.text() for item in page.findChildren(QLabel) if item.isVisible()]
         self.assertTrue(any("Фонд 350000" in item and "Каждому 350000" in item for item in shown),shown)
         self.assertFalse(self.db.payout_history(11))
+
+    def test_payout_preview_does_not_read_after_window_is_hidden(self):
+        page = self.route("Финансы", "Калькулятор")
+        recipient = next(item for item in page.findChildren(QCheckBox) if item.isVisible())
+        with patch.object(self.window, "read_for_dialog", wraps=self.window.read_for_dialog) as read:
+            recipient.setChecked(True)
+            QTest.qWait(420)
+            self.assertEqual([call.args[0] for call in read.call_args_list], ["payout_preview"])
+            read.reset_mock()
+            recipient.setChecked(False)
+            recipient.setChecked(True)
+            self.window.hide()
+            QTest.qWait(420)
+            read.assert_not_called()
 
     def test_c02_inline_question_edit_and_publication_preview_use_saved_channel(self):
         self.db.save_service_options(11,"recruitment",{"public":61,"questions":QUESTIONS},1)

@@ -107,6 +107,12 @@ class PayoutPages:
             return {key:edit.text() for key,edit in values.items()}|{"members":sorted(selected)}
 
         def calculate():
+            timer.stop()
+            if dialog is not None:
+                if not dialog.isVisible():
+                    return
+            elif not area.active or not area.isVisible():
+                return
             if area is not None:
                 result_count.setText(str(len(selected)))
                 result_amount.setText("—")

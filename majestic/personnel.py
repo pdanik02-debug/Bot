@@ -80,6 +80,14 @@ CREATE TABLE IF NOT EXISTS rc11_claims(
     id INTEGER PRIMARY KEY, sanction INTEGER NOT NULL REFERENCES rc11_sanctions(id),
     kind TEXT NOT NULL, amount INTEGER NOT NULL, note TEXT NOT NULL, stamp INTEGER NOT NULL,
     state TEXT NOT NULL DEFAULT 'pending', reviewer INTEGER, decision TEXT NOT NULL DEFAULT '', changed INTEGER);
+CREATE TABLE IF NOT EXISTS rc13_discipline_dm(
+    sanction INTEGER PRIMARY KEY REFERENCES rc11_sanctions(id) ON DELETE CASCADE,
+    state TEXT NOT NULL DEFAULT 'pending', message INTEGER);
+CREATE TABLE IF NOT EXISTS rc13_promotion_proof(
+    promotion INTEGER NOT NULL REFERENCES rc11_promotions(id), position INTEGER NOT NULL,
+    image BLOB NOT NULL, PRIMARY KEY(promotion,position));
+CREATE TABLE IF NOT EXISTS rc13_discipline_evidence(
+    claim INTEGER PRIMARY KEY REFERENCES rc11_claims(id) ON DELETE CASCADE, image BLOB NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS rc11_one_appeal ON rc11_claims(sanction)
     WHERE kind='appeal' AND state='pending';
 CREATE INDEX IF NOT EXISTS rc11_claims_sanction ON rc11_claims(sanction,state);
@@ -174,6 +182,8 @@ def sanction_terms(data, previous):
     }
 
 
+AREA_LABELS = {"promotion": "Повышения", "discipline": "Дисциплина", "publication": "Публикации"}
+
 class Personnel:
     def migrate_personnel(self):
         with self.db() as db:
@@ -247,7 +257,8 @@ class Personnel:
                        (guild, area, revision + 1, json.dumps(settings, ensure_ascii=False)))
             if area=="promotion" and settings["review"]!=old["review"]:
                 db.execute("UPDATE rc11_promotions SET changed=NULL WHERE guild=? AND state IN ('pending','sync')",(guild,))
-            self._rc11_audit(db, guild, area, actor, None, "Настройки изменены", str(revision + 1))
+            self._rc11_audit(db, guild, "administration", actor, None, "Настройки изменены",
+                             f"Раздел: {AREA_LABELS[area]} · редакция {revision} → {revision + 1}")
         return settings | {"revision": revision + 1}
 
     def combined_log_routes(self, guild):
@@ -276,11 +287,12 @@ class Personnel:
             config["audit"] = channel
             db.execute("INSERT OR REPLACE INTO rc11_settings VALUES(?,?,?,?)",
                        (guild, area, revision+1, json.dumps(config, ensure_ascii=False)))
-            self._rc11_audit(db, guild, area, actor, None, "Канал журнала изменён")
+            self._rc11_audit(db, guild, "administration", actor, None, "Канал журнала изменён",
+                             f"Раздел: {AREA_LABELS[area]} · редакция {revision} → {revision + 1}")
 
     @staticmethod
     def _rc11_audit(db, guild, area, actor, member, action, detail="", now=None):
-        channel = Personnel._rc11_config(db, guild, area).get("audit", 0)
+        channel = 0 if area == "administration" else Personnel._rc11_config(db, guild, area).get("audit", 0)
         db.execute("""INSERT INTO rc11_audit(guild,area,actor,member,action,detail,stamp,channel)
                       VALUES(?,?,?,?,?,?,?,?)""",
                    (guild, area, actor, member, action, detail, int(time.time()) if now is None else now, channel))
@@ -294,7 +306,9 @@ class Personnel:
     def people_audit_pending(self, guild):
         with self.db() as db:
             return [dict(row) for row in db.execute("""SELECT * FROM rc11_audit WHERE guild=?
-                AND channel<>0 AND delivery IS NULL ORDER BY id LIMIT 25""", (guild,))]
+                AND channel<>0 AND delivery IS NULL
+                AND action NOT IN ('Настройки изменены', 'Канал журнала изменён', 'Изменён каталог рангов')
+                ORDER BY id LIMIT 25""", (guild,))]
 
     def people_audit_delivered(self, guild, number, message):
         with self.db() as db:
@@ -360,7 +374,9 @@ class Personnel:
                               AND status='accepted'""",(guild,member)).fetchone()[0]
         if joined is None and rank==options["initial"]:
             joined=since
-        checks=[criterion_progress(db,guild,member,rule,since=since,joined=joined,blocks=blocks,now=now)
+        settings = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
+        zone = json.loads(settings[0]).get("zone", "Europe/Moscow") if settings else "Europe/Moscow"
+        checks=[criterion_progress(db,guild,member,rule,since=since,joined=joined,blocks=blocks,now=now,zone=zone)
                 for rule in rules] if custom else []
         reason = ""
         if not config["enabled"]:
@@ -436,7 +452,7 @@ class Personnel:
             self._rc11_audit(db, guild, "promotion", member, member, "Подана заявка на повышение", str(target), now)
             return number
 
-    def promotion_decide(self, guild, number, actor, action, detail="", *, plan=None, roles=(), now=None):
+    def promotion_decide(self, guild, number, actor, action, detail="", *, plan=None, roles=(), now=None, proof=()):
         now = int(time.time()) if now is None else now
         if action == "reject":
             detail = clean_text(detail, 550, "Причина отказа")
@@ -474,9 +490,15 @@ class Personnel:
                         raise ValueError("Правила изменились. Проверьте требования заново.")
                     manual=[rule for rule in rules if rule["kind"]=="manual"]
                     evidence=plan.get("evidence",{})
+                    required_images = [index for index, rule in enumerate(manual) if rule.get("evidence", "").endswith("image")]
+                    if len(proof) != len(required_images):
+                        raise ValueError("Прикрепите по одному скриншоту на каждое ручное условие с изображением.")
+                    from .evidence import screenshot
+                    for index, image in zip(required_images, proof):
+                        db.execute("INSERT INTO rc13_promotion_proof VALUES(?,?,?)", (number, index, screenshot(image)))
                     for index,rule in enumerate(manual):
                         answer=evidence.get(str(index))
-                        mode=rule.get("evidence","check")
+                        mode=rule.get("evidence","check").removesuffix("_image")
                         if (mode=="check" and answer is not True or mode=="number" and type(answer) is not int
                                 or mode=="text" and not isinstance(answer,str)):
                             raise ValueError("Подтвердите каждое ручное условие.")
@@ -568,8 +590,38 @@ class Personnel:
                                 (guild, member, actor, reason, now, ends, json.dumps(terms, ensure_ascii=False))).lastrowid
             if operation:
                 db.execute("INSERT INTO rc11_sanction_receipts VALUES(?,?,?,?)",(guild,actor,operation,number))
+            db.execute("INSERT INTO rc13_discipline_dm(sanction) VALUES(?)", (number,))
             self._rc11_audit(db, guild, "discipline", actor, member, "Выдано взыскание", terms["title"], now)
             return number
+
+    def discipline_dm_pending(self, guild):
+        with self.db() as db:
+            return [row[0] for row in db.execute("""SELECT n.sanction FROM rc13_discipline_dm n
+                JOIN rc11_sanctions s ON s.id=n.sanction WHERE s.guild=? AND n.state='pending'
+                ORDER BY n.sanction LIMIT 10""", (guild,))]
+
+    def discipline_dm_claim(self, guild, number):
+        with self.db() as db:
+            return bool(db.execute("""UPDATE rc13_discipline_dm SET state='uncertain'
+                WHERE sanction=? AND state='pending'
+                AND EXISTS(SELECT 1 FROM rc11_sanctions WHERE id=? AND guild=?)""",
+                (number, number, guild)).rowcount)
+
+    def discipline_dm_record(self, guild, number, state, message=None):
+        if state not in ("delivered", "forbidden"):
+            raise ValueError("Неизвестное состояние доставки.")
+        with self.db() as db:
+            db.execute("""UPDATE rc13_discipline_dm SET state=?,message=?
+                WHERE sanction=? AND state='uncertain'
+                AND EXISTS(SELECT 1 FROM rc11_sanctions WHERE id=? AND guild=?)""",
+                (state, message, number, number, guild))
+
+    def discipline_dm_status(self, guild, number):
+        with self.db() as db:
+            row = db.execute("""SELECT n.state,n.message FROM rc13_discipline_dm n
+                JOIN rc11_sanctions s ON s.id=n.sanction WHERE s.guild=? AND n.sanction=?""",
+                (guild, number)).fetchone()
+            return dict(row) if row else None
 
     @staticmethod
     def _rc11_close_sanction(db, case, actor, now, state, detail):
@@ -606,7 +658,12 @@ class Personnel:
                 raise ValueError("Нельзя снять собственное взыскание.")
             self._rc11_close_sanction(db, case, actor, now, "removed", detail)
 
-    def sanction_claim(self, guild, number, actor, kind, amount, note, *, now=None):
+    def sanction_claim(self, guild, number, actor, kind, amount, note, *, now=None, evidence=None):
+        if kind == "transfer":
+            from .evidence import screenshot
+            evidence = screenshot(evidence)
+        else:
+            evidence = None
         now = int(time.time()) if now is None else now
         note = clean_text(note, 550, "Комментарий", minimum=int(kind == "appeal"))
         with self.db() as db:
@@ -631,9 +688,18 @@ class Personnel:
                 raise ValueError("Это действие выключено для взыскания.")
             claim = db.execute("INSERT INTO rc11_claims(sanction,kind,amount,note,stamp) VALUES(?,?,?,?,?)",
                                (number, kind, amount, note, now)).lastrowid
+            if evidence is not None:
+                db.execute("INSERT INTO rc13_discipline_evidence VALUES(?,?)", (claim, evidence))
             self._rc11_audit(db, guild, "discipline", actor, actor,
                             "Подана апелляция" if kind == "appeal" else "Передача ожидает проверки", "", now)
             return claim
+
+    def sanction_evidence(self, guild, claim):
+        with self.db() as db:
+            row = db.execute("""SELECT e.image FROM rc13_discipline_evidence e
+                JOIN rc11_claims c ON c.id=e.claim JOIN rc11_sanctions s ON s.id=c.sanction
+                WHERE s.guild=? AND e.claim=?""", (guild, claim)).fetchone()
+            return row[0] if row else None
 
     def sanction_claims(self, guild, *, sanction=None, pending=False, offset=0, kinds=None):
         with self.db() as db:
@@ -643,13 +709,13 @@ class Personnel:
                 ORDER BY c.id DESC LIMIT 9 OFFSET ?""",
                 (guild, sanction, sanction, pending, None if kinds is None else 1, json.dumps(kinds), max(0, offset)))]
 
-    def sanction_review(self, guild, number, actor, approve, detail, *, amount=None, now=None):
+    def sanction_review(self, guild, number, actor, approve, detail, *, amount=None, now=None, kind=None):
         now = int(time.time()) if now is None else now
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             claim = db.execute("""SELECT c.* FROM rc11_claims c JOIN rc11_sanctions s ON c.sanction=s.id
                                   WHERE s.guild=? AND c.id=? AND c.state='pending'""", (guild, number)).fetchone()
-            if not claim:
+            if not claim or (kind is not None and claim["kind"] != kind):
                 raise ValueError("Отчёт уже обработан или недоступен.")
             case = self._rc11_live_case(db, guild, claim["sanction"], now)
             if actor == case["member"]:

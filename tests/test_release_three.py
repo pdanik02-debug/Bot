@@ -117,12 +117,12 @@ class ReleaseThreeTests(unittest.TestCase):
         app = updated.recruitment_submit(100,2,expected=changed)
         self.assertIsNone(updated.recruitment_row(100,app)["photo"])
 
-    def test_guide_contains_21_registered_commands_and_shows_live_arguments(self):
+    def test_guide_contains_22_registered_commands_and_shows_live_arguments(self):
         async def run():
             guild = Gateway(self.store, [guild_payload(100,"Test")]).guilds[0]
             async with FamilyBot(self.store) as bot:
                 commands = {item.name:item for item in bot.tree.get_commands()}
-                self.assertEqual(len(commands),21)
+                self.assertEqual(len(commands),22)
                 self.assertEqual(set(commands),set(GUIDE))
                 for name, command in commands.items():
                     self.assertTrue(command.description, name)

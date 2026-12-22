@@ -152,7 +152,7 @@ class RC12Pages:
         self.rc12_load_hub=lambda:self.rc12_request("rc12-hub",lambda worker,g:worker.rc12_hub_preview(g),show_hub,summary)
         source.addWidget(self.button("Опубликовать / обновить",self.publish_family_hub))
 
-        self.rc12_work_pages=frozenset(("Финансовые действия","Полномочия","Автоматизация RC12",
+        self.rc12_work_pages=frozenset(("Отпуска","Голосовые сессии","Конструктор панелей","Рабочая история","Финансовые действия","Полномочия","Автоматизация RC12",
             "Операции с данными","Приложение RC12","Анкета и панель","Профиль бота",
             "Доступ к финансам","Дисциплина и апелляции"))
 
@@ -596,14 +596,19 @@ class RC12Pages:
             self.draw_rc12_catalog("Требования")
             self.rc12_views["Требования"][1].selectRow(index)
 
-    def rc12_load_catalog(self,page,*,discard=False):
+    def rc12_load_catalog(self,page,*,discard=False,expected_revision=None):
         _,_,status,_=self.rc12_views[page]
         if not discard and not self.rc12_leave_form():
             return
         def loaded(data):
+            if expected_revision is not None and data["revision"] < expected_revision:
+                status.setText("Сервер пока не подтвердил сохранённую редакцию. Повторите загрузку.")
+                return
             self.rc12_catalog_session={"source":data,"data":copy.deepcopy(data),"replacements":{},"guild":self.current_guild()}
             for name in ("Ранги","Требования"):
                 self.draw_rc12_catalog(name)
+            if expected_revision is not None:
+                status.setText(f"Сохранение подтверждено · редакция {data['revision']}")
         self.rc12_request("rc12-ranks",lambda worker,g:worker.rc12_rank_catalog(g),loaded,status)
 
     def draw_rc12_catalog(self,page):
@@ -633,10 +638,22 @@ class RC12Pages:
                 selector_box.setCurrentIndex(max(0,selector_box.findData(current)))
             index=selector_box.currentData()
             rules=records[index]["rules"] if index is not None else ()
-            replace_table(view,[(rule["title"],METRICS[rule["kind"]],
-                f"{rule.get('operator','≥')} {rule.get('threshold',0)} · {PERIODS[rule.get('period','rank')]}",
-                {"check":"Галочка","number":"Число","text":"Текст"}.get(rule.get("evidence"),"Системная"),
-                "Да" if rule.get("enabled",True) else "Нет") for rule in rules])
+            evidence_labels = {"check": "Галочка", "number": "Число", "text": "Текст"}
+            table_rows = []
+            for rule in rules:
+                kind = rule["kind"]
+                if kind == "manual":
+                    criterion = evidence_labels.get(rule.get("evidence"), "Галочка")
+                    verification = "Ручная"
+                elif kind in ("recommend", "leader", "clear"):
+                    criterion = METRICS[kind]
+                    verification = "Системная"
+                else:
+                    criterion = f"{rule.get('operator', '≥')} {rule.get('threshold', 0)} · {PERIODS[rule.get('period', 'rank')]}"
+                    verification = "Системная"
+                table_rows.append((rule["title"], METRICS[kind], criterion, verification,
+                                   "Да" if rule.get("enabled", True) else "Нет"))
+            replace_table(view, table_rows)
             lines=[rule["title"] for rule in rules if rule.get("enabled",True)]
             self.rc12_rank_previews[page].setText("\n".join(f"• {line}" for line in lines) or "Действующих требований пока нет.")
         status.setText("Изменения ещё не сохранены" if session["data"]!=session["source"] else
@@ -695,18 +712,23 @@ class RC12Pages:
             kind=selector(self,[(title,key) for key,title in METRICS.items()],row.get("kind","manual"))
             period=selector(self,[(title,key) for key,title in PERIODS.items()],row.get("period","rank"))
             operator=selector(self,[(title,key) for key,title in OPS.items()],row.get("operator",">="))
-            evidence=selector(self,[("Галочка","check"),("Число","number"),("Текст","text")],row.get("evidence","check"))
+            evidence=selector(self,[("Галочка","check"),("Число","number"),("Текст","text"),("Скриншот","image"),
+                                    ("Галочка + скриншот","check_image"),("Число + скриншот","number_image"),
+                                    ("Текст + скриншот","text_image")],row.get("evidence","check"))
             threshold=PageSpinBox(minimum=0,maximum=100000,value=row.get("threshold",0))
             days=PageSpinBox(minimum=1,maximum=3650,value=row.get("days",30))
             enabled=QCheckBox("Использовать условие",checked=row.get("enabled",True))
+            retain=QCheckBox("Сохранять выполнение до решения",checked=row.get("retain",False))
             for title,widget in (("Название",name),("Описание",detail),("Тип",kind),("Период",period),
-                ("Последние дни",days),("Сравнение",operator),("Порог",threshold),("Ручная проверка",evidence)):
+                ("Длительность в днях",days),("Сравнение",operator),("Порог",threshold),("Ручная проверка",evidence)):
                 form.addRow(title,widget)
             form.addRow(enabled)
+            form.addRow(retain)
             def update_fields():
                 auto=kind.currentData() not in ("manual","recommend","leader","clear")
                 form.setRowVisible(period,auto)
-                form.setRowVisible(days,auto and period.currentData()=="days")
+                form.setRowVisible(days,auto and period.currentData() in ("days", "cycle", "cycle_first", "cycle_week"))
+                form.setRowVisible(retain,auto and period.currentData() in ("cycle", "cycle_first", "cycle_week"))
                 form.setRowVisible(operator,auto)
                 form.setRowVisible(threshold,auto)
                 form.setRowVisible(evidence,kind.currentData()=="manual")
@@ -718,7 +740,7 @@ class RC12Pages:
             try:
                 data=normalize_rule(dict(title=name.text(),detail=detail.text(),kind=selected(kind),period=selected(period),
                           days=days.value(),operator=selected(operator),threshold=threshold.value(),
-                          evidence=selected(evidence),enabled=enabled.isChecked()))
+                          evidence=selected(evidence),enabled=enabled.isChecked(),retain=retain.isChecked()))
             except ValueError as error:
                 return self.warn(str(error))
         if create:
@@ -778,9 +800,12 @@ class RC12Pages:
         _,_,status,_=self.rc12_views[page]
         if not session or session["guild"]!=self.current_guild():
             return
+        def refresh_saved():
+            status.setText("Сервер завершил сохранение. Проверяем сохранённую редакцию…")
+            self.rc12_load_catalog(page,discard=True,expected_revision=session["source"]["revision"]+1)
         if operation:=session["source"].get("pending"):
             self.rc12_request("rc12-ranks",lambda worker,g:worker.rc12_rank_resume(g,operation["operation"]),
-                lambda result:self.rc12_load_catalog(page,discard=True) if result["status"]=="saved"
+                lambda result:refresh_saved() if result["status"]=="saved"
                 else status.setText(result.get("note","Назначения ожидают сверки.")),status)
             return
         snapshot={"rows":[row for row in session["data"]["rows"] if not row["archived"]],
@@ -794,16 +819,19 @@ class RC12Pages:
                 form.addRow(note(f"{row['name']} · роль {row['remove']} → {row['add']}"))
             form.addRow(note(f"Назначений к проверке Discord: {len(plan['changes'])}"))
             if not self.accept(panel,form,ok="Сохранить"):
+                self.draw_rc12_catalog(page)
                 return
             operation=uuid4().hex
+            status.setText("Сохраняем каталог…")
             def saved(result):
                 if result["status"]=="saved":
-                    self.rc12_load_catalog(page,discard=True)
+                    refresh_saved()
                 else:
                     session["source"]["pending"]=result
                     status.setText(result.get("note","Смена ролей ожидает сверки."))
             self.rc12_request("rc12-ranks",lambda worker,g:worker.rc12_rank_save(
                 g,snapshot,replacements,revision,operation=operation,digest=plan["digest"]),saved,status)
+        status.setText("Проверяем изменения каталога…")
         self.rc12_request("rc12-ranks",lambda worker,g:worker.rc12_rank_save(g,snapshot,replacements,revision),confirm,status)
 
     def rc12_change_guild(self,previous,guild):
@@ -1184,6 +1212,18 @@ class RC12Pages:
         clear(box)
         self.rc12_form_guards=[]
         area=WorkArea(self,box)
+        if target=="Рабочая история":
+            from .work_journal_ui import draw_work_journal
+            return draw_work_journal(self, area)
+        if target=="Конструктор панелей":
+            from .custom_panels_ui import draw_custom_panels
+            return draw_custom_panels(self, area)
+        if target=="Голосовые сессии":
+            from .voice_ui import draw_voice_audit
+            return draw_voice_audit(self, area)
+        if target=="Отпуска":
+            from .leave_ui import draw_leave
+            return draw_leave(self, area)
         if target=="Финансовые действия":
             builders={"Ведомости":lambda:self.finance_history_dialog(area=area),
                       "Обязательства":lambda:self.finance_obligations(area=area),
