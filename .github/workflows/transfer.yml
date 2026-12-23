@@ -1,0 +1,53 @@
+name: Transfer existing RC13 artifacts
+on:
+  push:
+    branches: [rc13-artifact-transfer]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: pdanik02-debug/Bot
+      COMMIT: 96889be6b72701c4f902fae0d43690b3dc0c8e59
+      TAG: v4.1.0-rc.13
+    steps:
+      - name: Verify and publish original archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh run view 51138761633 --json headSha,headBranch,conclusion --jq '[.headSha,.headBranch,.conclusion]|join(" ")')" = "$COMMIT feature/4.1-rc13 success"
+          for spec in '17582076826 CramerHelper-Windows.zip b7f49f8f1c36bfffd08200b78497249a969819715f672ae3d87fbd1a3446a43d' '17581261798 CramerHelper-Ubuntu.zip 3230e9d668e86fe488f1830263e8a48ad3a48326fef2cce9dad6d24351a98c1c'; do
+            read -r id name hash <<< "$spec"
+            test "$(gh api "repos/$GH_REPO/actions/artifacts/$id" --jq '[.workflow_run.id,.workflow_run.head_sha,.digest,.expired]|join(" ")')" = "51138761633 $COMMIT sha256:$hash false"
+            gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$name"
+            printf '%s  %s\n' "$hash" "$name" >> SHA256SUMS.txt
+          done
+          sha256sum -c SHA256SUMS.txt
+          unzip -q CramerHelper-Windows.zip -d windows
+          unzip -q CramerHelper-Ubuntu.zip -d ubuntu
+          (cd windows && sha256sum -c SHA256SUMS-Windows.txt && test -f CramerHelper.exe && test -f CramerStaff.exe && test -f CramerServerManager.exe)
+          (cd ubuntu && sha256sum -c SHA256SUMS-Ubuntu.txt && test -f CramerHelper-Ubuntu.tar.gz)
+          cat > notes.md <<'NOTES'
+          Предварительный выпуск для тестирования. Коммит `96889be6b72701c4f902fae0d43690b3dc0c8e59`, ветка `feature/4.1-rc13`.
+
+          - Отдельный Cramer Staff с Discord OAuth2 и серверной проверкой ролей. Добавлены операции по мероприятиям, рекрутингу, взысканиям и отпускам.
+          - Настраиваемые постоянные Discord-панели, закрытая статистика, голосовой журнал и поиск по рабочей истории.
+          - Отпуска приостанавливают цикл повышения с учётом добровольных посещений. Добавлены скриншоты для ручных условий повышения.
+          - Готовые архивы из Actions 51138761633. Windows CI подтвердил запуск трёх EXE. Ubuntu CI прошёл серверную дымовую проверку. Локальная регрессия исходного кода: 273 теста.
+
+          Остаются часть операций Staff, единая доставка журналов в Discord, загрузка доказательств кандидатом и отдельный просмотр архива доказательств. Живые Discord и OAuth2, визуальная приёмка Windows и обновление на исторической копии базы остаются для ручной проверки.
+
+          SHA256SUMS.txt содержит суммы двух ZIP. Внутри ZIP находятся контрольные суммы отдельных файлов.
+          NOTES
+          if gh release view "$TAG" --json url >/dev/null 2>&1; then
+            echo "Release already exists" >&2
+            exit 1
+          fi
+          gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" --jq '.object.sha'
+          gh release create "$TAG" CramerHelper-Windows.zip CramerHelper-Ubuntu.zip SHA256SUMS.txt --verify-tag --draft --prerelease --latest=false --title 'Cramer Helper 4.1.0-rc.13' --notes-file notes.md
+          gh release view "$TAG" --json assets,isPrerelease --jq '.assets[]|[.name,.size]|@tsv'
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
+          gh release view "$TAG" --json url,isDraft,isPrerelease,assets
