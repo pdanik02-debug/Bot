@@ -1,0 +1,60 @@
+name: RC13 Server Manager validation
+on:
+  push:
+    branches: [rc13-server-manager-validation]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - name: Manager regression
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -p test_41_manager.py -v
+      - name: Build Manager EXE
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --collect-data tzdata run_manager.py
+      - name: Check published RC13 through packaged Windows Manager
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = 'windows'
+          $binary = (Resolve-Path dist/CramerServerManager.exe).Path
+          $process = Start-Process -FilePath $binary -ArgumentList '--smoke-test-release' -PassThru
+          if (!$process.WaitForExit(120000)) {
+            taskkill /PID $process.Id /T /F | Out-Host
+            throw 'GitHub validation in Manager timed out'
+          }
+          if ($process.ExitCode -ne 0) { throw "Manager validation failed ($($process.ExitCode))" }
+          Write-Host 'Published Ubuntu hash verified; missing RC13 staging script detected; activation disabled.'
+          $hash = (Get-FileHash $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  CramerServerManager.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Write-Host "::notice::CramerServerManager.exe SHA-256 $hash"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RC13-ServerManager-Windows
+          path: |
+            dist/CramerServerManager.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+  published-assets:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify and inventory published ZIPs
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://github.com/pdanik02-debug/Bot/releases/download/v4.1.0-rc.13
+          for asset in SHA256SUMS.txt CramerHelper-Windows.zip CramerHelper-Ubuntu.zip; do
+            curl --fail --silent --show-error --location --retry 2 "$base/$asset" -o "$asset"
+          done
+          sha256sum -c SHA256SUMS.txt
+          unzip -q CramerHelper-Windows.zip -d windows
+          unzip -q CramerHelper-Ubuntu.zip -d ubuntu
+          (cd windows && sha256sum -c SHA256SUMS-Windows.txt)
+          (cd ubuntu && sha256sum -c SHA256SUMS-Ubuntu.txt)
