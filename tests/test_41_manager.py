@@ -42,6 +42,15 @@ class ManagerTests(unittest.TestCase):
         (folder/".cramer-manager.json").write_text(json.dumps({"tag":tag,"staging":"PASS","schema":19}))
         return folder
 
+    def test_ssh_tag_validation_accepts_rc_patch_and_rejects_invalid_paths(self):
+        for tag in ("v4.1.0-rc.13", "v4.1.0-rc.13.1", "v4.2.0-rc.25.17"):
+            self.assertEqual(arguments({"protocol":1,"operation":"stage","arguments":{"tag":tag}}),
+                             ("stage", {"tag":tag}))
+        for tag in ("v4.1.0-rc.13.", "v4.1.0-rc.13.1.2", "../v4.1.0-rc.13.1",
+                    "v4.1.0-rc.13.1\n", "v4.1.0-rc.13.1/../../", "4.1.0-rc.13.1"):
+            with self.subTest(tag=tag), self.assertRaises(KnownError):
+                arguments({"protocol":1,"operation":"stage","arguments":{"tag":tag}})
+
     def test_rc13_zip_requires_both_integrity_checks(self):
         from scripts.manager_helper import PACKAGE, SUMS, ZIP_PACKAGE
 

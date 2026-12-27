@@ -455,6 +455,9 @@ class ManagerWindow(QMainWindow):
         def staged(item):
             if tag != self.tag.text().strip():
                 return
+            if item.get("tag") != tag:
+                failed("STAGING_TAG_MISMATCH: сервер вернул результат для другого тега.")
+                return
             self.update_checks.update({"Подключение":"PASS","SHA-256":"PASS","Staging":item["staging"]})
             self.paint_checks()
             self.update_plan.setPlainText(f"{item['tag']} · staging {item['staging']}\n"
@@ -462,6 +465,8 @@ class ManagerWindow(QMainWindow):
 
         def failed(message):
             if tag == self.tag.text().strip():
+                if message == "Некорректное значение поля «tag».":
+                    message += " Проверьте версию /usr/local/sbin/cramer-manager на TEST: помощник должен поддерживать RC с дополнительным номером."
                 self.update_checks["Staging"] = "FAIL"
                 self.paint_checks()
                 self.update_plan.setPlainText(message)
@@ -654,7 +659,8 @@ def main():
     configure_fonts(app)
     app.setStyleSheet(STYLE)
     app.setApplicationName("CramerServerManager")
-    release_smoke = "--smoke-test-release" in sys.argv
+    patch_smoke = "--smoke-test-release-rc131" in sys.argv
+    release_smoke = patch_smoke or "--smoke-test-release" in sys.argv
     smoke = release_smoke or "--smoke-test" in sys.argv
     if not smoke:
         directory=Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
@@ -670,7 +676,7 @@ def main():
     window=ManagerWindow(auto_connect=not smoke)
     window.show()
     if release_smoke:
-        window.tag.setText("v4.1.0-rc.13")
+        window.tag.setText("v4.1.0-rc.13.1" if patch_smoke else "v4.1.0-rc.13")
 
         def forbid_ssh(*_):
             raise AssertionError("Local release verification must not use SSH.")
@@ -679,6 +685,11 @@ def main():
             if window.job is not None:
                 return
             poll.stop()
+            if patch_smoke:
+                app.exit(0 if window.update_checks.get("SHA-256") == "PASS"
+                         and window.staging_package_ready is True
+                         and not window.confirm_update_button.isEnabled() else 1)
+                return
             if (window.update_checks.get("SHA-256") != "PASS"
                     or window.update_checks.get("Staging") != "FAIL"
                     or "scripts/check_staging_rc13.py" not in window.update_plan.toPlainText()

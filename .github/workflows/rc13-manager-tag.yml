@@ -1,0 +1,95 @@
+name: RC13 Server Manager validation
+on:
+  push:
+    branches: [rc13.1-manager-tag-validation]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - name: Manager regression
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -p test_41_manager.py -v
+      - name: Build Manager EXE
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --collect-data tzdata run_manager.py
+      - name: Check published RC13 through packaged Windows Manager
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = 'windows'
+          $binary = (Resolve-Path dist/CramerServerManager.exe).Path
+          $env:CRAMER_TEST_RELEASE_REPORT = Join-Path $env:RUNNER_TEMP 'manager-release-smoke.txt'
+          $process = Start-Process -FilePath $binary -ArgumentList '--smoke-test-release-rc131' -PassThru
+          if (!$process.WaitForExit(120000)) {
+            taskkill /PID $process.Id /T /F | Out-Host
+            Write-Host "::error::GitHub validation in Manager timed out"
+            exit 1
+          }
+          $process.Refresh()
+          $detail = if (Test-Path $env:CRAMER_TEST_RELEASE_REPORT) {
+            (Get-Content $env:CRAMER_TEST_RELEASE_REPORT -Raw).Trim()
+          } else { 'No application report' }
+          if ($process.ExitCode -ne 0) {
+            Write-Host "::error::Manager validation failed ($($process.ExitCode)): $detail"
+            exit 1
+          }
+          Write-Host "::notice::$detail"
+          Write-Host 'Published Ubuntu hash and staging files verified; activation disabled before staging.'
+          $hash = (Get-FileHash $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  CramerServerManager.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Write-Host "::notice::CramerServerManager.exe SHA-256 $hash"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RC13-ServerManager-Windows
+          path: |
+            dist/CramerServerManager.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+  published-assets:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify and inventory published ZIPs
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://github.com/pdanik02-debug/Bot/releases/download/v4.1.0-rc.13.1
+          for asset in SHA256SUMS.txt CramerHelper-Windows.zip CramerHelper-Ubuntu.zip; do
+            curl --fail --silent --show-error --location --retry 2 "$base/$asset" -o "$asset"
+          done
+          sha256sum -c SHA256SUMS.txt
+          unzip -q CramerHelper-Windows.zip -d windows
+          unzip -q CramerHelper-Ubuntu.zip -d ubuntu
+          (cd windows && sha256sum -c SHA256SUMS-Windows.txt)
+          (cd ubuntu && sha256sum -c SHA256SUMS-Ubuntu.txt)
+  published-staging:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin cramer-stage
+          sudo install -d -m 0755 /opt/cramer-tag-lab
+          sudo python3 -m venv /opt/cramer-tag-lab/runtime-venv
+          sudo /opt/cramer-tag-lab/runtime-venv/bin/pip install -r deploy/ubuntu/requirements.txt
+      - name: Stage the live release using the helper RPC validator
+        run: |
+          sudo /opt/cramer-tag-lab/runtime-venv/bin/python - <<'PY'
+          from pathlib import Path
+          from scripts.manager_helper import Manager, arguments
+          root = Path("/opt/cramer-tag-lab")
+          state, config = root/"state", root/"config"
+          state.mkdir(mode=0o700)
+          config.mkdir(mode=0o700)
+          tag = "v4.1.0-rc.13.1"
+          operation, values = arguments({"protocol":1,"operation":"stage","arguments":{"tag":tag}})
+          result = getattr(Manager(root,state,config,root/"manager"), operation)(**values)
+          assert result["tag"] == tag and result["staging"] == "PASS"
+          assert not (state/"main.sqlite3").exists()
+          print(result)
+          PY
