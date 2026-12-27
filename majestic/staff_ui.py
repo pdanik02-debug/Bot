@@ -314,11 +314,15 @@ class StaffWindow(QMainWindow):
     def sign_out(self, *, send=True):
         token = self.token
         self.generation += 1
+        self.load_generation += 1
         self.token = ""
         self.attempt = None
         self.guild.clear()
         self.table.clear()
         self.rows = []
+        for metric in self.metrics.values():
+            metric.setText("—")
+        self.upcoming.clear()
         self.heading.setText("Вход в Cramer Staff")
         self.status.setText("Сессия закрыта.")
         self.update_state()
@@ -439,6 +443,7 @@ class StaffWindow(QMainWindow):
         row = self.selected()
         if row is None:
             return
+        version, guild_path = self.load_generation, self.guild_path()
         section, choices = OPERATIONS[self.page]
         caption, accepted = QInputDialog.getItem(self, "Действие", "Выберите операцию", list(choices), editable=False)
         if not accepted:
@@ -453,17 +458,20 @@ class StaffWindow(QMainWindow):
             reason, accepted = QInputDialog.getText(self, caption, "Причина решения")
             if not accepted:
                 return
-        self.request(f"{self.guild_path()}/work/{section}/{row['id']}", lambda _: self.reload(),
+        if version != self.load_generation:
+            return
+        self.request(f"{guild_path}/work/{section}/{row['id']}", lambda _: self.reload(),
                      method="POST", data={"action": action, "reason": reason})
 
     def decide(self, action):
         row = self.selected()
         if row is None:
             return
+        version, guild_path, page = self.load_generation, self.guild_path(), self.page
         reason, confirmed = QInputDialog.getText(self, "Решение", "Причина")
         if not confirmed:
             return
-        if self.page == "Отпуска":
+        if page == "Отпуска":
             data = {"action": action, "revision": row["revision"], "reason": reason}
             if action == "extend":
                 date, confirmed = QInputDialog.getText(self, "Продление", "Последний день · ГГГГ-ММ-ДД")
@@ -474,7 +482,8 @@ class StaffWindow(QMainWindow):
         else:
             data = {"approve": action == "approve", "reason": reason}
             path = f"claims/{row['id']}/decision"
-        self.request(f"{self.guild_path()}/{path}", lambda _: self.reload(), method="POST", data=data)
+        if version == self.load_generation:
+            self.request(f"{guild_path}/{path}", lambda _: self.reload(), method="POST", data=data)
 
 
 def main():
