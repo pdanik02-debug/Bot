@@ -679,6 +679,11 @@ def main():
             if window.job is not None:
                 return
             poll.stop()
+            report = os.environ.get("CRAMER_TEST_RELEASE_REPORT")
+            if report:
+                Path(report).write_text(
+                    f"{window.update_checks} | {window.status.text()} | {window.update_plan.toPlainText()}",
+                    encoding="utf-8")
             if (window.update_checks.get("SHA-256") != "PASS"
                     or window.update_checks.get("Staging") != "FAIL"
                     or "scripts/check_staging_rc13.py" not in window.update_plan.toPlainText()

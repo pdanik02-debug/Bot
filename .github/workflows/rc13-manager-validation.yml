@@ -25,12 +25,22 @@ jobs:
         run: |
           $env:QT_QPA_PLATFORM = 'windows'
           $binary = (Resolve-Path dist/CramerServerManager.exe).Path
+          $env:CRAMER_TEST_RELEASE_REPORT = Join-Path $env:RUNNER_TEMP 'manager-release-smoke.txt'
           $process = Start-Process -FilePath $binary -ArgumentList '--smoke-test-release' -PassThru
           if (!$process.WaitForExit(120000)) {
             taskkill /PID $process.Id /T /F | Out-Host
-            throw 'GitHub validation in Manager timed out'
+            Write-Host "::error::GitHub validation in Manager timed out"
+            exit 1
           }
-          if ($process.ExitCode -ne 0) { throw "Manager validation failed ($($process.ExitCode))" }
+          $process.Refresh()
+          $detail = if (Test-Path $env:CRAMER_TEST_RELEASE_REPORT) {
+            (Get-Content $env:CRAMER_TEST_RELEASE_REPORT -Raw).Trim()
+          } else { 'No application report' }
+          if ($process.ExitCode -ne 0) {
+            Write-Host "::error::Manager validation failed ($($process.ExitCode)): $detail"
+            exit 1
+          }
+          Write-Host "::notice::$detail"
           Write-Host 'Published Ubuntu hash verified; missing RC13 staging script detected; activation disabled.'
           $hash = (Get-FileHash $binary -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  CramerServerManager.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
