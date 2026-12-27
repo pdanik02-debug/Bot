@@ -73,9 +73,32 @@ jobs:
           sudo systemctl stop "$svc"
           ! systemctl is-active --quiet "$svc"
           ! curl -ksS --max-time 2 https://localhost:18443/v1/health
-      - name: Restore RC12 backup and open with RC12 code
+      - name: Restore and verify snapshots
+        run: |
+          root=/opt/cramer-rc13-lab
+          if ! details=$(sudo "$root/runtime-venv/bin/python" "$root/lab.py" restore 2>&1); then
+            echo "::error::Restore failed: $(printf '%s' "$details" | tail -5 | tr '\n' ' ')"
+            exit 1
+          fi
+      - name: Start restored RC12 HTTPS application
         run: |
           set -euo pipefail
           root=/opt/cramer-rc13-lab
-          sudo "$root/runtime-venv/bin/python" "$root/lab.py" restore
-          sudo env PYTHONPATH="$root/rc12" "$root/runtime-venv/bin/python" -P -c 'from pathlib import Path; from majestic.server_api import VERSION; from majestic.store import Store; assert VERSION=="4.1.0-rc.12"; assert Store(Path("/opt/cramer-rc13-lab/restored-rc12/database.sqlite3")).settings(101)["channels"]["public"]==654'
+          script="$root/api_lab_rc12.py"
+          sudo sed 's@state/main.sqlite3@restored-rc12/database.sqlite3@' "$root/api_lab.py" | sudo tee "$script" >/dev/null
+          svc=cramer-rc12-rollback-lab.service
+          sudo systemd-run --unit="$svc" --property=Environment=PYTHONPATH="$root/rc12" \
+            "$root/runtime-venv/bin/python" "$script"
+          key=$(sudo cat "$root/test-owner")
+          for _ in $(seq 1 40); do
+            if curl -fsS --max-time 2 --cacert "$root/test.crt" -H "Authorization: Bearer $key" https://localhost:18443/v1/health > /tmp/cramer-rc12-health.json; then
+              if grep -q '4.1.0-rc.12' /tmp/cramer-rc12-health.json; then
+                sudo systemctl stop "$svc"
+                exit 0
+              fi
+              break
+            fi
+            sleep 0.5
+          done
+          echo "::error::RC12 startup failed: $(sudo journalctl -u "$svc" --no-pager -n 6 -o cat | tr '\n' ' ')"
+          exit 1
