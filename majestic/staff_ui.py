@@ -197,10 +197,14 @@ class StaffWindow(QMainWindow):
         self.cancel.setVisible(not signed_in and self.attempt is not None)
         self.dashboard.setVisible(signed_in and self.page == "Обзор")
         self.table.setVisible(signed_in and self.page != "Обзор")
-        self.search.setVisible(signed_in and self.page == "Журналы")
+        self.search.setVisible(signed_in and self.page != "Обзор")
+        self.search.setPlaceholderText("Поиск по журналу" if self.page == "Журналы" else
+                                       "Поиск по загруженным записям")
         for label, button in self.actions.items():
             visible = label == "Обновить" or (self.page == "Передачи ресурсов" and label in (
                 "Скриншот", "Одобрить", "Отклонить")) or (self.page == "Отпуска" and label != "Скриншот")
+            if label == "Скриншот" and self.page == "Повышения":
+                visible = True
             if label == "Действие…":
                 visible = self.page in OPERATIONS
             button.setVisible(signed_in and visible)
@@ -341,6 +345,7 @@ class StaffWindow(QMainWindow):
         self.table.setRowCount(0)
         self.status.setText("Загрузка…")
         endpoint, fields = PAGES[self.page]
+        query = self.search.text().strip()
 
         def display(payload):
             if version != self.load_generation:
@@ -355,6 +360,10 @@ class StaffWindow(QMainWindow):
                 self.status.setText("Обзор обновлён.")
                 return
             rows = [payload] if isinstance(payload, dict) else payload
+            if query and self.page != "Журналы":
+                needle = query.casefold()
+                rows = [row for row in rows
+                        if any(needle in str(row.get(key, "")).casefold() for _, key in fields)]
             self.rows = rows
             self.table.setColumnCount(len(fields))
             self.table.setHorizontalHeaderLabels([label for label, key in fields])
@@ -370,8 +379,8 @@ class StaffWindow(QMainWindow):
             self.table.resizeColumnsToContents()
             self.status.setText(f"Строк: {len(rows)}" if rows else "Записей нет.")
 
-        if self.page == "Журналы" and self.search.text():
-            self.request(f"{self.guild_path()}/{endpoint}", display, query={"q": self.search.text()})
+        if self.page == "Журналы" and query:
+            self.request(f"{self.guild_path()}/{endpoint}", display, query={"q": query})
         else:
             self.request(f"{self.guild_path()}/{endpoint}", display)
 
@@ -387,13 +396,18 @@ class StaffWindow(QMainWindow):
         if row is None:
             return
 
+        version = self.load_generation
+        path = self.guild_path()
+
         def display(image):
+            if version != self.load_generation:
+                return
             picture = QPixmap()
             if not picture.loadFromData(image, "PNG"):
                 self.status.setText("Скриншот не читается.")
                 return
             dialog = QDialog(self)
-            dialog.setWindowTitle("Скриншот передачи")
+            dialog.setWindowTitle("Скриншот доказательства")
             layout = QVBoxLayout(dialog)
             label = QLabel()
             label.setPixmap(picture.scaled(1050, 700, Qt.AspectRatioMode.KeepAspectRatio,
@@ -401,7 +415,25 @@ class StaffWindow(QMainWindow):
             layout.addWidget(label)
             dialog.exec()
 
-        self.request(f"{self.guild_path()}/claims/{row['id']}/evidence", display, raw=True)
+        if self.page != "Повышения":
+            self.request(f"{path}/claims/{row['id']}/evidence", display, raw=True)
+            return
+
+        base = f"{path}/promotions/{row['id']}/evidence"
+
+        def choose(indexes):
+            if version != self.load_generation:
+                return
+            if not indexes:
+                self.status.setText("Сохранённых скриншотов по заявке нет.")
+                return
+            options = {f"Ручное условие №{index + 1}": index for index in indexes}
+            label, accepted = QInputDialog.getItem(self, "Доказательства повышения",
+                                                    "Условие", list(options), editable=False)
+            if accepted and version == self.load_generation:
+                self.request(f"{base}/{options[label]}", display, raw=True)
+
+        self.request(base, choose)
 
     def run_operation(self):
         row = self.selected()

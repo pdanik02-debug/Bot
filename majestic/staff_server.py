@@ -60,6 +60,10 @@ class StaffServer:
         app.router.add_post("/staff/guilds/{guild}/leave/{leave}/decision", self.leave_decide)
         app.router.add_get("/staff/guilds/{guild}/events/{kind}", self.events, allow_head=False)
         app.router.add_get("/staff/guilds/{guild}/voice", self.voice, allow_head=False)
+        app.router.add_get("/staff/guilds/{guild}/promotions/{record}/evidence", self.promotion_evidence,
+                           allow_head=False)
+        app.router.add_get("/staff/guilds/{guild}/promotions/{record}/evidence/{index}",
+                           self.promotion_evidence, allow_head=False)
         app.router.add_get("/staff/guilds/{guild}/work/{section}", self.work, allow_head=False)
         app.router.add_post("/staff/guilds/{guild}/work/{section}/{record}", self.work_action)
         return app
@@ -262,6 +266,24 @@ class StaffServer:
                                        pending=True, offset=offset, kinds=["transfer"])
         return web.json_response([{key: row[key] for key in ("id", "sanction", "amount", "note", "stamp")}
                                   for row in rows], headers=HEADERS)
+
+    async def promotion_evidence(self, request):
+        guild, _ = await self.guild_request(request)
+        store = self.server.store
+        config = await asyncio.to_thread(store.people_config, guild.id, "promotion")
+        if not config["enabled"] or not self.roles[guild.id].issubset(config["reviewers"]):
+            raise web.HTTPForbidden(headers=HEADERS)
+        promotion = self.number(request.match_info["record"])
+        index = request.match_info.get("index")
+        if index is None:
+            indexes = await asyncio.to_thread(store.promotion_proof, guild.id, promotion)
+            return web.json_response(indexes, headers=HEADERS)
+        if not index.isascii() or not index.isdecimal() or len(index) > 4:
+            raise web.HTTPNotFound(headers=HEADERS)
+        image = await asyncio.to_thread(store.promotion_proof, guild.id, promotion, int(index))
+        if not image:
+            raise web.HTTPNotFound(headers=HEADERS)
+        return web.Response(body=image, content_type="image/png", headers=HEADERS)
 
     async def evidence(self, request):
         guild, _ = await self.discipline_request(request)

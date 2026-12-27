@@ -3,7 +3,7 @@ name: RC13 validation artifacts
 on:
   workflow_dispatch:
   push:
-    branches: [feature/4.1-rc13]
+    branches: [feature/4.1-rc13, feature/cramer-completion]
 
 permissions:
   contents: read

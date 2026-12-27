@@ -99,6 +99,33 @@ class StaffAccessTests(IsolatedAsyncioTestCase):
         expired = await self.client.get("/staff/guilds", headers=headers)
         self.assertEqual(expired.status, 401)
 
+    async def test_promotion_evidence_rechecks_policy_and_guild(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from majestic.store import Store
+
+        with TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "test.sqlite3")
+            with store.db() as db:
+                db.execute("""INSERT INTO rc11_promotions(guild,member,rank,direction,reason,stamp,revision)
+                              VALUES(30,1,'member','','test',1,1)""")
+                db.execute("INSERT INTO rc13_promotion_proof VALUES(1,0,?)", (b"image bytes",))
+            self.assertEqual(store.promotion_proof(31, 1), [])
+            self.assertIsNone(store.promotion_proof(31, 1, 0))
+            self.owner.store.promotion_proof.side_effect = store.promotion_proof
+            self.owner.store.people_config.return_value = {"enabled": True, "reviewers": [11, 12]}
+            for member in (1, 2):
+                _, response = await self.login(member)
+                headers = self.bearer((await response.json())["token"])
+                path = "/staff/guilds/30/promotions/1/evidence"
+                self.assertEqual(await (await self.client.get(path, headers=headers)).json(), [0])
+                image = await self.client.get(path + "/0", headers=headers)
+                self.assertEqual(image.content_type, "image/png")
+                self.assertEqual(await image.read(), b"image bytes")
+                self.assertEqual((await self.client.get(path + "/1", headers=headers)).status, 404)
+                self.members[member].roles.clear()
+                self.assertEqual((await self.client.get(path + "/0", headers=headers)).status, 403)
+
     async def test_transfer_review_policy_for_both_roles_and_actor_binding(self):
         self.owner.store.people_config.return_value = {"enabled": True, "verify": [11]}
         self.owner.store.sanction_evidence.return_value = b"test screenshot bytes"

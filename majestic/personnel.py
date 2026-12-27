@@ -420,6 +420,21 @@ class Personnel:
         with self.db() as db:
             return self._rc11_promotion(db, guild, number)
 
+    def promotion_proof(self, guild, number, index=None):
+        with self.db() as db:
+            if index is None:
+                return [row[0] for row in db.execute("""
+                    SELECT proof.position FROM rc13_promotion_proof AS proof
+                    JOIN rc11_promotions AS request ON request.id=proof.promotion
+                    WHERE request.guild=? AND request.id=? ORDER BY proof.position
+                """, (guild, number))]
+            row = db.execute("""
+                SELECT proof.image FROM rc13_promotion_proof AS proof
+                JOIN rc11_promotions AS request ON request.id=proof.promotion
+                WHERE request.guild=? AND request.id=? AND proof.position=?
+            """, (guild, number, index)).fetchone()
+            return row[0] if row else None
+
     def promotion_current(self, guild, member):
         with self.db() as db:
             row = db.execute("SELECT * FROM rc11_promotions WHERE guild=? AND member=? ORDER BY id DESC LIMIT 1",
