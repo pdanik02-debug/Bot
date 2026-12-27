@@ -1,0 +1,81 @@
+name: RC13 isolated Ubuntu acceptance
+on:
+  push:
+    branches: [rc13-isolated-ubuntu-acceptance]
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare isolated Ubuntu 24.04 lab
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:24.04
+          test "$(cat /proc/1/comm)" = systemd
+          sha256sum -c SHA256SUMS-Ubuntu.txt
+          root=/opt/cramer-rc13-lab
+          sudo install -d -m 0755 "$root" "$root/candidate" "$root/rc12"
+          sudo install -d -m 0700 "$root/state" "$root/config"
+          sudo cp CramerHelper-Ubuntu.tar.gz SHA256SUMS-Ubuntu.txt lab.py api_lab.py "$root/"
+          sudo tar xzf CramerHelper-Ubuntu.tar.gz -C "$root/candidate"
+          sudo tar xzf RC12-source.tar.gz -C "$root/rc12"
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin cramer-stage
+          sudo python3 -m venv "$root/runtime-venv"
+          sudo "$root/runtime-venv/bin/pip" install -r "$root/candidate/deploy/ubuntu/requirements.txt"
+      - name: Real systemd-run staging
+        run: |
+          root=/opt/cramer-rc13-lab
+          sudo "$root/runtime-venv/bin/python" "$root/lab.py" stage
+      - name: Synthetic RC12 migration with preserved attachment
+        run: |
+          root=/opt/cramer-rc13-lab
+          sudo "$root/runtime-venv/bin/python" "$root/lab.py" migrate
+      - name: Real systemd lifecycle of RC13 HTTPS application
+        run: |
+          set -euo pipefail
+          root=/opt/cramer-rc13-lab
+          svc=cramer-rc13-lab.service
+          sudo openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout "$root/test.key" -out "$root/test.crt"
+          openssl rand -hex 32 | tr -d '\n' | sudo tee "$root/test-owner" >/dev/null
+          sudo chmod 600 "$root/test-owner"
+          sudo systemd-run --unit="$svc" --property=Restart=on-failure --property=RestartSec=1             --property=Environment=PYTHONPATH="$root/releases/v4.1.0-rc.13"             "$root/runtime-venv/bin/python" "$root/api_lab.py"
+          probe() {
+            key=$(sudo cat "$root/test-owner")
+            for _ in $(seq 1 40); do
+              if curl -fsS --max-time 2 --cacert "$root/test.crt" -H "Authorization: Bearer $key" https://localhost:18443/v1/health > /tmp/cramer-lab-health.json; then
+                grep -q '4.1.0-rc.13' /tmp/cramer-lab-health.json
+                return
+              fi
+              sleep 0.5
+            done
+            sudo journalctl -u "$svc" --no-pager -n 25
+            return 1
+          }
+          probe
+          initial=$(systemctl show -p MainPID --value "$svc")
+          sudo systemctl restart "$svc"
+          probe
+          before=$(systemctl show -p MainPID --value "$svc")
+          test "$initial" != "$before"
+          sudo systemctl kill -s SIGKILL "$svc"
+          for _ in $(seq 1 40); do
+            new=$(systemctl show -p MainPID --value "$svc")
+            if test "$new" != 0 && test "$new" != "$before"; then break; fi
+            sleep 0.5
+          done
+          test "$new" != 0 && test "$new" != "$before"
+          test "$(systemctl show -p NRestarts --value "$svc")" -ge 1
+          probe
+          sudo systemctl stop "$svc"
+          ! systemctl is-active --quiet "$svc"
+          ! curl -ksS --max-time 2 https://localhost:18443/v1/health
+      - name: Restore RC12 backup and open with RC12 code
+        run: |
+          set -euo pipefail
+          root=/opt/cramer-rc13-lab
+          sudo "$root/runtime-venv/bin/python" "$root/lab.py" restore
+          sudo env PYTHONPATH="$root/rc12" "$root/runtime-venv/bin/python" -P -c 'from pathlib import Path; from majestic.server_api import VERSION; from majestic.store import Store; assert VERSION=="4.1.0-rc.12"; assert Store(Path("/opt/cramer-rc13-lab/restored-rc12/database.sqlite3")).settings(101)["channels"]["public"]==654'
