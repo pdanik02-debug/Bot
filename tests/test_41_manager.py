@@ -1,7 +1,9 @@
 from contextlib import closing
 from io import BytesIO
 from pathlib import Path
+import hashlib
 import json
+import zipfile
 import os
 import sqlite3
 import tarfile
@@ -39,6 +41,84 @@ class ManagerTests(unittest.TestCase):
         folder.mkdir()
         (folder/".cramer-manager.json").write_text(json.dumps({"tag":tag,"staging":"PASS","schema":19}))
         return folder
+
+    def test_rc13_zip_requires_both_integrity_checks(self):
+        from scripts.manager_helper import PACKAGE, SUMS, ZIP_PACKAGE
+
+        package = b"synthetic Ubuntu tar"
+        expected = hashlib.sha256(package).hexdigest()
+
+        def make_archive(inner):
+            output = BytesIO()
+            with zipfile.ZipFile(output, "w") as archive:
+                archive.writestr(PACKAGE, inner)
+                archive.writestr(SUMS, f"{expected}  {PACKAGE}\n")
+            return output.getvalue()
+
+        good = make_archive(package)
+        meta = {"tag": "v4.1.0-rc.13", "package": ZIP_PACKAGE,
+                "bytes": len(good), "sha256": hashlib.sha256(good).hexdigest()}
+        self.manager.public = Mock(return_value=good)
+        self.assertEqual(self.manager.verified_package(meta), (package, expected))
+        bad = make_archive(b"damaged tar")
+        self.manager.public.return_value = bad
+        with self.assertRaisesRegex(KnownError, "SHA_MISMATCH"):
+            self.manager.verified_package(meta)
+        new_meta = meta | {"bytes": len(bad), "sha256": hashlib.sha256(bad).hexdigest()}
+        with self.assertRaisesRegex(KnownError, "SHA_INNER"):
+            self.manager.verified_package(new_meta)
+
+    def test_rc13_reports_specific_missing_zip_member(self):
+        from scripts.manager_helper import PACKAGE, SUMS, ZIP_PACKAGE
+
+        output = BytesIO()
+        with zipfile.ZipFile(output, "w") as archive:
+            archive.writestr(PACKAGE, b"archive with missing manifest")
+        raw = output.getvalue()
+        self.manager.public = Mock(return_value=raw)
+        metadata = {"tag":"v4.1.0-rc.13", "package":ZIP_PACKAGE, "bytes":len(raw),
+                    "sha256":hashlib.sha256(raw).hexdigest()}
+        with self.assertRaisesRegex(KnownError, "ZIP_MISSING") as caught:
+            self.manager.verified_package(metadata)
+        self.assertIn(SUMS, str(caught.exception))
+
+    def test_rc13_staging_rejects_each_missing_file_before_execution(self):
+        from scripts.manager_helper import RC13_STAGING_FILES
+
+        root = self.root / "candidate"
+        (root / "scripts").mkdir(parents=True)
+        self.manager.run = Mock()
+        for filename in RC13_STAGING_FILES:
+            (root / filename).touch()
+        for filename in RC13_STAGING_FILES:
+            with self.subTest(filename=filename):
+                (root / filename).unlink()
+                with self.assertRaisesRegex(KnownError, "STAGING_SCRIPT_MISSING") as caught:
+                    self.manager.stage_health(root, "v4.1.0-rc.13")
+                self.assertIn(filename, str(caught.exception))
+                (root / filename).touch()
+        self.manager.run.assert_not_called()
+
+    def test_rc13_staging_runs_real_synthetic_probe_and_requires_complete_report(self):
+        import subprocess
+        import sys
+        from scripts.manager_helper import RC13_STAGING_CHECKS
+
+        root = Path(__file__).resolve().parents[1]
+
+        def local_runner(*args, timeout):
+            self.assertIn("--property=PrivateNetwork=yes", args)
+            self.assertIn(f"--property=InaccessiblePaths={self.manager.state} {self.manager.config}", args)
+            return subprocess.run([sys.executable, args[-1]], check=True, capture_output=True, timeout=timeout)
+
+        self.manager.run = Mock(side_effect=local_runner)
+        report = self.manager.stage_health(root, "v4.1.0-rc.13")
+        self.assertEqual(report, {"schema":19, "staging":"PASS", "checks":sorted(RC13_STAGING_CHECKS)})
+        self.manager.run = Mock(return_value=Mock(stdout=json.dumps(
+            {"version":"4.1.0-rc.13", "schema":19, "contract":"rc13-staging-v1", "checks":["local_https"],
+             "discord_gateway_connected":False})))
+        with self.assertRaisesRegex(KnownError, "STAGING_CONTRACT"):
+            self.manager.stage_health(root, "v4.1.0-rc.13")
 
     def test_old_and_new_backup_status_persists(self):
         from scripts.server_backup import bundle
@@ -83,7 +163,18 @@ class ManagerTests(unittest.TestCase):
         self.manager.run=Mock(return_value=Mock(stdout=json.dumps(row).encode()))
         result=self.manager.logs(60,6)
         self.assertNotIn(hidden,str(result))
-        self.assertEqual(result,[{"timestamp":120,"level":3,"message":"Текст скрыт"}])
+        self.assertEqual(result,[{"timestamp":120,"level":3,"message":"Неизвестный формат журнала · исходный текст защищён"}])
+
+    def test_log_exposes_known_status_and_error_type_only(self):
+        rows = [
+            {"PRIORITY":"3","__REALTIME_TIMESTAMP":"120000000","_PID":"1",
+             "MESSAGE":"cramer.service: Main process exited, code=exited, status=1/FAILURE"},
+            {"PRIORITY":"3","__REALTIME_TIMESTAMP":"121000000","_PID":"200",
+             "MESSAGE":"2026-12-23 11:00:00,000 ERROR __main__ Сервер остановлен (RuntimeError)"},
+        ]
+        self.manager.run = Mock(return_value=Mock(stdout="\n".join(map(json.dumps, rows)).encode()))
+        self.assertEqual([item["message"] for item in self.manager.logs(60, 6)],
+                         [rows[0]["MESSAGE"], "Сервер остановлен (RuntimeError)"])
 
     @unittest.skipUnless(os.name=="posix","File switch tested on Ubuntu/Linux")
     def test_activate_requires_plan_and_reverts_on_failed_health(self):

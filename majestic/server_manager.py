@@ -2,11 +2,15 @@
 from datetime import datetime
 import logging
 from logging.handlers import RotatingFileHandler
-from time import perf_counter
+from time import perf_counter, time
 import os
 from pathlib import Path
 import sys
-from tempfile import NamedTemporaryFile
+import tarfile
+from io import BytesIO
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+
+from scripts.manager_helper import Manager, staging_files
 
 from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QInputDialog,
@@ -95,11 +99,15 @@ class ManagerWindow(QMainWindow):
         self.tag=QLineEdit(self.settings.value("tag",f"v{VERSION}"))
         update.addWidget(self.tag)
         self.update_checks={}
+        self.staging_package_ready = None
         self.check_table=self.table(update,("Проверка","Статус"))
         self.check_table.setMaximumHeight(170)
         self.paint_checks()
-        self.add_buttons(update,("Проверить релиз",self.check_release),("Проверить в staging",self.stage),
-                         ("Подготовить план",lambda:self.plan("activate")),("Подтвердить обновление",lambda:self.confirm_plan("activate")))
+        *_, self.confirm_update_button = self.add_buttons(update,
+            ("Проверить релиз",self.check_release),("Проверить в staging",self.stage),
+            ("Подготовить план",lambda:self.plan("activate")),
+            ("Подтвердить обновление",lambda:self.confirm_plan("activate")))
+        self.confirm_update_button.setEnabled(False)
         self.release_notes=QTextEdit(readOnly=True)
         update.addWidget(self.release_notes,1)
         self.update_plan=QTextEdit(readOnly=True)
@@ -161,6 +169,8 @@ class ManagerWindow(QMainWindow):
 
     def invalidate_plan(self):
         self.last_plan=None
+        if hasattr(self, "confirm_update_button"):
+            self.confirm_update_button.setEnabled(False)
 
     def load_profiles(self):
         self.profiles.clear()
@@ -179,6 +189,7 @@ class ManagerWindow(QMainWindow):
 
     def invalidate_release(self,*_):
         self.invalidate_plan()
+        self.staging_package_ready = None
         for key in ("SHA-256","Staging"):
             self.update_checks.pop(key,None)
         self.paint_checks()
@@ -197,6 +208,7 @@ class ManagerWindow(QMainWindow):
     def invalidate_profile(self,*_):
         self.verified_copies.clear()
         self.update_checks.clear()
+        self.staging_package_ready = None
         self.paint_checks()
         self.invalidate_plan()
         self.backup_table.clearSelection()
@@ -235,9 +247,13 @@ class ManagerWindow(QMainWindow):
 
     def add_buttons(self,column,*operations):
         row=QGridLayout()
+        buttons = []
         for index,(name, action) in enumerate(operations):
-            row.addWidget(self.button(name,action),index//2,index%2)
+            button = self.button(name, action)
+            buttons.append(button)
+            row.addWidget(button,index//2,index%2)
         column.addLayout(row)
+        return buttons
 
     @staticmethod
     def table(column, headings):
@@ -263,24 +279,29 @@ class ManagerWindow(QMainWindow):
     def destination(self):
         return self.target.text().strip(),int(self.port.text())
 
-    def task(self, name, perform, done):
+    def task(self, name, perform, done, *, local=False, failed=None):
         if self.job:
             return
-        try:
-            target,port=self.destination()
-            connection=self.connection_factory(target,port)
-        except ValueError as error:
-            self.status.setText(str(error))
-            return
-        self.settings.setValue("target",target)
-        self.settings.setValue("port",port)
-        self.settings.setValue("ssh_user",target.split("@",1)[0])
-        self.settings.setValue("ssh_host",target.split("@",1)[1])
-        self.settings.setValue("tag",self.tag.text().strip())
-        profile=[target,port]
-        previous=self.settings.value("ssh_profiles",[],type=list)
-        self.settings.setValue("ssh_profiles",[profile,*[item for item in previous if item!=profile]][:12])
-        self.load_profiles()
+        if local:
+            connection = target = port = None
+        else:
+            try:
+                target,port=self.destination()
+                connection=self.connection_factory(target,port)
+            except ValueError as error:
+                self.status.setText(str(error))
+                if failed:
+                    failed(str(error))
+                return
+            self.settings.setValue("target",target)
+            self.settings.setValue("port",port)
+            self.settings.setValue("ssh_user",target.split("@",1)[0])
+            self.settings.setValue("ssh_host",target.split("@",1)[1])
+            self.settings.setValue("tag",self.tag.text().strip())
+            profile=[target,port]
+            previous=self.settings.value("ssh_profiles",[],type=list)
+            self.settings.setValue("ssh_profiles",[profile,*[item for item in previous if item!=profile]][:12])
+            self.load_profiles()
         self.status.setText(f"{name} · выполняется…")
         for button in self.buttons:
             button.setEnabled(False)
@@ -291,6 +312,8 @@ class ManagerWindow(QMainWindow):
         self.done_callback=done
         job.result.connect(self.complete, Qt.ConnectionType.QueuedConnection)
         job.error.connect(self.status.setText, Qt.ConnectionType.QueuedConnection)
+        if failed:
+            job.error.connect(failed, Qt.ConnectionType.QueuedConnection)
         job.finished.connect(self.idle)
         job.finished.connect(job.deleteLater)
         job.start()
@@ -306,6 +329,7 @@ class ManagerWindow(QMainWindow):
         self.job=None
         for button in self.buttons:
             button.setEnabled(True)
+        self.confirm_update_button.setEnabled(self.activation_ready())
         self.target.setEnabled(True)
         self.port.setEnabled(True)
         self.profiles.setEnabled(True)
@@ -319,7 +343,7 @@ class ManagerWindow(QMainWindow):
             self.settings.setValue("window/geometry",self.saveGeometry())
             event.accept()
 
-    def request(self, operation, message, done, **kwargs):
+    def request(self, operation, message, done, *, failed=None, **kwargs):
         def run(peer,*_):
             started=perf_counter()
             outcome="PASS"
@@ -331,7 +355,7 @@ class ManagerWindow(QMainWindow):
             finally:
                 logging.getLogger("cramer.manager").info("%s · %s · %.0f мс",
                     operation,outcome,(perf_counter()-started)*1000)
-        self.task(message,run,done)
+        self.task(message,run,done,failed=failed)
 
 
     @classmethod
@@ -361,22 +385,88 @@ class ManagerWindow(QMainWindow):
             self.overview_cards[key].setText(value)
         self.rows(self.overview_table,self.overview_rows(result))
 
+    def activation_ready(self):
+        return bool(self.last_plan and self.last_plan[0]["mode"] == "activate"
+                    and self.last_plan[0]["tag"] == self.tag.text().strip()
+                    and self.last_plan[0].get("valid_until", 0) > time()
+                    and self.last_plan[1] == (self.target.text().strip(), self.port.text())
+                    and all(self.update_checks.get(key) == "PASS" for key in
+                            ("Подключение", "SHA-256", "Staging", "Копия и восстановление")))
+
     def check_release(self):
-        def show(metadata):
-            self.update_checks["Подключение"]="PASS"
-            self.update_checks["SHA-256"]="Манифест получен"
+        if self.job:
+            return
+        self.invalidate_release()
+        tag = self.tag.text().strip()
+
+        def verify(*_):
+            with TemporaryDirectory() as directory:
+                root = Path(directory)
+                manager = Manager(config=root, workspace=root)
+                metadata = manager.release(tag)
+                package, inner_hash = manager.verified_package(metadata)
+                try:
+                    with tarfile.open(fileobj=BytesIO(package), mode="r:gz") as archive:
+                        files = {item.name for item in archive if item.isfile()}
+                    missing = [name for name in staging_files(tag) if name not in files]
+                except tarfile.TarError:
+                    raise ValueError("TAR_INVALID: пакет Ubuntu не читается.") from None
+                return metadata, inner_hash, missing
+
+        def show(result):
+            if tag != self.tag.text().strip():
+                return
+            metadata, inner_hash, missing = result
+            if missing:
+                self.update_checks["Staging"] = "FAIL"
+                self.update_plan.setPlainText(
+                    "STAGING_SCRIPT_MISSING: отсутствуют " + ", ".join(missing))
+            self.staging_package_ready = not missing
+            self.update_checks["SHA-256"] = "PASS"
             self.paint_checks()
-            signature="Подпись проверена" if metadata["signed"] else "Опубликован SHA-256"
-            self.release_notes.setPlainText(f"{metadata['tag']} · {signature}\nSHA-256  {metadata['sha256']}\n\n{metadata['notes']}")
-        self.request("release","Релиз GitHub",show,tag=self.tag.text().strip())
+            self.status.setText("SHA-256 Ubuntu: PASS." if not missing else "SHA-256 Ubuntu: PASS. Staging: FAIL.")
+            assets = "\n".join(f"{asset['name']} · {self.size(asset['bytes'])}" for asset in metadata["assets"])
+            self.release_notes.setPlainText(f"{tag} · SHA-256 Ubuntu: PASS\n"
+                f"{metadata['manifest']} → {metadata['package']}\n"
+                f"SHA-256 tar.gz: {inner_hash}\nФайлы GitHub:\n{assets}\n\n{metadata['notes']}")
+
+        def failed(message):
+            if tag == self.tag.text().strip():
+                self.update_checks["SHA-256"] = "FAIL"
+                self.paint_checks()
+                self.release_notes.setPlainText(message)
+
+        self.task("Локальная проверка GitHub", verify, show, local=True, failed=failed)
 
     def stage(self):
+        if self.job:
+            return
+        if self.staging_package_ready is not True:
+            if self.staging_package_ready is False:
+                self.status.setText(self.update_plan.toPlainText())
+            else:
+                self.status.setText("Сначала проверьте опубликованный пакет GitHub.")
+            return
+        self.invalidate_plan()
+        tag = self.tag.text().strip()
+        self.update_checks.pop("Staging", None)
+        self.paint_checks()
+
         def staged(item):
+            if tag != self.tag.text().strip():
+                return
             self.update_checks.update({"Подключение":"PASS","SHA-256":"PASS","Staging":item["staging"]})
             self.paint_checks()
-            self.release_notes.setPlainText(f"{item['tag']} · staging {item['staging']}\n"
+            self.update_plan.setPlainText(f"{item['tag']} · staging {item['staging']}\n"
                 f"Схема SQLite {item['schema']}\nSHA-256  {item['sha256']}")
-        self.request("stage","Проверки staging",staged,tag=self.tag.text().strip())
+
+        def failed(message):
+            if tag == self.tag.text().strip():
+                self.update_checks["Staging"] = "FAIL"
+                self.paint_checks()
+                self.update_plan.setPlainText(message)
+
+        self.request("stage","Проверки staging",staged,tag=tag,failed=failed)
 
     def render_backups(self,items,selected=None):
         selected=selected or self.selected_archive()
@@ -477,6 +567,11 @@ class ManagerWindow(QMainWindow):
         self.task("Зашифрованная выгрузка",save,lambda name:self.status.setText(f"Сохранено · {name}"))
 
     def plan(self, mode):
+        if mode == "activate" and any(self.update_checks.get(key) != "PASS"
+                                      for key in ("Подключение", "SHA-256", "Staging")):
+            self.status.setText("Сначала завершите проверку подключения, SHA-256 и staging.")
+            return
+        self.invalidate_plan()
         tag=self.tag.text().strip() if mode=="activate" else self.previous.text().strip()
         archive=self.selected_archive() if mode=="activate" else self.archive.text().strip()
         if not archive:
@@ -500,6 +595,9 @@ class ManagerWindow(QMainWindow):
         self.request("plan","Проверка плана",show,tag=tag,backup=archive,mode=mode)
 
     def confirm_plan(self,mode):
+        if mode == "activate" and not self.activation_ready():
+            self.status.setText("Обновление заблокировано до прохождения всех обязательных проверок.")
+            return
         if not self.last_plan or self.last_plan[1]!=(self.target.text().strip(),self.port.text()):
             self.status.setText("Сначала получите план для текущего VPS.")
             return
@@ -534,6 +632,8 @@ class ManagerWindow(QMainWindow):
             rows.extend([("Нагрузка CPU за 1 минуту",overview.get("cpu_load_1m")),
                          ("Доступная RAM", self.size(overview.get("ram_available"))),
                          ("Объём диска",self.size(overview.get("disk_total")))])
+            self.update_checks["Подключение"] = "PASS"
+            self.paint_checks()
             self.rows(self.diagnosis,rows)
         self.task("Диагностика",measure,show)
 
@@ -545,7 +645,8 @@ class ManagerWindow(QMainWindow):
             return
         self.request("logs","Журнал systemd",
             lambda items:self.rows(self.log_table,[(datetime.fromtimestamp(row["timestamp"]).strftime("%d.%m.%Y %H:%M:%S"),
-                  row["level"],row["message"]) for row in items]),minutes=minutes,level=level)
+                  row["level"], ("Серверный помощник не передал текст события" if row["message"] == "Текст скрыт"
+                                 else row["message"])) for row in items]),minutes=minutes,level=level)
 
 
 def main():
@@ -553,7 +654,9 @@ def main():
     configure_fonts(app)
     app.setStyleSheet(STYLE)
     app.setApplicationName("CramerServerManager")
-    if "--smoke-test" not in sys.argv:
+    release_smoke = "--smoke-test-release" in sys.argv
+    smoke = release_smoke or "--smoke-test" in sys.argv
+    if not smoke:
         directory=Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
         try:
             directory.mkdir(parents=True,exist_ok=True)
@@ -564,8 +667,32 @@ def main():
             root.setLevel(logging.INFO)
         except OSError:
             pass
-    window=ManagerWindow()
+    window=ManagerWindow(auto_connect=not smoke)
     window.show()
-    if "--smoke-test" in sys.argv:
+    if release_smoke:
+        window.tag.setText("v4.1.0-rc.13")
+
+        def forbid_ssh(*_):
+            raise AssertionError("Local release verification must not use SSH.")
+
+        def finish_release_smoke():
+            if window.job is not None:
+                return
+            poll.stop()
+            if (window.update_checks.get("SHA-256") != "PASS"
+                    or window.update_checks.get("Staging") != "FAIL"
+                    or "scripts/check_staging_rc13.py" not in window.update_plan.toPlainText()
+                    or window.confirm_update_button.isEnabled()):
+                app.exit(1)
+                return
+            window.stage()
+            app.exit(0 if window.job is None and not window.activation_ready() else 1)
+
+        window.connection_factory = forbid_ssh
+        poll = QTimer(window, interval=100)
+        poll.timeout.connect(finish_release_smoke)
+        QTimer.singleShot(0, window.check_release)
+        QTimer.singleShot(0, poll.start)
+    elif smoke:
         QTimer.singleShot(250,app.quit)
     return app.exec()

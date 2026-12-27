@@ -69,7 +69,7 @@ class ManagerConnection:
         except OSError:
             raise ValueError("Не удалось запустить OpenSSH. Проверьте установку клиента.") from None
         if result.returncode != 0:
-            raise ValueError("SSH или сервер отклонил операцию. Проверьте known_hosts, доступ и инструкцию установки.")
+            raise ValueError(f"SSH_EXIT_{result.returncode}: SSH или сервер отклонил операцию. Проверьте known_hosts, ключ и права sudo.")
         if output is not None:
             return
         try:

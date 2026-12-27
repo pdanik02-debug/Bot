@@ -15,6 +15,8 @@ import ssl
 import subprocess
 import sys
 import tarfile
+import zipfile
+from io import BytesIO
 import tempfile
 import time
 import urllib.error
@@ -33,6 +35,9 @@ else:
 REPO = "pdanik02-debug/Bot"
 PACKAGE = "CramerHelper-Ubuntu.tar.gz"
 SUMS = "SHA256SUMS-Ubuntu.txt"
+ZIP_PACKAGE = "CramerHelper-Ubuntu.zip"
+ZIP_SUMS = "SHA256SUMS.txt"
+WINDOWS_ZIP = "CramerHelper-Windows.zip"
 TAG = re.compile(r"v4\.\d+\.\d+-rc\.\d+")
 BACKUP = re.compile(r"\d{8}T\d{6}\.\d{6}Z\.tar\.gz")
 RECEIPT = re.compile(r"[0-9a-f]{48}")
@@ -94,6 +99,19 @@ def release_generation(tag):
     return 8 if number>=9 else min(7,max(3,number))
 
 
+
+RC13_STAGING_FILES = ("scripts/check_staging_rc13.py", "scripts/staging_rc12_fixture.sql",
+                      "scripts/server_backup.py")
+RC13_STAGING_CHECKS = {"rc12_migration", "backup_restore", "rc12_restore", "local_https"}
+
+
+def staging_files(tag):
+    version, rc = tag.removeprefix("v").split("-rc.")
+    if tuple(map(int, version.split("."))) >= (4, 1, 0) and (
+            version != "4.1.0" or int(rc) >= 13):
+        return RC13_STAGING_FILES
+    return ("scripts/check_headless_rc5.py",)
+
 class GithubRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         url = urllib.parse.urlsplit(newurl)
@@ -138,37 +156,100 @@ class Manager:
                 content.extend(chunk)
         raise KnownError("Размер файла релиза выше допустимого.")
 
+    @staticmethod
+    def checksum(sums, name):
+        pattern = rb"(?m)^([a-fA-F0-9]{64}) [ *]" + re.escape(name.encode()) + rb"\r?$"
+        matches = re.findall(pattern, sums)
+        if len(matches) != 1:
+            raise KnownError(f"SHA_MANIFEST: нет однозначной суммы для {name}.")
+        return matches[0].decode().lower()
+
     def release(self, tag):
-        info=json.loads(self.public(f"https://api.github.com/repos/{REPO}/releases/tags/{tag}",2*1024**2))
-        if info.get("tag_name")!=tag or info.get("draft"):
-            raise KnownError("GitHub не подтвердил опубликованный релиз.")
-        assets={item["name"]:item for item in info["assets"]}
-        prefix=f"https://github.com/{REPO}/releases/download/{tag}/"
+        if not TAG.fullmatch(tag):
+            raise KnownError("RELEASE_TAG: укажите тег предварительного выпуска.")
+        try:
+            info = json.loads(self.public(f"https://api.github.com/repos/{REPO}/releases/tags/{tag}", 2*1024**2))
+        except urllib.error.HTTPError as error:
+            raise KnownError(f"GITHUB_HTTP_{error.code}: GitHub не вернул релиз {tag}.") from None
+        except (urllib.error.URLError, TimeoutError):
+            raise KnownError("GITHUB_NETWORK: GitHub не ответил на запрос релиза.") from None
+        if info.get("tag_name") != tag or info.get("draft"):
+            raise KnownError("RELEASE_INVALID: GitHub не подтвердил опубликованный релиз.")
+        assets = {item["name"]: item for item in info["assets"]}
+        prefix = f"https://github.com/{REPO}/releases/download/{tag}/"
+        package = PACKAGE if PACKAGE in assets else ZIP_PACKAGE
+        manifest = SUMS if package == PACKAGE else ZIP_SUMS
         def asset(name, limit):
-            registered=assets.get(name,{})
-            if registered.get("browser_download_url") != prefix+name:
-                raise KnownError("В релизе отсутствует ожидаемый файл.")
-            return self.public(prefix+name,limit)
-        sums=asset(SUMS,32768)
-        match=re.findall(rb"(?m)^([a-fA-F0-9]{64}) [ *]CramerHelper-Ubuntu\.tar\.gz\r?$",sums)
-        if len(match)!=1:
-            raise KnownError("В релизе нет однозначной контрольной суммы Ubuntu.")
-        checksum=match[0].decode().lower()
-        signed=SUMS+".sig" in assets
+            if assets.get(name, {}).get("browser_download_url") != prefix + name:
+                raise KnownError(f"ASSET_MISSING: отсутствует ожидаемый файл {name}.")
+            try:
+                return self.public(prefix+name, limit)
+            except urllib.error.HTTPError as error:
+                raise KnownError(f"GITHUB_HTTP_{error.code}: не удалось получить {name}.") from None
+            except (urllib.error.URLError, TimeoutError):
+                raise KnownError(f"GITHUB_NETWORK: не удалось получить {name}.") from None
+
+        for name in (manifest, package, WINDOWS_ZIP) if package == ZIP_PACKAGE else (manifest, package):
+            if name not in assets:
+                raise KnownError(f"ASSET_MISSING: отсутствует ожидаемый файл {name}.")
+        sums = asset(manifest, 32768)
+        checksum = self.checksum(sums, package)
+        checks = {package: checksum}
+        if package == ZIP_PACKAGE:
+            checks[WINDOWS_ZIP] = self.checksum(sums, WINDOWS_ZIP)
+        for name, expected in checks.items():
+            registered = assets.get(name, {})
+            if registered.get("browser_download_url") != prefix + name:
+                raise KnownError(f"ASSET_MISSING: отсутствует ожидаемый файл {name}.")
+            if registered.get("digest") and registered["digest"] != "sha256:" + expected:
+                raise KnownError(f"SHA_METADATA: сумма {name} отличается от метаданных GitHub.")
+
+        signed = manifest + ".sig" in assets
         if signed:
-            key=self.config/"manager-release-key.pem"
+            key = self.config/"manager-release-key.pem"
             if not key.is_file():
-                raise KnownError("Для подписанного манифеста требуется доверенный открытый ключ.")
-            with tempfile.TemporaryDirectory(dir=self.workspace) as work:
-                work=Path(work)
-                manifest, signature = work/"sums", work/"signature"
-                manifest.write_bytes(sums)
-                signature.write_bytes(asset(SUMS+".sig",8192))
-                self.run("/usr/bin/openssl","dgst","-sha256","-verify",str(key),"-signature",str(signature),str(manifest))
-        if PACKAGE not in assets:
-            raise KnownError("В релизе нет пакета Ubuntu.")
-        return {"tag":tag,"sha256":checksum,"signed":signed,"notes":str(info.get("body",""))[:6000],
-                "bytes":assets[PACKAGE]["size"]}
+                raise KnownError("SIGNATURE_KEY: для подписанного манифеста требуется доверенный открытый ключ.")
+            with tempfile.TemporaryDirectory(dir=self.workspace) as directory:
+                work = Path(directory)
+                (work/"sums").write_bytes(sums)
+                (work/"signature").write_bytes(asset(manifest+".sig",8192))
+                self.run("/usr/bin/openssl","dgst","-sha256","-verify",str(key),
+                         "-signature",str(work/"signature"),str(work/"sums"))
+        return {"tag":tag, "sha256":checksum, "signed":signed, "notes":str(info.get("body",""))[:6000],
+                "bytes":assets[package]["size"], "package":package, "manifest":manifest, "checks":checks,
+                "assets":[{"name": item["name"], "bytes": item["size"]} for item in assets.values()]}
+
+    def verified_package(self, release):
+        name = release["package"]
+        url = f"https://github.com/{REPO}/releases/download/{release['tag']}/{name}"
+        try:
+            outer = self.public(url, MAX_ASSET)
+        except urllib.error.HTTPError as error:
+            raise KnownError(f"GITHUB_HTTP_{error.code}: не удалось скачать {name}.") from None
+        except (urllib.error.URLError, TimeoutError):
+            raise KnownError(f"GITHUB_NETWORK: не удалось скачать {name}.") from None
+        if len(outer) != release["bytes"] or not hmac.compare_digest(
+                hashlib.sha256(outer).hexdigest(), release["sha256"]):
+            raise KnownError(f"SHA_MISMATCH: размер или SHA-256 {name} не совпал.")
+        if name == PACKAGE:
+            return outer, release["sha256"]
+        try:
+            with zipfile.ZipFile(BytesIO(outer)) as archive:
+                names = archive.namelist()
+                missing = [name for name in (PACKAGE, SUMS) if name not in names]
+                if missing:
+                    raise KnownError("ZIP_MISSING: отсутствуют " + ", ".join(missing))
+                if sorted(names) != sorted((PACKAGE, SUMS)):
+                    raise KnownError("ZIP_CONTENTS: дубликаты или лишние файлы в Ubuntu ZIP.")
+                if archive.getinfo(PACKAGE).file_size > MAX_ASSET or archive.getinfo(SUMS).file_size > 32768:
+                    raise KnownError("ZIP_SIZE: размер вложенного пакета превышен.")
+                package = archive.read(PACKAGE)
+                expected = self.checksum(archive.read(SUMS), PACKAGE)
+        except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as error:
+            raise KnownError(f"ZIP_INVALID: не удалось прочитать Ubuntu ZIP ({type(error).__name__}).") from None
+        if not hmac.compare_digest(hashlib.sha256(package).hexdigest(), expected):
+            raise KnownError("SHA_INNER: сумма вложенного tar.gz не совпала.")
+        return package, expected
 
     @staticmethod
     def extract(archive_path,target):
@@ -214,9 +295,8 @@ class Manager:
             root.mkdir(mode=0o755)
             root.chmod(0o755)
             archive=work/PACKAGE
-            archive.write_bytes(self.public(f"https://github.com/{REPO}/releases/download/{tag}/{PACKAGE}",MAX_ASSET))
-            if not hmac.compare_digest(digest(archive),release["sha256"]):
-                raise KnownError("SHA-256 пакета не совпал. Staging остановлен.")
+            package, package_sha = self.verified_package(release)
+            archive.write_bytes(package)
             self.extract(archive,root)
             venv=self.app/"runtime-venv"
             if not (venv/"bin/python").is_file() or venv.is_symlink() or venv.stat().st_uid!=0:
@@ -225,12 +305,14 @@ class Manager:
             data=self.stage_health(root,tag)
             (root/".cramer-manager.json").write_text(json.dumps(release | data),encoding="utf-8")
             root.rename(version)
-        return data | {"tag":tag,"sha256":release["sha256"]}
+        return data | {"tag":tag,"sha256":package_sha,"release_sha256":release["sha256"]}
 
     def stage_health(self, root, tag):
-        script=root/"scripts/check_headless_rc5.py"
-        if not script.is_file():
-            raise KnownError("В пакете нет проверочного сценария.")
+        required = staging_files(tag)
+        missing = [name for name in required if not (root / name).is_file() or (root / name).is_symlink()]
+        if missing:
+            raise KnownError("STAGING_SCRIPT_MISSING: отсутствуют " + ", ".join(missing))
+        script = root / required[0]
         result=self.run("/usr/bin/systemd-run","--quiet","--pipe","--wait","--collect","--uid=cramer-stage",
                         "--property=PrivateNetwork=yes","--property=PrivateTmp=yes","--property=ProtectSystem=strict",
                         "--property=ProtectHome=yes","--property=NoNewPrivileges=yes","--property=RuntimeMaxSec=95",
@@ -238,8 +320,15 @@ class Manager:
                         f"--working-directory={root}",str(root/".venv/bin/python"),str(script),timeout=105)
         checked=json.loads(result.stdout)
         expected=tag.removeprefix("v")
-        if checked.get("version")!=expected or type(checked.get("schema")) is not int:
+        if (not isinstance(checked, dict) or checked.get("version") != expected
+                or type(checked.get("schema")) is not int):
             raise KnownError("Staging не подтвердил версию и схему пакета.")
+        if required == RC13_STAGING_FILES:
+            if (checked.get("contract") != "rc13-staging-v1" or checked["schema"] != 19
+                    or checked.get("checks") != sorted(RC13_STAGING_CHECKS)
+                    or checked.get("discord_gateway_connected") is not False):
+                raise KnownError("STAGING_CONTRACT: RC13 не подтвердил обязательные изолированные проверки.")
+            return {"schema": checked["schema"], "staging": "PASS", "checks": checked["checks"]}
         return {"schema":checked["schema"],"staging":"PASS"}
 
     def health(self, probe=True):
@@ -361,17 +450,26 @@ class Manager:
         output=self.run("/usr/bin/journalctl","-u","cramer.service","--since",f"{minutes} minutes ago",
                         "-p",str(level),"-n","160","-o","json","--no-pager",timeout=15)
         records=[]
-        categories={"Started ":"Запуск службы","Stopped ":"Остановка службы","Failed ":"Ошибка службы",
-                    "Starting ":"Начало запуска","Stopping ":"Начало остановки"}
         for line in output.stdout.splitlines():
-            row=json.loads(line)
-            level=row.get("PRIORITY","")
-            ts=row.get("__REALTIME_TIMESTAMP","")
-            if isinstance(ts,str) and ts.isdigit() and level in "01234567" and level:
-                message=row.get("MESSAGE","")
-                category=next((title for prefix,title in categories.items() if isinstance(message,str) and
-                               row.get("_PID")=="1" and message.startswith(prefix)),"Текст скрыт")
-                records.append({"timestamp":int(ts)//1000000,"level":int(level),"message":category})
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            level, ts = row.get("PRIORITY"), row.get("__REALTIME_TIMESTAMP")
+            if not isinstance(ts, str) or not ts.isdigit() or level not in tuple("01234567"):
+                continue
+            message = row.get("MESSAGE")
+            category = "Неизвестный формат журнала · исходный текст защищён"
+            if isinstance(message, str):
+                body = re.sub(r"^\d{4}-\d{2}-\d{2} [0-9:,]+ (?:INFO|WARNING|ERROR|CRITICAL) [\w.]+ ", "", message)
+                if row.get("_PID") == "1":
+                    state = re.fullmatch(r"(Started|Stopped|Starting|Stopping|Failed to start) (?:cramer\.service|Cramer Helper(?: Server)?)[.]?", message)
+                    result = re.fullmatch(r"cramer\.service: (Failed with result '[a-z-]+'|Main process exited, code=[a-z-]+, status=\d+(?:/[A-Z]+)?)[.]?", message)
+                    if state or result:
+                        category = message
+                elif re.fullmatch(r"(?:Ошибка операции API|Сервер остановлен) \(\w{1,80}\)|Синхронизация состава задержана", body):
+                    category = body
+            records.append({"timestamp":int(ts)//1000000,"level":int(level),"message":category})
         return records
 
     def version_metadata(self, tag):
@@ -557,8 +655,15 @@ def main():
                 sys.stdout.buffer.write(json.dumps({"error":message},ensure_ascii=False).encode()+b"\n")
                 return 0
             return 1
-        message=str(error) if isinstance(error,KnownError) else (
-            "Операция не выполнена. Проверьте конфигурацию, права и доступность пакета.")
+        if isinstance(error, KnownError):
+            message = str(error)
+        elif isinstance(error, subprocess.CalledProcessError):
+            message = f"COMMAND_EXIT_{error.returncode}: вспомогательная команда завершилась с ошибкой."
+        elif isinstance(error, subprocess.TimeoutExpired):
+            message = "COMMAND_TIMEOUT: вспомогательная команда не завершилась вовремя."
+        else:
+            message = f"{type(error).__name__}: проверьте конфигурацию, права и формат ответа."
+
         print(json.dumps({"protocol":1,"error":message},ensure_ascii=False))
         return 0
 
