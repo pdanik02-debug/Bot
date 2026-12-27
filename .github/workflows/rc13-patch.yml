@@ -1,0 +1,235 @@
+name: RC13.1 verified pre-release
+on:
+  push:
+    branches: [feature/4.1-rc13.1]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - shell: pwsh
+        run: |
+          $apps = @{ CramerHelper = 'run.py'; CramerStaff = 'run_staff.py'; CramerServerManager = 'run_manager.py' }
+          foreach ($app in $apps.Keys) {
+            $entry = $apps[$app]
+            $buildLog = python -m PyInstaller --noconfirm --clean --onefile --windowed --name $app --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --collect-data tzdata $entry 2>&1
+            $code = $LASTEXITCODE
+            $buildLog | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0) {
+              $detail = ($buildLog | Select-Object -Last 8) -join " | "
+              Write-Host "::error::PyInstaller failed for ${app}: $detail"
+              exit $code
+            }
+          }
+          Get-ChildItem dist/*.exe | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content -Encoding ascii dist/SHA256SUMS-Windows.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RC13-Windows-validation
+          path: |
+            dist/*.exe
+            dist/SHA256SUMS-Windows.txt
+          if-no-files-found: error
+      - name: Smoke test packaged Windows executables
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = 'windows'
+          $failed = $false
+          foreach ($name in @('CramerHelper','CramerStaff','CramerServerManager')) {
+            $binary = (Resolve-Path "dist/$name.exe").Path
+            $process = Start-Process -FilePath $binary -ArgumentList '--smoke-test' -PassThru
+            if (!$process.WaitForExit(90000)) {
+              taskkill /PID $process.Id /T /F | Out-Host
+              Write-Host "::error::${name}: smoke test timeout"
+              $failed = $true
+              continue
+            }
+            $process.Refresh()
+            if ($process.ExitCode -ne 0) {
+              Write-Host "::error::${name}: smoke test failed with exit code $($process.ExitCode)"
+              $failed = $true
+              continue
+            }
+            Write-Host "::notice::${name}: smoke test passed"
+          }
+          if ($failed) { exit 1 }
+      - name: RC13 Manager regression
+        timeout-minutes: 5
+        run: python -u -m unittest discover -s tests -p "test_41_manager.py" -v
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare isolated Ubuntu 24.04 lab
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:24.04
+          test "$(cat /proc/1/comm)" = systemd
+          git fetch --depth=1 origin tag v4.1.0-rc.12
+          test "$(git rev-parse v4.1.0-rc.12^{commit})" = d79b2db2fe838c3847cea106b6719df8a3fc7a1b
+          git archive v4.1.0-rc.12 majestic scripts/server_backup.py | gzip -n > RC12-source.tar.gz
+          tar --exclude='__pycache__' --exclude='*.pyc' -czf CramerHelper-Ubuntu.tar.gz majestic deploy/ubuntu scripts/server_backup.py scripts/manager_helper.py scripts/check_staging_rc13.py scripts/staging_rc12_fixture.sql
+          sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
+          sha256sum -c SHA256SUMS-Ubuntu.txt
+          cp scripts/acceptance/{lab.py,api_lab.py} .
+          root=/opt/cramer-rc13-lab
+          sudo install -d -m 0755 "$root" "$root/candidate" "$root/rc12"
+          sudo install -d -m 0700 "$root/state" "$root/config"
+          sudo cp CramerHelper-Ubuntu.tar.gz SHA256SUMS-Ubuntu.txt lab.py api_lab.py "$root/"
+          sudo tar xzf CramerHelper-Ubuntu.tar.gz -C "$root/candidate"
+          sudo tar xzf RC12-source.tar.gz -C "$root/rc12"
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin cramer-stage
+          sudo python3 -m venv "$root/runtime-venv"
+          sudo "$root/runtime-venv/bin/pip" install -r "$root/candidate/deploy/ubuntu/requirements.txt"
+      - name: Real systemd-run staging
+        run: |
+          root=/opt/cramer-rc13-lab
+          sudo "$root/runtime-venv/bin/python" "$root/lab.py" stage
+      - name: Synthetic RC12 migration with preserved attachment
+        run: |
+          root=/opt/cramer-rc13-lab
+          sudo "$root/runtime-venv/bin/python" "$root/lab.py" migrate
+      - name: Real systemd lifecycle of RC13 HTTPS application
+        run: |
+          set -euo pipefail
+          root=/opt/cramer-rc13-lab
+          svc=cramer-rc13-lab.service
+          sudo openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout "$root/test.key" -out "$root/test.crt"
+          openssl rand -hex 32 | tr -d '\n' | sudo tee "$root/test-owner" >/dev/null
+          sudo chmod 600 "$root/test-owner"
+          sudo systemd-run --unit="$svc" --property=Restart=on-failure --property=RestartSec=1             --property=Environment=PYTHONPATH="$root/releases/v4.1.0-rc.13.1"             "$root/runtime-venv/bin/python" "$root/api_lab.py"
+          probe() {
+            key=$(sudo cat "$root/test-owner")
+            for _ in $(seq 1 40); do
+              if curl -fsS --max-time 2 --cacert "$root/test.crt" -H "Authorization: Bearer $key" https://localhost:18443/v1/health > /tmp/cramer-lab-health.json; then
+                grep -Fq '4.1.0-rc.13.1' /tmp/cramer-lab-health.json
+                return
+              fi
+              sleep 0.5
+            done
+            sudo journalctl -u "$svc" --no-pager -n 25
+            return 1
+          }
+          probe
+          initial=$(systemctl show -p MainPID --value "$svc")
+          sudo systemctl restart "$svc"
+          probe
+          before=$(systemctl show -p MainPID --value "$svc")
+          test "$initial" != "$before"
+          sudo systemctl kill -s SIGKILL "$svc"
+          for _ in $(seq 1 40); do
+            new=$(systemctl show -p MainPID --value "$svc")
+            if test "$new" != 0 && test "$new" != "$before"; then break; fi
+            sleep 0.5
+          done
+          test "$new" != 0 && test "$new" != "$before"
+          test "$(systemctl show -p NRestarts --value "$svc")" -ge 1
+          probe
+          sudo systemctl stop "$svc"
+          ! systemctl is-active --quiet "$svc"
+          ! curl -ksS --max-time 2 https://localhost:18443/v1/health
+      - name: Restore and verify snapshots
+        run: |
+          root=/opt/cramer-rc13-lab
+          if ! details=$(sudo "$root/runtime-venv/bin/python" "$root/lab.py" restore 2>&1); then
+            echo "::error::Restore failed: $(printf '%s' "$details" | tail -5 | tr '\n' ' ')"
+            exit 1
+          fi
+      - name: Start restored RC12 HTTPS application
+        run: |
+          set -euo pipefail
+          root=/opt/cramer-rc13-lab
+          script="$root/api_lab_rc12.py"
+          sudo sed 's@state/main.sqlite3@restored-rc12/database.sqlite3@' "$root/api_lab.py" | sudo tee "$script" >/dev/null
+          svc=cramer-rc12-rollback-lab.service
+          sudo systemd-run --unit="$svc" --property=Environment=PYTHONPATH="$root/rc12" \
+            "$root/runtime-venv/bin/python" "$script"
+          key=$(sudo cat "$root/test-owner")
+          for _ in $(seq 1 40); do
+            if curl -fsS --max-time 2 --cacert "$root/test.crt" -H "Authorization: Bearer $key" https://localhost:18443/v1/health > /tmp/cramer-rc12-health.json; then
+              if grep -q '4.1.0-rc.12' /tmp/cramer-rc12-health.json; then
+                sudo systemctl stop "$svc"
+                exit 0
+              fi
+              break
+            fi
+            sleep 0.5
+          done
+          echo "::error::RC12 startup failed: $(sudo journalctl -u "$svc" --no-pager -n 6 -o cat | tr '\n' ' ')"
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RC13-Ubuntu-validation
+          path: |
+            CramerHelper-Ubuntu.tar.gz
+            SHA256SUMS-Ubuntu.txt
+          if-no-files-found: error
+  prerelease:
+    needs: [windows, ubuntu]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v4.1.0-rc.13.1
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: RC13-Windows-validation
+          path: windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: RC13-Ubuntu-validation
+          path: ubuntu
+      - name: Verify both ZIPs and publish a pre-release
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd windows && sed -i 's/\r$//' SHA256SUMS-Windows.txt && sha256sum -c SHA256SUMS-Windows.txt &&
+            zip ../CramerHelper-Windows.zip CramerHelper.exe CramerStaff.exe CramerServerManager.exe SHA256SUMS-Windows.txt)
+          (cd ubuntu && sha256sum -c SHA256SUMS-Ubuntu.txt &&
+            zip ../CramerHelper-Ubuntu.zip CramerHelper-Ubuntu.tar.gz SHA256SUMS-Ubuntu.txt)
+          unzip -tq CramerHelper-Windows.zip
+          unzip -tq CramerHelper-Ubuntu.zip
+          tar -tzf ubuntu/CramerHelper-Ubuntu.tar.gz > members.txt
+          grep -Fx scripts/check_staging_rc13.py members.txt
+          grep -Fx scripts/staging_rc12_fixture.sql members.txt
+          sha256sum CramerHelper-Windows.zip CramerHelper-Ubuntu.zip > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat > RC13.1-Verification.md <<'REPORT'
+          # RC13.1 · результаты проверки
+
+          В опубликованном RC13 workflow запускал старый smoke из checkout. Пакет создавался по списку файлов, в котором не было сценария staging RC13 и синтетической базы. В RC13.1 эти файлы входят в tar.gz, а проверка запускается из распакованного пакета.
+
+          - PASS: упаковка, обе контрольные суммы ZIP и проверка сумм файлов внутри.
+          - PASS: сборка и запуск трёх Windows EXE, тесты Server Manager.
+          - PASS: staging из готового пакета через systemd-run на Ubuntu 24.04.
+          - PASS: синтетическая миграция RC12, backup/restore, перезапуск HTTPS-службы и запуск восстановленной RC12.
+          - NOT RUN: production и живой Discord Gateway. Выпуск предварительный для TEST.
+
+          Шаги CI доступны по ссылке ниже.
+          REPORT
+          printf '\nhttps://github.com/%s/actions/runs/%s\n\nКоммит: `%s`\n' "$GH_REPO" "$GITHUB_RUN_ID" "$GITHUB_SHA" >> RC13.1-Verification.md
+          gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --jq .object.sha
+          gh release create "$TAG" CramerHelper-Windows.zip CramerHelper-Ubuntu.zip SHA256SUMS.txt RC13.1-Verification.md --verify-tag --draft --prerelease --latest=false --title 'Cramer Helper 4.1.0-rc.13.1' --notes-file RC13.1-Verification.md
+          gh release view "$TAG" --json assets | jq -e '.assets | length == 4 and all(.[]; .state == "uploaded")'
+          release_id=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq .id)
+          for file in CramerHelper-Windows.zip CramerHelper-Ubuntu.zip SHA256SUMS.txt RC13.1-Verification.md; do
+            expected=$(sha256sum "$file" | cut -d ' ' -f1)
+            actual=$(gh api "repos/$GH_REPO/releases/$release_id/assets" --jq ".[] | select(.name == \"$file\") | .digest")
+            test "$actual" = "sha256:$expected"
+          done
+          gh release edit "$TAG" --draft=false --prerelease --latest=false

@@ -38,7 +38,7 @@ SUMS = "SHA256SUMS-Ubuntu.txt"
 ZIP_PACKAGE = "CramerHelper-Ubuntu.zip"
 ZIP_SUMS = "SHA256SUMS.txt"
 WINDOWS_ZIP = "CramerHelper-Windows.zip"
-TAG = re.compile(r"v4\.\d+\.\d+-rc\.\d+")
+TAG = re.compile(r"v4\.\d+\.\d+-rc\.\d+(?:\.\d+)?")
 BACKUP = re.compile(r"\d{8}T\d{6}\.\d{6}Z\.tar\.gz")
 RECEIPT = re.compile(r"[0-9a-f]{48}")
 AGE = re.compile(r"age1(?:[023456789acdefghjklmnpqrstuvwxyz]{58}|pq1[023456789acdefghjklmnpqrstuvwxyz]{200,4096})")
@@ -95,7 +95,7 @@ def release_generation(tag):
     major_minor, _, candidate=tag.partition("-rc.")
     if major_minor!="v4.1.0":
         return 3
-    number=int(candidate)
+    number=int(candidate.split(".")[0])
     return 8 if number>=9 else min(7,max(3,number))
 
 
@@ -108,7 +108,7 @@ RC13_STAGING_CHECKS = {"rc12_migration", "backup_restore", "rc12_restore", "loca
 def staging_files(tag):
     version, rc = tag.removeprefix("v").split("-rc.")
     if tuple(map(int, version.split("."))) >= (4, 1, 0) and (
-            version != "4.1.0" or int(rc) >= 13):
+            version != "4.1.0" or int(rc.split(".")[0]) >= 13):
         return RC13_STAGING_FILES
     return ("scripts/check_headless_rc5.py",)
 
