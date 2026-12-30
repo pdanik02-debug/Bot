@@ -3,13 +3,14 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QStandardPaths
+from PySide6.QtCore import Qt, QStandardPaths, QObject, Signal, Slot
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout,
-    QHeaderView, QInputDialog, QLabel, QLineEdit, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
+    QHeaderView, QInputDialog, QLabel, QLineEdit, QProgressBar, QPlainTextEdit, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from scripts.manager_inspect import CATEGORIES, REVISIONS
-from .maintenance import Admin, AUDIT, discover_target, diagnose, plan, history, record_event
+from .maintenance import Admin, AUDIT, discover_target, diagnose, history, record_event
+from .maintenance_plan import run_preflight, actions
 from scripts.manager_helper import version_key
 
 COLORS = {"PASS":"#7ee0a4","WARNING":"#edbd74","FAIL":"#ff7487","SKIPPED":"#a2a8b3"}
@@ -29,21 +30,27 @@ ERRORS = {
 }
 
 
-class Maintenance:
+class Maintenance(QObject):
+    plan_progress = Signal(int,str)
+
     def __init__(self, window, layout):
+        super().__init__(window)
+        self.plan_progress.connect(self.plan_step, Qt.ConnectionType.QueuedConnection)
         self.window = window
         self.factory = Admin
-        self.host = QLineEdit(window.settings.value("maintenance/host","") or discover_target())
-        self.host.setPlaceholderText("root@сервер")
-        self.port = QLineEdit(str(window.settings.value("maintenance/port","22")))
+        saved = window.settings.value("maintenance/host","")
+        self.host = QLineEdit(saved or window.target.text().strip() or discover_target())
+        self.host.setPlaceholderText("пользователь@сервер")
+        self.port = QLineEdit(str(window.settings.value("maintenance/port","22") if saved else window.port.text()))
         self.port.setMaximumWidth(70)
         bar = QHBoxLayout()
         layout.addLayout(bar)
-        bar.addWidget(QLabel("SSH · root"))
+        bar.addWidget(QLabel("SSH"))
         bar.addWidget(self.host,1)
         bar.addWidget(self.port)
+        bar.addWidget(window.button("Профиль оператора",self.use_operator))
         bar.addWidget(window.button("Запустить полную диагностику",self.start,True))
-        layout.addWidget(QLabel("Production · по умолчанию только чтение · ключ ~/.ssh/cramer_helper · порт туннеля не нужен",
+        layout.addWidget(QLabel("План · только чтение. Оператор — обзор. Для проверки файлов нужен профиль root с ключом ~/.ssh/cramer_helper.",
                                 objectName="muted"))
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs,1)
@@ -82,11 +89,27 @@ class Maintenance:
         self.logs.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.ResizeToContents)
         window.add_buttons(logs,("Обновить журналы",self.refresh),("Копировать видимые",self.copy))
         fix = page("Обслуживание")
+        self.plan_status = QLabel()
+        self.plan_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.plan_status.setWordWrap(True)
+        fix.addWidget(self.plan_status)
+        self.progress = QProgressBar()
+        self.progress.setStyleSheet("QProgressBar {text-align:center; background:#232730; border-radius:5px;}"
+                                    "QProgressBar::chunk {background:#773246; border-radius:5px;}")
+        self.progress.setRange(0,7)
+        self.progress.setFormat("Этап %v из %m")
+        fix.addWidget(self.progress)
         self.instructions = QTextEdit(readOnly=True)
         fix.addWidget(self.instructions)
+        self.operation_log = QPlainTextEdit(readOnly=True)
+        self.operation_log.setMaximumHeight(152)
+        self.operation_log.setPlaceholderText("Журнал подготовки плана")
+        fix.addWidget(self.operation_log)
         self.install,self.undo = window.add_buttons(fix,("Установить исправление",lambda:self.change(False)),
                                                   ("Откатить помощник",lambda:self.change(True)))
-        window.add_buttons(layout,("Подготовить план",self.prepare),("Сохранить отчёт",self.export))
+        self.plan_button,self.retry_button,self.export_button = window.add_buttons(layout,
+            ("Подготовить план",self.prepare),("Повторить",self.prepare),("Сохранить отчёт",self.export))
+        self.plan_button.setObjectName("primary")
         self.folder = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
         self.reset()
         for field in (self.host,self.port,window.tag):
@@ -102,6 +125,13 @@ class Maintenance:
     def reset(self):
         self.report, self.info, self.plans = [], {}, {}
         self.report_time = None
+        self.plan_status.clear()
+        self.plan_status.hide()
+        self.operation_log.clear()
+        self.operation_log.hide()
+        self.progress.reset()
+        self.progress.hide()
+        self.retry_button.hide()
         self.events = []
         self.visible = []
         self.local = []
@@ -112,6 +142,15 @@ class Maintenance:
         self.summary.setText("Тег из раздела «Обновления» · "+self.window.tag.text().strip()[:50])
         self.instructions.setPlainText("Сначала запустите полную диагностику. Службы и база данных не изменяются.")
         self.lock(bool(self.window.job))
+
+    def use_operator(self):
+        target = self.window.target.text().strip()
+        if not target or target.startswith("root@"):
+            self.window.status.setText("Выберите профиль оператора на странице «Обзор».")
+            return
+        self.host.setText(target)
+        self.port.setText(self.window.port.text())
+        self.window.status.setText("Выбран оператор. Для проверки доступа нажмите «Подготовить план».")
 
     def connection(self):
         peer = self.factory(self.host.text().strip(), self.port.text().strip())
@@ -151,7 +190,7 @@ class Maintenance:
         if self.report:
             self.table.selectRow(next((i for i,r in enumerate(self.report) if r[1]=="FAIL"),0))
         self.receive_logs(self.info.get("events"))
-        self.prepare(False)
+        self.render_actions(*actions(self.info))
         self.window.status.setText("Диагностика завершена. "+self.summary.text())
 
     def show_detail(self):
@@ -189,17 +228,76 @@ class Maintenance:
     def copy(self):
         QApplication.clipboard().setText("\n".join("\t".join(map(str,row)) for row in self.visible))
 
-    def prepare(self, show=True):
-        self.plans = {}
+    @Slot(int,str)
+    def plan_step(self,stage,text):
+        self.progress.setValue(stage)
+        self.plan_status.setText(text)
+        self.window.status.setText(text)
+        now = datetime.now().strftime("%H:%M:%S")
+        self.operation_log.appendPlainText(f"{now}  {stage}/7  {text}")
+        try:
+            AUDIT.info("plan-check %s/7 %s",stage,text)
+        except Exception as exc:
+            self.operation_log.appendPlainText(f"Локальный аудит недоступен · {type(exc).__name__}")
+
+    @Slot()
+    def prepare(self):
+        if self.window.job:
+            self.window.status.setText("Дождитесь завершения текущей операции.")
+            return
+        target = self.host.text().strip()
+        port = self.port.text().strip()
+        tag = self.window.tag.text().strip()
+        factory = self.factory
+        operator_factory = self.window.connection_factory
+        self.reset()
+        self.tabs.setCurrentIndex(2)
+        self.plan_status.setStyleSheet("")
+        self.plan_status.show()
+        self.progress.show()
+        self.operation_log.show()
+        self.instructions.setPlainText("Проверка в режиме чтения. Файлы, службы и база не изменяются.")
+        self.plan_step(1,"Подготовка плана · проверка SSH-профиля и тега")
+        emit = self.plan_progress.emit
+
+        def run(*_):
+            return run_preflight(target,port,tag,factory,operator_factory,emit)
+
+        self.window.task("Подготовка плана · только чтение",run,self.plan_ready,
+                         local=True,failed=self.plan_error)
+
+    @Slot(str)
+    def plan_error(self,message):
+        self.plans.clear()
+        self.report_time = datetime.now(timezone.utc).isoformat()
+        self.plan_status.setStyleSheet("color:#ff8799;font-weight:600")
+        self.plan_step(max(1,self.progress.value()),"План не подготовлен · "+message)
+        self.instructions.setPlainText("Изменений нет. Устраните указанную причину и нажмите «Повторить».")
+        self.retry_button.show()
+        self.tabs.setCurrentIndex(2)
+        self.summary.setText("План не подготовлен · откройте вкладку «Обслуживание»")
+
+    def plan_ready(self,result):
+        try:
+            self.info,title,available,reasons = result
+            self.render_actions(available,reasons)
+            self.report_time = datetime.now(timezone.utc).isoformat()
+            self.plan_status.setStyleSheet("color:#7ee0a4;font-weight:600")
+            self.plan_step(7,title)
+            self.summary.setText(title)
+            self.tabs.setCurrentIndex(2)
+        except Exception as exc:
+            self.plan_error(f"DISPLAY_ERROR · {type(exc).__name__} при отображении плана.")
+
+    def render_actions(self,available,reasons):
+        self.plans = available
         lines = ["Только /usr/local/sbin/cramer-manager", "Без изменения приложения, базы, Discord и служб.", ""]
         for rollback in (False,True):
             title = "Откат" if rollback else "Исправление"
-            try:
-                old,new = plan(self.info,rollback)
-            except (OSError, ValueError, SyntaxError) as exc:
-                lines.append(title+" · "+(str(exc) if isinstance(exc,ValueError) else "Проверьте комплект Manager."))
+            if rollback not in available:
+                lines.append(title+" · "+reasons[rollback])
                 continue
-            self.plans[rollback] = old,new
+            old,new = available[rollback]
             lines.extend([title+" · "+REVISIONS[old]+" → "+REVISIONS[new],
                           "Сейчас · "+old,"Предлагается · "+new,""])
         if False in self.plans:
@@ -213,8 +311,6 @@ class Maintenance:
                          "Поддержка новых тегов может быть потеряна. Затем повторится диагностика.")
         self.instructions.setPlainText("\n".join(lines))
         self.lock(bool(self.window.job))
-        if show:
-            self.tabs.setCurrentIndex(2)
 
     def change(self,rollback):
         if self.window.job or rollback not in self.plans:
@@ -263,6 +359,7 @@ class Maintenance:
         path,_ = QFileDialog.getSaveFileName(self.window,"Сохранить отчёт","Cramer-diagnostics.json","JSON (*.json)")
         if path:
             data = {"utc":self.report_time,"checks":self.report,
+                    "plan_log":self.operation_log.toPlainText(),
                     "events":self.local+self.events, "plan":self.instructions.toPlainText()}
             try:
                 Path(path).write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf8")

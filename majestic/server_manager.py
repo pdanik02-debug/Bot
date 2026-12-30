@@ -183,7 +183,7 @@ class ManagerWindow(QMainWindow):
         self.timer=QTimer(self,interval=45000)
         self.timer.timeout.connect(self.auto_refresh)
         if auto_connect:
-            if self.maintenance.host.text():
+            if self.maintenance.host.text().startswith("root@"):
                 self.nav.setCurrentRow(6)
             self.timer.start()
             QTimer.singleShot(0,self.auto_refresh)
@@ -787,7 +787,8 @@ def main():
     release_smoke = patch_smoke or "--smoke-test-release" in sys.argv
     maintenance_smoke = "--smoke-test-maintenance" in sys.argv
     journal_smoke = "--smoke-test-journal" in sys.argv
-    smoke = journal_smoke or maintenance_smoke or release_smoke or "--smoke-test" in sys.argv
+    plan_smoke = "--smoke-test-plan" in sys.argv
+    smoke = plan_smoke or journal_smoke or maintenance_smoke or release_smoke or "--smoke-test" in sys.argv
     if not smoke:
         directory=Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
         try:
@@ -801,6 +802,9 @@ def main():
             pass
     window=ManagerWindow(auto_connect=not smoke)
     window.show()
+    if plan_smoke:
+        from scripts.plan_smoke import check
+        return check(app,window)
     if journal_smoke:
         window.nav.setCurrentRow(5)
         window.target.setText("root@lab.example")

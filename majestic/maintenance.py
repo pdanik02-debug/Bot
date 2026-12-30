@@ -62,6 +62,8 @@ class Admin:
         body = (ROOT/"manager_inspect.py").read_text(encoding="utf8")
         if operation == "inspect":
             body += f"\nprint(json.dumps(inventory({tag!r})))\n"
+        elif operation == "preflight":
+            body += f"\nprint(json.dumps(inventory({tag!r}, full=False)))\n"
         elif operation == "logs":
             body += "\nprint(json.dumps(journal()))\n"
         elif operation in ("install","rollback"):
@@ -77,11 +79,15 @@ class Admin:
             proc = subprocess.run(self.command, input=body.encode(), capture_output=True, timeout=70,
                                   **silent_process_options())
         except subprocess.TimeoutExpired:
-            raise ValueError("Нет ответа за 70 с. Проверьте сеть и повторите диагностику.") from None
+            raise ValueError("SSH_TIMEOUT · Нет ответа за 70 с. Проверьте сеть и повторите диагностику.") from None
         except OSError:
             raise ValueError("Не удалось открыть OpenSSH. Проверьте установку ssh.exe и доступ к ключу.") from None
         if proc.returncode:
             error = proc.stderr.lower()
+            if b"timed out" in error:
+                raise ValueError("SSH_TIMEOUT · Превышено время подключения.")
+            if b"permission denied" in error and proc.returncode!=255:
+                raise ValueError("PERMISSION_DENIED · Python на сервере не получил доступ к файлам.")
             if b"permission denied" in error:
                 raise ValueError("SSH отклонил ключ. Проверьте права и доступ root.")
             if b"host key" in error or b"identification has changed" in error:
@@ -122,9 +128,9 @@ def plan(info, rollback=False):
         if old != EXPECTED or new not in REVISIONS or new == old or not previous.get("safe"):
             raise ValueError("Нет подходящей проверенной копии для отката.")
     else:
-        candidate()
         if old == EXPECTED:
             raise ValueError("Установлена проверенная версия. Замена не требуется.")
+        candidate()
         if previous and (previous.get("sha")!=old or not previous.get("safe")):
             raise ValueError("Путь резервной копии занят другим файлом. Перезапись запрещена.")
         if not compatible(info):

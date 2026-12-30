@@ -1,7 +1,7 @@
 name: Manager maintenance QA
 on:
   push:
-    branches: [feature/manager-maintenance, fix/manager-journal-errors]
+    branches: [feature/manager-maintenance, fix/manager-journal-errors, fix/manager-plan-click]
 permissions:
   contents: read
 jobs:
@@ -63,6 +63,9 @@ jobs:
       - run: python -m unittest discover -s tests -p test_manager_journal.py -v
         env:
           QT_QPA_PLATFORM: offscreen
+      - run: python -m unittest discover -s tests -p test_manager_plan.py -v
+        env:
+          QT_QPA_PLATFORM: offscreen
       - run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --add-data "scripts/manager_helper.py:scripts" --add-data "scripts/manager_inspect.py:scripts" --add-data "scripts/manager_replace.py:scripts" --collect-data tzdata run_manager.py
       - name: Test packaged Manager and capture screens
         shell: pwsh
@@ -73,6 +76,14 @@ jobs:
             $p = Start-Process -FilePath $exe -WorkingDirectory $env:RUNNER_TEMP -ArgumentList $arg -PassThru
             if (!$p.WaitForExit(90000) -or $p.ExitCode -ne 0) { throw "Manager failed $arg" }
           }
+          $screens = (New-Item -ItemType Directory -Path dist/plan-screens).FullName
+          $p = Start-Process -FilePath $exe -WorkingDirectory $screens -ArgumentList '--smoke-test-plan' -PassThru
+          if (!$p.WaitForExit(90000) -or $p.ExitCode -ne 0) { throw "Plan button test failed in packaged Manager" }
+          foreach ($name in @('progress','timeout','plan','operator')) {
+            if ((Get-Item "$screens/$name.png" -ErrorAction Stop).Length -lt 1000) { throw "Missing $name screenshot" }
+          }
+          Write-Host "::notice::EXE plan button passed: progress, timeout, retry, helper SHA-256, operator limit (offline fixtures)."
+          Copy-Item docs/MANAGER_PLAN_RU.md dist/
           python scripts/capture_journal.py dist/screens
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item docs/MANAGER_JOURNAL_RU.md dist/
@@ -98,4 +109,19 @@ jobs:
         with:
           name: Manager-journal-screenshots
           path: dist/screens/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Manager-plan-screenshots
+          path: dist/plan-screens/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/plan-screens/plan.png
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/plan-screens/operator.png
+          archive: false
           if-no-files-found: error
