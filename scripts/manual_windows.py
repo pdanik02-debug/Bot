@@ -117,4 +117,10 @@ Helper проверяет навигацию и формы событий. Staff
 
 
 if __name__ == "__main__":
-    build()
+    try:
+        build()
+    except Exception as exc:
+        import traceback
+        frame = traceback.extract_tb(exc.__traceback__)[-1]
+        print(f"::error::{frame.name} line {frame.lineno}: {exc!r}", flush=True)
+        raise
