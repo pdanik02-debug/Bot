@@ -1,10 +1,21 @@
 name: Manager maintenance QA
 on:
   push:
-    branches: [feature/manager-maintenance, fix/manager-journal-errors, fix/manager-plan-click]
+    branches: [feature/manager-maintenance, fix/manager-journal-errors, fix/manager-plan-click, fix/helper-backup-report]
 permissions:
   contents: read
 jobs:
+  scratch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check historical helper backup and rollback in a temporary directory
+        run: |
+          git show 6957f9462ef5419e7e6cb45b7efe583d291c50a1:scripts/manager_helper.py > "$RUNNER_TEMP/rc6"
+          sudo /usr/bin/python3 -B -m scripts.check_helper_backup "$RUNNER_TEMP/rc6"
   loopback:
     if: github.ref_name == 'feature/manager-maintenance'
     runs-on: ubuntu-24.04
@@ -83,6 +94,7 @@ jobs:
             if ((Get-Item "$screens/$name.png" -ErrorAction Stop).Length -lt 1000) { throw "Missing $name screenshot" }
           }
           Write-Host "::notice::EXE plan button passed: progress, timeout, retry, helper SHA-256, operator limit (offline fixtures)."
+          Copy-Item docs/MANAGER_BACKUP_RU.md dist/
           Copy-Item docs/MANAGER_PLAN_RU.md dist/
           python scripts/capture_journal.py dist/screens
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

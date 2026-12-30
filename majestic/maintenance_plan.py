@@ -59,7 +59,7 @@ def actions(info):
     return available, reasons
 
 
-def preflight(target, port, tag, factory, operator_factory, progress):
+def preflight(target, port, tag, factory, operator_factory, progress, observed=None):
     """Run on the Manager worker. Progress messages never include raw remote output."""
     if not target:
         raise ValueError("SSH_PROFILE · Введите пользователя и адрес сервера.")
@@ -73,6 +73,8 @@ def preflight(target, port, tag, factory, operator_factory, progress):
     info = peer.call("preflight",tag)
     progress(3,"Получен ответ SSH · проверка структуры и прав")
     validate_inventory(info)
+    if observed:
+        observed(info)
     helper = info["helper"]
     if not helper:
         raise ValueError("HELPER_MISSING · /usr/local/sbin/cramer-manager отсутствует или недоступен.")
@@ -102,9 +104,9 @@ def preflight(target, port, tag, factory, operator_factory, progress):
     return info, title, available, reasons
 
 
-def run_preflight(target, port, tag, factory, operator_factory, progress):
+def run_preflight(target, port, tag, factory, operator_factory, progress, observed=None):
     try:
-        return preflight(target,port,tag,factory,operator_factory,progress)
+        return preflight(target,port,tag,factory,operator_factory,progress,observed)
     except (TimeoutError,subprocess.TimeoutExpired):
         reason = "SSH_TIMEOUT · Время ожидания SSH истекло."
     except PermissionError:

@@ -21,7 +21,7 @@ class OfflinePeer:
         sleep(.35)
         if self.attempts == 1:
             raise TimeoutError()
-        return dict(helper={"sha":"eb1e8c85bfd4d3842965a554ab9ad3d0a80a37004631fe96e4d035235e318f3e",
+        return dict(helper={"sha":"e9eef8e2f4f30616f23fdf585773e1782957c6736f798193d6f38bc534ae512a",
                             "safe":True}, previous={}, dependency={"sha":DEPENDENCY,"safe":True},
                     system="ubuntu",ubuntu="24.04",python="3.12.3",version="4.1.0-rc.13",
                     api=True,writable=True,recovery=False)
@@ -68,6 +68,10 @@ def check(app,window):
             require("План готов" in page.plan_status.text() and page.progress.value()==7)
             require(EXPECTED in page.instructions.toPlainText() and peer.attempts==2)
         capture(name)
+    report = page.report_data()
+    require(report["runs"][-1]["backup_state"]=="planned" and not page.undo.isEnabled())
+    require("SSH_TIMEOUT" in report["errors"][0]["detail"])
+    require(report["target"]["sha"]==EXPECTED)
     window.connection_factory = lambda *_:OfflineOperator()
     window.target.setText("cramer-operator@lab.example")
     window.port.setText("22")

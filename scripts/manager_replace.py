@@ -38,6 +38,22 @@ def checked(path, mode, digest):
     return item.get("safe") and item["sha"] == digest
 
 
+def save_previous(target, backup, expected):
+    if os.path.lexists(backup):
+        return checked(backup, 0o600, expected)
+    atomic_file(backup, target.read_bytes(), 0o600, expected)
+    return checked(backup, 0o600, expected)
+
+
+def trial_restore(backup, expected):
+    if not checked(backup, 0o600, expected):
+        return False
+    with tempfile.TemporaryDirectory(dir=backup.parent) as folder:
+        trial = type(backup)(folder)/"restore"
+        atomic_file(trial, backup.read_bytes(), 0o755, expected)
+        return checked(trial, 0o755, expected)
+
+
 def audit(action, outcome):
     subprocess.run(["/usr/bin/logger","-t","cramer-manager","--",action+" "+outcome],
                    check=True, timeout=5)
@@ -77,17 +93,11 @@ def transaction(action, tag, expected, replacement, payload):
                     return {"error":"compatibility"}
                 data = base64.b64decode(payload, validate=True)
                 phase = "backup"
-                if os.path.lexists(BACKUP) and not checked(BACKUP,0o600,expected):
+                if not save_previous(TARGET, BACKUP, expected):
                     return {"error":"backup_conflict"}
-                atomic_file(BACKUP, TARGET.read_bytes(), 0o600, expected)
-                if not checked(BACKUP,0o600,expected):
-                    return {"error":"backup"}
-                # Prove a byte-for-byte restore into a private temporary directory.
-                with tempfile.TemporaryDirectory(dir=TARGET.parent) as folder_name:
-                    trial = type(TARGET)(folder_name)/"restore"
-                    atomic_file(trial, BACKUP.read_bytes(), 0o755, expected)
-                    if not checked(trial,0o755,expected):
-                        return {"error":"restore"}
+                phase = "restore"
+                if not trial_restore(BACKUP, expected):
+                    return {"error":"restore"}
             else:
                 phase = "rollback"
                 if not checked(BACKUP,0o600,replacement):
@@ -96,6 +106,8 @@ def transaction(action, tag, expected, replacement, payload):
             phase = action
             if not checked(TARGET,0o755,expected):
                 return {"error":"changed"}
+            if not checked(BACKUP, 0o600, expected if action == "install" else replacement):
+                return {"error":"backup_conflict"}
             atomic_file(TARGET,data,0o755,replacement)
             phase = "postcheck"
             if not checked(TARGET,0o755,replacement):

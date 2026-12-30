@@ -200,7 +200,8 @@ def inventory(tag, full=True):
     dependency = fingerprint(TARGET.with_name("server_backup.py"), 0o644)
     previous = fingerprint(BACKUP, 0o600)
     osinfo = platform.freedesktop_os_release()
-    out = dict(helper=helper, dependency=dependency, previous=previous, system=osinfo.get("ID"),
+    out = dict(helper=helper, dependency=dependency, previous=previous, backup_present=os.path.lexists(BACKUP),
+               system=osinfo.get("ID"),
                ubuntu=osinfo.get("VERSION_ID"), python=platform.python_version(),
                writable=trusted_files() and os.access(TARGET.parent, os.W_OK),
                recovery=(APP/"manager/recovery.json").exists(),

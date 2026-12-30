@@ -103,6 +103,41 @@ class PlanButtons(unittest.TestCase):
         self.denied(subprocess.TimeoutExpired("ssh",70),"SSH_TIMEOUT")
         self.assertIn("План готов",self.click(self.response(earlier()),True))
 
+    def test_report_retains_checks_events_and_errors_after_retry(self):
+        event = ["2026-01-01","Manager",3,"Ошибка"]
+        info = earlier() | {"events":[event],"private":"secret"}
+        self.view.present(([("API","FAIL","Нет ответа"),("Staging","SKIPPED","Чтение")],info))
+        self.denied(subprocess.TimeoutExpired("ssh",70),"SSH_TIMEOUT")
+        self.click(self.response(earlier()),True)
+        path = self.key.with_suffix(".json")
+        with patch("majestic.maintenance_ui.QFileDialog.getSaveFileName",return_value=(str(path),"")):
+            self.view.export_button.click()
+        data = json.loads(path.read_text(encoding="utf8"))
+        self.assertNotIn("secret",str(data))
+        self.assertIn(event,data["events"])
+        self.assertEqual(data["checks"][1][1],"SKIPPED")
+        self.assertEqual(len(data["errors"]),3)
+        self.assertIn("SSH_TIMEOUT",data["errors"][1]["detail"])
+        self.assertEqual(data["runs"][-1]["backup_state"],"planned")
+        self.assertEqual(data["target"]["sha"],EXPECTED)
+        self.assertFalse(self.view.undo.isEnabled())
+        self.view.port.setText("2222")
+        self.assertFalse(self.view.report_data()["runs"])
+
+    def test_backup_policy(self):
+        old = earlier()["helper"]
+        self.click(self.response(earlier() | {"previous":old}))
+        self.assertTrue(self.view.install.isEnabled())
+        self.assertFalse(self.view.undo.isEnabled())
+        self.denied(self.response(earlier() | {"backup_present":True}),"Перезапись запрещена")
+        new = earlier() | {"helper":{"sha":EXPECTED,"safe":True}}
+        self.click(self.response(new))
+        self.assertFalse(self.view.undo.isEnabled())
+        self.assertEqual(self.view.report_data()["runs"][-1]["backup_state"],"missing")
+        self.click(self.response(new | {"previous":old}))
+        self.assertTrue(self.view.undo.isEnabled())
+        self.assertEqual(self.view.plans[True],(EXPECTED,old["sha"]))
+
     def test_permission_denied(self):
         self.denied(subprocess.CompletedProcess([],1,b"",b"Permission denied secret"),"PERMISSION_DENIED")
 

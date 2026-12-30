@@ -112,6 +112,24 @@ def compatible(info):
         return False
 
 
+def backup_state(info):
+    old = info.get("helper", {}).get("sha")
+    previous = info.get("previous", {})
+    if old not in REVISIONS or "previous" not in info:
+        return "unknown", "Недостаточно данных для проверки копии."
+    if not previous and not info.get("backup_present"):
+        if old == EXPECTED:
+            return "missing", "Копия отсутствует. Откат заблокирован."
+        return "planned", "Копии пока нет. Создание и пробное восстановление — только после подтверждения замены."
+    digest = previous.get("sha")
+    if previous.get("safe") and digest in REVISIONS:
+        if old == EXPECTED and digest != old:
+            return "verified", "Права и SHA-256 копии подтверждены."
+        if old != EXPECTED and digest == old:
+            return "matching", "Копия совпадает с текущим файлом. Перед заменой будет проверено восстановление."
+    return "conflict", "Путь копии занят. Проверьте тип файла, владельца root, права 0600 и SHA-256. Перезапись запрещена."
+
+
 def plan(info, rollback=False):
     if not info:
         raise ValueError("Сначала запустите полную диагностику.")
@@ -123,16 +141,19 @@ def plan(info, rollback=False):
         raise ValueError("Не подтверждены происхождение, права или целостность скриптов. Замена заблокирована.")
     if info["recovery"]:
         raise ValueError("Обнаружена незавершённая операция восстановления.")
+    state, detail = backup_state(info)
     if rollback:
-        new = previous.get("sha")
-        if old != EXPECTED or new not in REVISIONS or new == old or not previous.get("safe"):
-            raise ValueError("Нет подходящей проверенной копии для отката.")
+        if old != EXPECTED:
+            raise ValueError("Доступен только после замены помощника на целевую сборку.")
+        if state != "verified":
+            raise ValueError(detail)
+        new = previous["sha"]
     else:
         if old == EXPECTED:
             raise ValueError("Установлена проверенная версия. Замена не требуется.")
         candidate()
-        if previous and (previous.get("sha")!=old or not previous.get("safe")):
-            raise ValueError("Путь резервной копии занят другим файлом. Перезапись запрещена.")
+        if state not in ("planned", "matching"):
+            raise ValueError(detail)
         if not compatible(info):
             raise ValueError("Не подтверждены Ubuntu 24.04, Python 3.12, приложение 4.x и API 1.")
         new = EXPECTED
@@ -186,6 +207,9 @@ def diagnose(peer, tag):
             if not record.get("safe"):
                 status = "FAIL"
             add(label,status,record.get("sha","Нет файла")+(" · Проверьте сборку и права root" if status!="PASS" else ""))
+        state, detail = backup_state(info)
+        add("Копия cramer-manager", {"verified":"PASS", "matching":"PASS", "planned":"SKIPPED",
+                                    "unknown":"WARNING"}.get(state,"FAIL"), detail)
         for value in TAGS:
             if "tags" not in info:
                 add(value,"SKIPPED","Не удалось безопасно проверить установленный парсер.")

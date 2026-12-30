@@ -8,8 +8,8 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout,
     QHeaderView, QInputDialog, QLabel, QLineEdit, QProgressBar, QPlainTextEdit, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from scripts.manager_inspect import CATEGORIES, REVISIONS
-from .maintenance import Admin, AUDIT, discover_target, diagnose, history, record_event
+from scripts.manager_inspect import CATEGORIES, REVISIONS, EXPECTED
+from .maintenance import Admin, AUDIT, backup_state, discover_target, diagnose, history, record_event
 from .maintenance_plan import run_preflight, actions
 from scripts.manager_helper import version_key
 
@@ -31,10 +31,12 @@ ERRORS = {
 
 
 class Maintenance(QObject):
+    observed = Signal(dict)
     plan_progress = Signal(int,str)
 
     def __init__(self, window, layout):
         super().__init__(window)
+        self.observed.connect(self.observe, Qt.ConnectionType.QueuedConnection)
         self.plan_progress.connect(self.plan_step, Qt.ConnectionType.QueuedConnection)
         self.window = window
         self.factory = Admin
@@ -123,6 +125,14 @@ class Maintenance(QObject):
         self.undo.setEnabled(not busy and True in self.plans)
 
     def reset(self):
+        self.runs = []
+        self.clear_view()
+
+    @Slot(dict)
+    def observe(self, info):
+        self.info = info
+
+    def clear_view(self):
         self.report, self.info, self.plans = [], {}, {}
         self.report_time = None
         self.plan_status.clear()
@@ -161,7 +171,7 @@ class Maintenance(QObject):
     def start(self):
         if self.window.job:
             return
-        self.reset()
+        self.clear_view()
         self.tabs.setCurrentIndex(0)
         try:
             peer = self.connection()
@@ -174,7 +184,8 @@ class Maintenance(QObject):
             result = diagnose(peer,tag)
             record_event(peer.target,port,"inspect",not any(row[1]=="FAIL" for row in result[0]))
             return result
-        self.window.task("Диагностика · только чтение",inspect,self.present,local=True)
+        self.window.task("Диагностика · только чтение",inspect,self.present,local=True,
+                         failed=lambda message:self.failure("inspect",message))
 
     def present(self,result):
         self.report,self.info = result
@@ -191,6 +202,10 @@ class Maintenance(QObject):
             self.table.selectRow(next((i for i,r in enumerate(self.report) if r[1]=="FAIL"),0))
         self.receive_logs(self.info.get("events"))
         self.render_actions(*actions(self.info))
+        rows = list(self.report)
+        if "events" in self.info and self.info["events"] is None:
+            rows.append(("Журнал","FAIL","Серверный журнал недоступен."))
+        self.snapshot("inspect",rows,self.local+self.events)
         self.window.status.setText("Диагностика завершена. "+self.summary.text())
 
     def show_detail(self):
@@ -220,10 +235,18 @@ class Maintenance(QObject):
             tag = self.window.tag.text().strip()
             version_key(tag)
         except ValueError as exc:
-            self.window.status.setText(str(exc))
+            self.failure("logs",str(exc))
             return
         self.receive_logs(None)
-        self.window.task("Чтение журналов",lambda *_:peer.call("logs",tag),self.receive_logs,local=True)
+        def received(events):
+            if not isinstance(events,list) or not all(
+                    isinstance(row,list) and len(row)==4 and type(row[2]) is int for row in events):
+                self.failure("logs","INVALID_RESPONSE · Некорректный ответ журнала.")
+                return
+            self.receive_logs(events)
+            self.snapshot("logs",[("Журнал","PASS",f"Событий сервера {len(events)}")],self.local+self.events)
+        self.window.task("Чтение журналов",lambda *_:peer.call("logs",tag),received,local=True,
+                         failed=lambda message:self.failure("logs",message))
 
     def copy(self):
         QApplication.clipboard().setText("\n".join("\t".join(map(str,row)) for row in self.visible))
@@ -250,7 +273,7 @@ class Maintenance(QObject):
         tag = self.window.tag.text().strip()
         factory = self.factory
         operator_factory = self.window.connection_factory
-        self.reset()
+        self.clear_view()
         self.tabs.setCurrentIndex(2)
         self.plan_status.setStyleSheet("")
         self.plan_status.show()
@@ -259,9 +282,10 @@ class Maintenance(QObject):
         self.instructions.setPlainText("Проверка в режиме чтения. Файлы, службы и база не изменяются.")
         self.plan_step(1,"Подготовка плана · проверка SSH-профиля и тега")
         emit = self.plan_progress.emit
+        observed = self.observed.emit
 
         def run(*_):
-            return run_preflight(target,port,tag,factory,operator_factory,emit)
+            return run_preflight(target,port,tag,factory,operator_factory,emit,observed)
 
         self.window.task("Подготовка плана · только чтение",run,self.plan_ready,
                          local=True,failed=self.plan_error)
@@ -273,6 +297,7 @@ class Maintenance(QObject):
         self.plan_status.setStyleSheet("color:#ff8799;font-weight:600")
         self.plan_step(max(1,self.progress.value()),"План не подготовлен · "+message)
         self.instructions.setPlainText("Изменений нет. Устраните указанную причину и нажмите «Повторить».")
+        self.failure("plan",message)
         self.retry_button.show()
         self.tabs.setCurrentIndex(2)
         self.summary.setText("План не подготовлен · откройте вкладку «Обслуживание»")
@@ -282,8 +307,15 @@ class Maintenance(QObject):
             self.info,title,available,reasons = result
             self.render_actions(available,reasons)
             self.report_time = datetime.now(timezone.utc).isoformat()
-            self.plan_status.setStyleSheet("color:#7ee0a4;font-weight:600")
+            state, detail = backup_state(self.info)
+            if state in ("missing","conflict"):
+                self.plan_status.setStyleSheet("color:#ff8799;font-weight:600")
+                title += " " + detail
+            else:
+                self.plan_status.setStyleSheet("color:#7ee0a4;font-weight:600")
             self.plan_step(7,title)
+            self.snapshot("plan",[("План","PASS",title), ("Копия cramer-manager",
+                {"planned":"SKIPPED","missing":"FAIL","conflict":"FAIL"}.get(state,"PASS"),detail)])
             self.summary.setText(title)
             self.tabs.setCurrentIndex(2)
         except Exception as exc:
@@ -292,6 +324,7 @@ class Maintenance(QObject):
     def render_actions(self,available,reasons):
         self.plans = available
         lines = ["Только /usr/local/sbin/cramer-manager", "Без изменения приложения, базы, Discord и служб.", ""]
+        lines.append("Копия · "+backup_state(self.info)[1])
         for rollback in (False,True):
             title = "Откат" if rollback else "Исправление"
             if rollback not in available:
@@ -303,7 +336,7 @@ class Maintenance(QObject):
         if False in self.plans:
             lines.extend(["Причина · установлена более ранняя сборка помощника.",
                           "После подтверждения Manager повторно сверит версию, права и SHA-256.",
-                          "1. Сохранит .cramer-manager.previous и проверит восстановление во временном каталоге.",
+                          "1. Создаст или сверит .cramer-manager.previous и проверит восстановление во временном каталоге.",
                           "2. Атомарно заменит только помощник, проверит синтаксис, права root и контрольную сумму.",
                           "3. Повторит диагностику. Откат требует отдельного подтверждения."])
         if True in self.plans:
@@ -326,6 +359,7 @@ class Maintenance(QObject):
             f"Версия {REVISIONS[new]}\nSHA-256 {new}\nВведите {phrase}")
         if not ok or answer != phrase or self.plans.get(rollback)!=(old,new):
             AUDIT.info("%s %s cancelled",peer.target,action)
+            self.snapshot(action,[(action,"SKIPPED","Отменено пользователем")])
             self.window.status.setText("Операция отменена. Файлы не изменены.")
             return
         self.plans.clear()
@@ -353,16 +387,49 @@ class Maintenance(QObject):
             self.tabs.setCurrentIndex(0)
             if row[1]=="FAIL" and True in self.plans:
                 self.window.status.setText("Ошибка. В «Обслуживании» доступен подтверждаемый откат.")
-        self.window.task("Обслуживание и повторная диагностика",apply,done,local=True)
+        self.window.task("Обслуживание и повторная диагностика",apply,done,local=True,
+                         failed=lambda message:self.failure(action,message))
+
+    def failure(self, operation, message):
+        self.window.status.setText(message)
+        self.snapshot(operation,[(operation,"FAIL",message)],self.local if operation=="logs" else [])
+
+    def snapshot(self, operation, checks, events=()):
+        self.report_time = datetime.now(timezone.utc).isoformat()
+        run = dict(utc=self.report_time, operation=operation, checks=checks, events=list(events))
+        if operation in ("inspect","plan"):
+            run["plan"] = self.instructions.toPlainText()
+            run["inspection"] = {key:self.info[key] for key in (
+                "system","ubuntu","python","version","api","writable","recovery","backup_present",
+                "probe_error","ssh","cramer","tags","order","copy","restore","verified","backup_error",
+                "switching","stage","stage_hash") if key in self.info}
+            run["actions"] = {"install":False in self.plans, "rollback":True in self.plans}
+            run["files"] = {name:{k:v for k,v in self.info.get(name,{}).items()
+                                  if k in ("sha","safe","time")}
+                            for name in ("helper","dependency","previous")}
+            run["backup_state"], run["backup_detail"] = backup_state(self.info)
+        if operation=="plan":
+            run["plan_log"] = self.operation_log.toPlainText()
+        self.runs.append(run)
+
+    def report_data(self):
+        checks = [row for run in self.runs for row in run["checks"]]
+        events = [row for run in self.runs for row in run["events"]]
+        errors = [{"utc":run["utc"],"operation":run["operation"],"check":name,"detail":detail}
+                  for run in self.runs for name,status,detail in run["checks"] if status=="FAIL"]
+        errors.extend({"utc":stamp,"operation":"event","check":kind,"detail":message,"priority":level}
+                      for stamp,kind,level,message in events if level<=3)
+        return dict(utc=self.report_time, checks=checks, events=events, errors=errors, runs=self.runs,
+                    target=dict(source="scripts/manager_helper.py",revision=REVISIONS[EXPECTED],sha=EXPECTED),
+                    plan_log="\n".join(run["plan_log"] for run in self.runs if "plan_log" in run),
+                    plan=self.instructions.toPlainText())
 
     def export(self):
         path,_ = QFileDialog.getSaveFileName(self.window,"Сохранить отчёт","Cramer-diagnostics.json","JSON (*.json)")
         if path:
-            data = {"utc":self.report_time,"checks":self.report,
-                    "plan_log":self.operation_log.toPlainText(),
-                    "events":self.local+self.events, "plan":self.instructions.toPlainText()}
+            data = self.report_data()
             try:
                 Path(path).write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf8")
                 self.window.status.setText("Диагностический отчёт сохранён.")
             except OSError:
-                self.window.status.setText("Не удалось сохранить отчёт. Проверьте права.")
+                self.failure("export","Не удалось сохранить отчёт. Проверьте права.")
