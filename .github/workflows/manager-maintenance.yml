@@ -1,0 +1,94 @@
+name: Manager maintenance QA
+on:
+  push:
+    branches: [feature/manager-maintenance]
+permissions:
+  contents: read
+jobs:
+  loopback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Isolated SSH, read-only inspection, atomic replacement and restore
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/manager-lab"
+          mkdir -m 700 "$lab"
+          test ! -e /opt/cramer
+          test ! -e /etc/cramer
+          test ! -e /usr/local/sbin/cramer-manager
+          test ! -e /usr/local/sbin/server_backup.py
+          sudo install -d -m 0755 /opt/cramer /run/sshd
+          sudo install -d -m 0700 /opt/cramer/manager /etc/cramer
+          git show 0542dc4:scripts/manager_helper.py > "$lab/old"
+          sudo install -m 0755 "$lab/old" /usr/local/sbin/cramer-manager
+          sudo install -m 0644 scripts/server_backup.py /usr/local/sbin/server_backup.py
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$lab/tls.key" -out "$lab/tls.crt" 2>/dev/null
+          sudo install -m 0600 "$lab/tls.crt" /etc/cramer/tls-cert.pem
+          sudo install -m 0600 /dev/null /etc/cramer/owner-key
+          ssh-keygen -q -t ed25519 -N '' -f "$lab/id"
+          ssh-keygen -q -t ed25519 -N '' -f "$lab/host"
+          echo "[127.0.0.1]:22222 $(cat "$lab/host.pub")" > "$lab/known_hosts"
+          echo "restrict,from=\"127.0.0.1\",command=\"/usr/bin/python3 -I -B -\" $(cat "$lab/id.pub")" > "$lab/authorized_keys"
+          sudo install -m 0600 "$lab/authorized_keys" /etc/cramer/authorized_keys
+          sudo /usr/sbin/sshd -f /dev/null -h "$lab/host" -p 22222 -o ListenAddress=127.0.0.1 -o PidFile="$lab/sshd.pid" -o UsePAM=yes -o AuthenticationMethods=publickey -o AuthorizedKeysFile=/etc/cramer/authorized_keys
+          trap 'sudo kill "$(cat "$lab/sshd.pid")"' EXIT
+          python3 scripts/test_maintenance_lab.py
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - run: python -m unittest discover -s tests -p test_maintenance.py -v
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - run: python -m unittest discover -s tests -p test_41_manager.py -v
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --add-data "scripts/manager_helper.py:scripts" --add-data "scripts/manager_inspect.py:scripts" --add-data "scripts/manager_replace.py:scripts" --collect-data tzdata run_manager.py
+      - name: Test packaged Manager and capture screens
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = 'windows'
+          $exe = (Resolve-Path dist/CramerServerManager.exe).Path
+          foreach ($arg in @('--smoke-test','--smoke-test-maintenance')) {
+            $p = Start-Process -FilePath $exe -WorkingDirectory $env:RUNNER_TEMP -ArgumentList $arg -PassThru
+            if (!$p.WaitForExit(90000) -or $p.ExitCode -ne 0) { throw "Manager failed $arg" }
+          }
+          python scripts/capture_maintenance.py dist/screens
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item docs/MANAGER_MAINTENANCE_RU.md dist/
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  CramerServerManager.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Write-Host "::notice::CramerServerManager.exe sha256 $hash"
+          Compress-Archive -Path dist/* -DestinationPath CramerServerManager.zip
+          python -m zipfile -t CramerServerManager.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/CramerServerManager.exe
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: CramerServerManager.zip
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Manager-screenshots
+          path: dist/screens/
+          if-no-files-found: error

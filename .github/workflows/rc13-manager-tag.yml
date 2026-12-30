@@ -19,7 +19,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python -m unittest discover -s tests -p test_41_manager.py -v
       - name: Build Manager EXE
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --collect-data tzdata run_manager.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --add-data "scripts/manager_helper.py:scripts" --add-data "scripts/manager_inspect.py:scripts" --add-data "scripts/manager_replace.py:scripts" --collect-data tzdata run_manager.py
       - name: Check published RC13.1 through packaged Windows Manager
         shell: pwsh
         run: |

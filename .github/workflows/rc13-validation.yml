@@ -25,7 +25,7 @@ jobs:
           $apps = @{ CramerHelper = 'run.py'; CramerStaff = 'run_staff.py'; CramerServerManager = 'run_manager.py' }
           foreach ($app in $apps.Keys) {
             $entry = $apps[$app]
-            $buildLog = python -m PyInstaller --noconfirm --clean --onefile --windowed --name $app --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --collect-data tzdata $entry 2>&1
+            $buildLog = python -m PyInstaller --noconfirm --clean --onefile --windowed --name $app --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --add-data "scripts/manager_helper.py:scripts" --add-data "scripts/manager_inspect.py:scripts" --add-data "scripts/manager_replace.py:scripts" --collect-data tzdata $entry 2>&1
             $code = $LASTEXITCODE
             $buildLog | ForEach-Object { Write-Host $_ }
             if ($code -ne 0) {

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFormLayout, QGridLayo
 from .app import Job, configure_fonts
 from .latency import network_sample
 from .manager_protocol import ManagerConnection
+from .maintenance_ui import Maintenance
 from .server_api import VERSION
 from .ui import STYLE, frame, label
 from .widgets import ChoiceBox
@@ -49,7 +50,7 @@ class ManagerWindow(QMainWindow):
         self.nav.setStyleSheet("#managerNavigation::item {padding: 9px 8px;} "
                                "#managerNavigation::item:selected {background: #3e2430; color: #ff7487;}")
         self.nav.setFixedWidth(175)
-        names=("Обзор","Обновления","Резервные копии","Откат","Диагностика","Журналы")
+        names=("Обзор","Обновления","Резервные копии","Откат","Диагностика","Журналы","Обслуживание")
         self.nav.addItems(names)
         side.addWidget(self.nav)
         body=QVBoxLayout()
@@ -62,7 +63,8 @@ class ManagerWindow(QMainWindow):
         self.port.setMaximumWidth(75)
         bar.addWidget(self.target,1)
         bar.addWidget(self.port)
-        bar.addWidget(self.button("Обновить обзор", self.overview, True))
+        self.overview_button=self.button("Обновить обзор", self.overview, True)
+        bar.addWidget(self.overview_button)
         self.profiles=ChoiceBox()
         self.profiles.setAccessibleName("Сохранённые профили SSH")
         self.profiles.activated.connect(self.select_profile)
@@ -77,7 +79,7 @@ class ManagerWindow(QMainWindow):
         for name in names:
             widget=QWidget()
             column=QVBoxLayout(widget)
-            column.addWidget(QLabel(name,objectName="title"))
+            column.addWidget(QLabel("Диагностика и обслуживание сервера" if name=="Обслуживание" else name,objectName="title"))
             self.stack.addWidget(widget)
             self.pages[name]=column
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
@@ -155,6 +157,7 @@ class ManagerWindow(QMainWindow):
         logs.addLayout(filters)
         self.add_buttons(logs,("Загрузить журнал",self.logs))
         self.log_table=self.table(logs,("Время","Уровень","Событие"))
+        self.maintenance = Maintenance(self,self.pages["Обслуживание"])
         self.target.textEdited.connect(self.invalidate_profile)
         self.port.textEdited.connect(self.invalidate_profile)
         self.tag.textEdited.connect(self.invalidate_release)
@@ -224,6 +227,8 @@ class ManagerWindow(QMainWindow):
     def auto_refresh(self):
         if not self.auto_connect or self.job or not self.target.text().strip() or "--smoke-test" in sys.argv:
             return
+        if self.nav.currentRow()==6:
+            return
         if self.nav.currentRow()==2:
             self.backups()
         elif self.nav.currentRow()==4:
@@ -234,6 +239,10 @@ class ManagerWindow(QMainWindow):
             self.overview()
 
     def tab_refresh(self,index):
+        for widget in (self.target,self.port,self.overview_button,self.profiles):
+            widget.setVisible(index!=6)
+        if index==6:
+            self.status.setText("Административный профиль · подтверждение требуется для каждого изменения.")
         if index in (0,2,4,5):
             self.auto_refresh()
 
@@ -308,6 +317,7 @@ class ManagerWindow(QMainWindow):
         self.target.setEnabled(False)
         self.port.setEnabled(False)
         self.profiles.setEnabled(False)
+        self.maintenance.lock(True)
         job=self.job=Job(lambda:perform(connection,target,port),name)
         self.done_callback=done
         job.result.connect(self.complete, Qt.ConnectionType.QueuedConnection)
@@ -333,6 +343,7 @@ class ManagerWindow(QMainWindow):
         self.target.setEnabled(True)
         self.port.setEnabled(True)
         self.profiles.setEnabled(True)
+        self.maintenance.lock(False)
         self.backup_controls()
 
     def closeEvent(self,event):
@@ -664,7 +675,8 @@ def main():
     app.setApplicationName("CramerServerManager")
     patch_smoke = "--smoke-test-release-rc131" in sys.argv
     release_smoke = patch_smoke or "--smoke-test-release" in sys.argv
-    smoke = release_smoke or "--smoke-test" in sys.argv
+    maintenance_smoke = "--smoke-test-maintenance" in sys.argv
+    smoke = maintenance_smoke or release_smoke or "--smoke-test" in sys.argv
     if not smoke:
         directory=Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
         try:
@@ -678,7 +690,20 @@ def main():
             pass
     window=ManagerWindow(auto_connect=not smoke)
     window.show()
-    if release_smoke:
+    if maintenance_smoke:
+        from .maintenance import ROOT, candidate
+        window.nav.setCurrentRow(6)
+        candidate()
+        inspect = (ROOT/"manager_inspect.py").read_text(encoding="utf8")
+        replace = (ROOT/"manager_replace.py").read_text(encoding="utf8")
+        compile(inspect+"\n"+replace,"maintenance","exec")
+        window.maintenance.host.clear()
+        window.maintenance.start()
+        view = window.maintenance
+        if not view.report or view.report[0][1]!="FAIL" or view.install.isEnabled() or view.undo.isEnabled():
+            return 1
+        QTimer.singleShot(250,app.quit)
+    elif release_smoke:
         window.tag.setText("v4.1.0-rc.13.1" if patch_smoke else "v4.1.0-rc.13")
 
         def forbid_ssh(*_):

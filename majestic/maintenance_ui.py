@@ -1,0 +1,264 @@
+"""Maintenance page within Server Manager, using its existing job and table controls."""
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout,
+    QHeaderView, QInputDialog, QLabel, QLineEdit, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
+
+from scripts.manager_inspect import CATEGORIES, REVISIONS
+from .maintenance import (Admin, AUDIT, discover_target, diagnose, plan)
+from scripts.manager_helper import version_key
+
+COLORS = {"PASS":"#7ee0a4","WARNING":"#edbd74","FAIL":"#ff7487","SKIPPED":"#a2a8b3"}
+ERRORS = {
+    "policy":"Непроверенные пути или параметры. Изменения запрещены.",
+    "lock":"Помощник занят или каталог Manager недоступен. Повторите позже.",
+    "preflight":"Ошибка повторной проверки сервера.",
+    "changed":"Файлы или состояние изменились. Получите новый план.",
+    "compatibility":"Совместимость с приложением не подтверждена.",
+    "backup":"Ошибка создания или проверки резервной копии.",
+    "backup_conflict":"Найдена другая резервная копия. Перезапись запрещена.",
+    "restore":"Копия не прошла проверку восстановления.",
+    "install":"Ошибка атомарной установки. Проверьте текущую сумму.",
+    "rollback":"Ошибка отката. Проверьте состояние помощника.",
+    "postcheck":"После замены не подтверждены SHA-256, синтаксис или права.",
+    "audit":"Не удалось записать административное действие.",
+}
+
+
+class Maintenance:
+    def __init__(self, window, layout):
+        self.window = window
+        self.factory = Admin
+        self.host = QLineEdit(window.settings.value("maintenance/host","") or discover_target())
+        self.host.setPlaceholderText("root@сервер")
+        self.port = QLineEdit(str(window.settings.value("maintenance/port","22")))
+        self.port.setMaximumWidth(70)
+        bar = QHBoxLayout()
+        layout.addLayout(bar)
+        bar.addWidget(QLabel("SSH · root"))
+        bar.addWidget(self.host,1)
+        bar.addWidget(self.port)
+        bar.addWidget(window.button("Запустить полную диагностику",self.start,True))
+        layout.addWidget(QLabel("Production · по умолчанию только чтение · ключ ~/.ssh/cramer_helper · порт туннеля не нужен",
+                                objectName="muted"))
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs,1)
+        def page(title):
+            panel = QWidget()
+            self.tabs.addTab(panel,title)
+            return QVBoxLayout(panel)
+        summary = page("Проверки")
+        self.summary = QLabel("Диагностика ещё не запускалась")
+        summary.addWidget(self.summary)
+        self.table = window.table(summary,("Проверка","Статус","Результат и рекомендация"))
+        self.table.setSelectionBehavior(self.table.SelectionBehavior.SelectRows)
+        self.table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.table.itemSelectionChanged.connect(self.show_detail)
+        self.detail = QTextEdit(readOnly=True)
+        self.detail.setMaximumHeight(68)
+        summary.addWidget(self.detail)
+        logs = page("Журналы")
+        filters = QHBoxLayout()
+        logs.addLayout(filters)
+        self.kind = QComboBox()
+        self.kind.addItems(["Все источники",*CATEGORIES])
+        self.level = QComboBox()
+        self.level.addItems(["Все уровни","Ошибки · 0–3","До предупреждений · 0–4","Информация · 0–6"])
+        self.search = QLineEdit(placeholderText="Поиск по журналу")
+        for item in (self.kind,self.level,self.search):
+            filters.addWidget(item)
+        self.kind.currentIndexChanged.connect(self.filter_logs)
+        self.level.currentIndexChanged.connect(self.filter_logs)
+        self.search.textChanged.connect(self.filter_logs)
+        self.note = QLabel("До 600 событий за 7 дней · чувствительные поля исключены")
+        logs.addWidget(self.note)
+        self.logs = window.table(logs,("Время UTC","Источник","Уровень","Событие"))
+        self.logs.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.ResizeToContents)
+        window.add_buttons(logs,("Обновить журналы",self.refresh),("Копировать видимые",self.copy))
+        fix = page("Обслуживание")
+        self.instructions = QTextEdit(readOnly=True)
+        fix.addWidget(self.instructions)
+        self.install,self.undo = window.add_buttons(fix,("Установить исправление",lambda:self.change(False)),
+                                                  ("Откатить помощник",lambda:self.change(True)))
+        window.add_buttons(layout,("Подготовить план",self.prepare),("Сохранить отчёт",self.export))
+        self.local = []
+        self.reset()
+        for field in (self.host,self.port,window.tag):
+            field.textChanged.connect(self.reset)
+
+    def lock(self, busy):
+        self.host.setDisabled(busy)
+        self.port.setDisabled(busy)
+        self.window.tag.setDisabled(busy)
+        self.install.setEnabled(not busy and False in self.plans)
+        self.undo.setEnabled(not busy and True in self.plans)
+
+    def reset(self):
+        self.report, self.info, self.plans = [], {}, {}
+        self.report_time = None
+        self.events = []
+        self.visible = []
+        self.table.setRowCount(0)
+        self.logs.setRowCount(0)
+        self.detail.clear()
+        self.summary.setText("Тег из раздела «Обновления» · "+self.window.tag.text().strip()[:50])
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.instructions.setPlainText("Сначала запустите полную диагностику. Службы и база данных не изменяются.")
+        self.lock(bool(self.window.job))
+
+    def connection(self):
+        peer = self.factory(self.host.text().strip(), self.port.text().strip())
+        self.window.settings.setValue("maintenance/host",peer.target)
+        self.window.settings.setValue("maintenance/port",self.port.text())
+        return peer
+
+    def start(self):
+        if self.window.job:
+            return
+        self.reset()
+        self.tabs.setCurrentIndex(0)
+        try:
+            peer = self.connection()
+        except ValueError as exc:
+            self.present(([("SSH","FAIL",str(exc))],{}))
+            return
+        tag = self.window.tag.text().strip()
+        self.window.task("Диагностика · только чтение",lambda *_:diagnose(peer,tag),self.present,local=True)
+
+    def present(self,result):
+        self.report,self.info = result
+        self.report_time = datetime.now(timezone.utc).isoformat()
+        self.plans = {}
+        self.window.rows(self.table,self.report)
+        for i,(_,status,text) in enumerate(self.report):
+            self.table.item(i,1).setForeground(QColor(COLORS[status]))
+            self.table.item(i,2).setToolTip(text)
+        self.table.resizeRowsToContents()
+        counts = [f"{s} {sum(row[1]==s for row in self.report)}" for s in COLORS]
+        self.summary.setText("    ·    ".join(counts))
+        if self.report:
+            self.table.selectRow(next((i for i,r in enumerate(self.report) if r[1]=="FAIL"),0))
+        self.receive_logs(self.info.get("events"))
+        self.prepare(False)
+        self.window.status.setText("Диагностика завершена. "+self.summary.text())
+
+    def show_detail(self):
+        index = self.table.currentRow()
+        if 0 <= index < len(self.report):
+            self.detail.setPlainText(self.report[index][2])
+
+    def receive_logs(self,events):
+        self.events = events or []
+        self.note.setText("Журнал недоступен" if events is None else
+                          f"Событий сервера {len(self.events)} · 7 дней · только безопасные категории")
+        self.filter_logs()
+
+    def filter_logs(self):
+        limit = (7,3,4,6)[self.level.currentIndex()]
+        rows = [r for host,r in self.local if host==self.host.text().strip()] + self.events
+        self.visible = [r for r in rows if r[2]<=limit and
+                        (not self.kind.currentIndex() or r[1]==self.kind.currentText())
+                        and self.search.text().casefold() in " ".join(map(str,r)).casefold()]
+        self.window.rows(self.logs,self.visible)
+        self.logs.resizeRowsToContents()
+
+    def refresh(self):
+        try:
+            peer = self.connection()
+            tag = self.window.tag.text().strip()
+            version_key(tag)
+        except ValueError as exc:
+            self.window.status.setText(str(exc))
+            return
+        self.receive_logs(None)
+        self.window.task("Чтение журналов",lambda *_:peer.call("logs",tag),self.receive_logs,local=True)
+
+    def copy(self):
+        QApplication.clipboard().setText("\n".join("\t".join(map(str,row)) for row in self.visible))
+
+    def prepare(self, show=True):
+        self.plans = {}
+        lines = ["Только /usr/local/sbin/cramer-manager", "Без изменения приложения, базы, Discord и служб.", ""]
+        for rollback in (False,True):
+            title = "Откат" if rollback else "Исправление"
+            try:
+                old,new = plan(self.info,rollback)
+            except (OSError, ValueError, SyntaxError) as exc:
+                lines.append(title+" · "+(str(exc) if isinstance(exc,ValueError) else "Проверьте комплект Manager."))
+                continue
+            self.plans[rollback] = old,new
+            lines.extend([title+" · "+REVISIONS[old]+" → "+REVISIONS[new],
+                          "Сейчас · "+old,"Предлагается · "+new,""])
+        if False in self.plans:
+            lines.extend(["Причина · установлена более ранняя сборка помощника.",
+                          "После подтверждения Manager повторно сверит версию, права и SHA-256.",
+                          "1. Сохранит .cramer-manager.previous и проверит восстановление во временном каталоге.",
+                          "2. Атомарно заменит только помощник, проверит синтаксис, права root и контрольную сумму.",
+                          "3. Повторит диагностику. Откат требует отдельного подтверждения."])
+        if True in self.plans:
+            lines.append("После подтверждения Manager проверит копию и атомарно вернёт прежний помощник. "
+                         "Поддержка новых тегов может быть потеряна. Затем повторится диагностика.")
+        self.instructions.setPlainText("\n".join(lines))
+        self.lock(bool(self.window.job))
+        if show:
+            self.tabs.setCurrentIndex(2)
+
+    def change(self,rollback):
+        if self.window.job or rollback not in self.plans:
+            return
+        peer = self.connection()
+        tag = self.window.tag.text().strip()
+        old,new = self.plans[rollback]
+        action = "rollback" if rollback else "install"
+        title = "ОТКАТИТЬ" if rollback else "УСТАНОВИТЬ"
+        phrase = title+" "+peer.target
+        answer,ok = QInputDialog.getText(self.window,"Подтверждение изменения Production",
+            f"{peer.target}:{self.port.text()} · /usr/local/sbin/cramer-manager\n"
+            f"Версия {REVISIONS[new]}\nSHA-256 {new}\nВведите {phrase}")
+        if not ok or answer != phrase or self.plans.get(rollback)!=(old,new):
+            self.window.status.setText("Операция отменена. Файлы не изменены.")
+            return
+        self.plans.clear()
+        def apply(*_):
+            failure = ""
+            try:
+                result = peer.call(action,tag,old,new)
+                if result.get("installed")!=new:
+                    failure = ERRORS.get(result.get("error"),"Нет подтверждения замены.")
+            except (ValueError,OSError):
+                failure = "Ответ потерян. Состояние операции неизвестно."
+            rows,info = diagnose(peer,tag)
+            if not failure and (info.get("helper",{}).get("sha")!=new or not info.get("api")
+                                or (not rollback and any(s=="FAIL" for _,s,_ in rows))):
+                failure = "Повторная проверка выявила ошибку. Проверьте возможность отката."
+            message = failure or "Сумма и API подтверждены повторно."
+            AUDIT.info("%s %s %s",peer.target,action,message)
+            rows.insert(0,("Откат" if rollback else "Установка","FAIL" if failure else "PASS",message))
+            return rows,info
+        def done(result):
+            row = result[0][0]
+            self.local.insert(0,(peer.target,[datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                                           "Manager",3 if row[1]=="FAIL" else 6,row[0]+" · "+row[2]]))
+            self.window.invalidate_profile()
+            self.present(result)
+            self.tabs.setCurrentIndex(0)
+            if row[1]=="FAIL" and True in self.plans:
+                self.window.status.setText("Ошибка. В «Обслуживании» доступен подтверждаемый откат.")
+        self.window.task("Обслуживание и повторная диагностика",apply,done,local=True)
+
+    def export(self):
+        path,_ = QFileDialog.getSaveFileName(self.window,"Сохранить отчёт","Cramer-diagnostics.json","JSON (*.json)")
+        if path:
+            data = {"utc":self.report_time,"checks":self.report,
+                    "events":[r for host,r in self.local if host==self.host.text().strip()]+self.events, "plan":self.instructions.toPlainText()}
+            try:
+                Path(path).write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf8")
+                self.window.status.setText("Диагностический отчёт сохранён.")
+            except OSError:
+                self.window.status.setText("Не удалось сохранить отчёт. Проверьте права.")
