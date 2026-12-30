@@ -5,6 +5,8 @@ import re
 import subprocess
 from tempfile import TemporaryFile
 
+from scripts.manager_helper import version_key
+
 def silent_process_options():
     """Skip console creation for background OpenSSH and related tools on Windows."""
     return {"creationflags":subprocess.CREATE_NO_WINDOW} if hasattr(subprocess,"CREATE_NO_WINDOW") else {}
@@ -56,6 +58,9 @@ class ManagerConnection:
     def request(self, operation, *, output=None, **arguments):
         if operation not in OPERATIONS or (output is not None) != (operation in ("download","download_verified")):
             raise ValueError("Операция Server Manager недоступна.")
+        if operation in ("release", "stage", "plan", "activate", "rollback"):
+            field = "confirm" if operation in ("activate", "rollback") else "tag"
+            version_key(arguments.get(field))
         payload = json.dumps({"protocol":1, "operation":operation, "arguments":arguments}).encode()
         try:
             result = subprocess.run(self.arguments, input=payload, stdout=output or subprocess.PIPE,
