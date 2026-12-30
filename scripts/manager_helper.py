@@ -38,7 +38,13 @@ SUMS = "SHA256SUMS-Ubuntu.txt"
 ZIP_PACKAGE = "CramerHelper-Ubuntu.zip"
 ZIP_SUMS = "SHA256SUMS.txt"
 WINDOWS_ZIP = "CramerHelper-Windows.zip"
-TAG = re.compile(r"v4\.\d+\.\d+-rc\.\d+(?:\.\d+)?")
+# Cramer 4.x subset of SemVer. Keep this in the standalone SSH helper:
+# the Windows client imports this same module and Ubuntu runs it under -I.
+NUMBER = r"(?:0|[1-9][0-9]*)"
+TAG = re.compile(
+    r"(?=.{1,255}\Z)"  # one ASCII release directory name
+    rf"v4\.({NUMBER})\.({NUMBER})(?:-(?:beta\.({NUMBER})|rc\.({NUMBER})(?:\.({NUMBER}))?))?"
+)
 BACKUP = re.compile(r"\d{8}T\d{6}\.\d{6}Z\.tar\.gz")
 RECEIPT = re.compile(r"[0-9a-f]{48}")
 AGE = re.compile(r"age1(?:[023456789acdefghjklmnpqrstuvwxyz]{58}|pq1[023456789acdefghjklmnpqrstuvwxyz]{200,4096})")
@@ -91,13 +97,28 @@ def database_generation(database):
     return 3
 
 
-def release_generation(tag):
-    major_minor, _, candidate=tag.partition("-rc.")
-    if major_minor!="v4.1.0":
-        return 3
-    number=int(candidate.split(".")[0])
-    return 8 if number>=9 else min(7,max(3,number))
+def version_key(tag):
+    """Compare numeric identifiers, including the optional RC patch (13 < 13.0)."""
+    match = TAG.fullmatch(tag) if isinstance(tag, str) else None
+    if not match:
+        raise KnownError("RELEASE_TAG: ожидается тег v4.x.y, -beta.N, -rc.N или -rc.N.M.")
+    minor, patch, beta, rc, revision = match.groups()
+    base = (4, int(minor), int(patch))
+    if beta is not None:
+        return (*base, 0, int(beta))
+    if rc is not None:
+        key = (*base, 1, int(rc))
+        return key if revision is None else (*key, int(revision))
+    return (*base, 2)
 
+
+def release_generation(tag):
+    key = version_key(tag)
+    if key >= version_key("v4.1.0-rc.9"):
+        return 8
+    if key < version_key("v4.1.0-rc.4"):
+        return 3
+    return min(7, key[4])
 
 
 RC13_STAGING_FILES = ("scripts/check_staging_rc13.py", "scripts/staging_rc12_fixture.sql",
@@ -106,9 +127,7 @@ RC13_STAGING_CHECKS = {"rc12_migration", "backup_restore", "rc12_restore", "loca
 
 
 def staging_files(tag):
-    version, rc = tag.removeprefix("v").split("-rc.")
-    if tuple(map(int, version.split("."))) >= (4, 1, 0) and (
-            version != "4.1.0" or int(rc.split(".")[0]) >= 13):
+    if version_key(tag) >= version_key("v4.1.0-rc.13"):
         return RC13_STAGING_FILES
     return ("scripts/check_headless_rc5.py",)
 
@@ -165,8 +184,7 @@ class Manager:
         return matches[0].decode().lower()
 
     def release(self, tag):
-        if not TAG.fullmatch(tag):
-            raise KnownError("RELEASE_TAG: укажите тег предварительного выпуска.")
+        version_key(tag)
         try:
             info = json.loads(self.public(f"https://api.github.com/repos/{REPO}/releases/tags/{tag}", 2*1024**2))
         except urllib.error.HTTPError as error:
@@ -384,7 +402,7 @@ class Manager:
                 "ram_total":os.sysconf("SC_PAGE_SIZE")*os.sysconf("SC_PHYS_PAGES"),
                 "ram_available":os.sysconf("SC_PAGE_SIZE")*os.sysconf("SC_AVPHYS_PAGES"),
                 "last_backup":self.backups()[:1],
-                "versions":sorted(p.name for p in self.releases.glob("v4.*") if TAG.fullmatch(p.name)),
+                "versions":sorted((p.name for p in self.releases.glob("v4.*") if TAG.fullmatch(p.name)), key=version_key),
                 "switch_enabled":(self.config/"manager-enable-switch").is_file(),"verified_download":True}
 
     def backups(self):
@@ -490,6 +508,8 @@ class Manager:
         previous=self.active()
         if previous=="Неизвестна" or previous==tag or self.service_state()!="active":
             raise KnownError("Действующая версия не распознана или служба не запущена.")
+        if (mode == "activate") != (version_key(tag) > version_key(previous)):
+            raise KnownError("Для обновления выберите более новую версию, для отката — более раннюю.")
         if not self.current.is_symlink() or not self.current.resolve().is_relative_to(self.releases):
             raise KnownError("Активная версия находится за пределами каталога релизов.")
         target=self.version_metadata(tag)

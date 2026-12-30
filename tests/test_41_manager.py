@@ -42,6 +42,72 @@ class ManagerTests(unittest.TestCase):
         (folder/".cramer-manager.json").write_text(json.dumps({"tag":tag,"staging":"PASS","schema":19}))
         return folder
 
+    def test_release_order_and_staging_contract(self):
+        from scripts.manager_helper import version_key, release_generation, staging_files, RC13_STAGING_FILES
+
+        ordered = ["v4.0.0-rc.6", "v4.1.0-beta.1", "v4.1.0-beta.10", "v4.1.0-rc.9",
+                   "v4.1.0-rc.13", "v4.1.0-rc.13.0", "v4.1.0-rc.13.1", "v4.1.0-rc.13.2",
+                   "v4.1.0-rc.13.10", "v4.1.0-rc.14", "v4.1.0", "v4.1.1-beta.1", "v4.10.0"]
+        self.assertEqual(sorted(reversed(ordered), key=version_key), ordered)
+        for tag in ordered:
+            modern = ordered.index(tag) >= ordered.index("v4.1.0-rc.13")
+            self.assertEqual(staging_files(tag), RC13_STAGING_FILES if modern else ("scripts/check_headless_rc5.py",))
+            self.assertEqual(release_generation(tag), 8 if modern or tag == "v4.1.0-rc.9" else 3)
+
+    def test_client_server_release_and_confirmation_formats(self):
+        from scripts.manager_helper import PACKAGE, REPO, SUMS
+
+        client = ManagerConnection("operator@test.example")
+        for tag in ("v4.1.0", "v4.1.0-beta.1", "v4.1.0-rc.13", "v4.1.0-rc.13.1",
+                    "v4.1.0-rc.13.2", "v4.1.0-rc.14", "v4.0.0-rc.6"):
+            with self.subTest(tag=tag):
+                prefix = f"https://github.com/{REPO}/releases/download/{tag}/"
+                info = {"tag_name":tag, "draft":False, "assets":[
+                    {"name":name, "browser_download_url":prefix+name, "size":1} for name in (PACKAGE,SUMS)]}
+                manifest = ("a"*64 + "  " + PACKAGE + "\n").encode()
+                self.manager.public = Mock(side_effect=[json.dumps(info).encode(), manifest])
+                self.assertEqual(self.manager.release(tag)["tag"], tag)
+                self.assertEqual([call.args[0] for call in self.manager.public.call_args_list],
+                                 [f"https://api.github.com/repos/{REPO}/releases/tags/{tag}", prefix+SUMS])
+                for op, params in (("release", {"tag":tag}), ("stage", {"tag":tag}),
+                                   ("plan", {"tag":tag, "backup":"20261230T123456.123456Z.tar.gz", "mode":"activate"}),
+                                   ("activate", {"receipt":"a"*48, "confirm":tag}),
+                                   ("rollback", {"receipt":"a"*48, "confirm":tag})):
+                    with patch("majestic.manager_protocol.subprocess.run") as ssh:
+                        ssh.return_value = Mock(returncode=0, stdout=b'{"protocol":1,"result":{}}')
+                        client.request(op, **params)
+                        self.assertEqual(arguments(json.loads(ssh.call_args.kwargs["input"])), (op,params))
+
+    def test_bad_versions_rejected_before_network(self):
+        client = ManagerConnection("operator@test.example")
+        self.manager.public = Mock()
+        for tag in ("v4.1.0-rc.01", "v4.01.0", "v4.1.0-beta.1.2", "v4.1.0-rc.١",
+                    "v4.1.0-rc.13.01", "v4.1.0-rc.-1", "v4.1.0-rc.13.1?x", "v4.1.0/..",
+                    "v4.1.0-rc.13.1\n", "v4.1.0-alpha.1", "v4.1.0+" , None):
+            with self.subTest(tag=tag), patch("majestic.manager_protocol.subprocess.run") as ssh:
+                with self.assertRaises(KnownError):
+                    client.request("stage", tag=tag)
+                ssh.assert_not_called()
+                with self.assertRaises(KnownError):
+                    arguments({"protocol":1, "operation":"stage", "arguments":{"tag":tag}})
+                with self.assertRaises(KnownError):
+                    self.manager.release(tag)
+        self.manager.public.assert_not_called()
+
+    @unittest.skipUnless(os.name=="posix", "Linux release symlinks")
+    def test_rc_patch_plan_confirm_and_stable_direction(self):
+        self.manager.wait_health = Mock()
+        archive = self.manager.backup()["file"]
+        for tag in ("v4.1.0-rc.13", "v4.1.0-rc.13.1", "v4.1.0-rc.13.2", "v4.1.0-rc.14", "v4.1.0"):
+            self.make_version(tag)
+            plan = self.manager.plan(tag, archive, "activate")
+            with self.assertRaises(KnownError):
+                self.manager.activate(plan["receipt"], "v4.1.0-rc.12")
+            self.assertEqual(self.manager.activate(plan["receipt"], tag)["active"], tag)
+        with self.assertRaisesRegex(KnownError, "более новую"):
+            self.manager.plan("v4.1.0-rc.14", archive, "activate")
+        self.assertEqual(self.manager.plan("v4.1.0-rc.14", archive, "rollback")["mode"], "rollback")
+
     def test_ssh_tag_validation_accepts_rc_patch_and_rejects_invalid_paths(self):
         for tag in ("v4.1.0-rc.13", "v4.1.0-rc.13.1", "v4.2.0-rc.25.17"):
             self.assertEqual(arguments({"protocol":1,"operation":"stage","arguments":{"tag":tag}}),

@@ -466,7 +466,8 @@ class ManagerWindow(QMainWindow):
         def failed(message):
             if tag == self.tag.text().strip():
                 if message == "Некорректное значение поля «tag».":
-                    message += " Проверьте версию /usr/local/sbin/cramer-manager на TEST: помощник должен поддерживать RC с дополнительным номером."
+                    message += (f" Сервер отклонил проверенный тег {tag}. Проверьте и обновите "
+                                "/usr/local/sbin/cramer-manager на TEST отдельно от приложения.")
                 self.update_checks["Staging"] = "FAIL"
                 self.paint_checks()
                 self.update_plan.setPlainText(message)
@@ -584,10 +585,12 @@ class ManagerWindow(QMainWindow):
             return
         requested=self.target.text().strip(),self.port.text()
         def show(item):
+            if item.get("tag") != tag or item.get("mode") != mode:
+                self.status.setText("План сервера не соответствует запросу.")
+                return
             self.last_plan=(item,requested)
             if mode=="activate":
                 self.update_checks["Копия и восстановление"]=item["backup"]["restore"]
-                self.update_checks["Staging"]="PASS"
                 self.paint_checks()
             output=self.update_plan if mode=="activate" else self.plan_text
             output.setPlainText(f"{item['current']} → {item['tag']}\n"
