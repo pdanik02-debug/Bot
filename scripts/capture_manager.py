@@ -27,6 +27,7 @@ window.display_overview(snapshot)
 window.rows(window.backup_table,[(snapshot["last_backup"][0]["file"],"314 КиБ","PASS")])
 window.rows(window.diagnosis,window.overview_rows(snapshot)+[("Сетевой RTT ICMP","21.2 мс"),("CPU","0.22"),("RAM","712 МиБ")])
 window.rows(window.log_table,[("13.12.2026 20:15:22",6,"Запуск службы"),("13.12.2026 20:15:25",5,"Текст скрыт")])
+window.log_result("Учебный пример · два события")
 window.release_notes.setPlainText(f"v{VERSION} · Проверка пакета Ubuntu\nSHA-256 получен из манифеста релиза\n\n"
                                   "Приватное меню выплат, диагностика задержки, Server Manager.")
 window.update_checks.update({"Подключение":"PASS","SHA-256":"PASS","Staging":"PASS","Копия и восстановление":"PASS"})

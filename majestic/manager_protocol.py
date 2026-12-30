@@ -6,6 +6,7 @@ import subprocess
 from tempfile import TemporaryFile
 
 from scripts.manager_helper import version_key
+from . import journal
 
 def silent_process_options():
     """Skip console creation for background OpenSSH and related tools on Windows."""
@@ -28,6 +29,7 @@ def ssh_arguments(target, port):
 class ManagerConnection:
     def __init__(self, target, port=22):
         self.arguments = ssh_arguments(target, port)
+        self.log_details = []
 
     def verified_download(self, output, *, backup, recipient):
         with TemporaryFile() as transport:
@@ -62,6 +64,8 @@ class ManagerConnection:
             field = "confirm" if operation in ("activate", "rollback") else "tag"
             version_key(arguments.get(field))
         payload = json.dumps({"protocol":1, "operation":operation, "arguments":arguments}).encode()
+        if operation=="logs":
+            return self.journal_request(payload)
         try:
             result = subprocess.run(self.arguments, input=payload, stdout=output or subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, timeout=480 if operation in
@@ -86,3 +90,24 @@ class ManagerConnection:
         if "error" in data:
             raise ValueError(data["error"])
         return data["result"]
+
+    def journal_request(self, payload):
+        self.log_details = []
+        try:
+            # -v reveals the offered public fingerprint. Consume stderr locally only.
+            result = subprocess.run([self.arguments[0],"-v",*self.arguments[1:]], input=payload,
+                                    capture_output=True, timeout=35, check=False, **silent_process_options())
+        except FileNotFoundError:
+            raise journal.JournalError("SSH_MISSING · Клиент OpenSSH не найден на компьютере.") from None
+        except PermissionError:
+            raise journal.JournalError("SSH_PERMISSION · Нет прав на запуск OpenSSH на компьютере.") from None
+        except subprocess.TimeoutExpired as exc:
+            self.log_details = journal.ssh_details(exc.stderr or b"")
+            raise journal.JournalError("SSH_TIMEOUT · Ответ не получен за 35 секунд. Проверьте сеть и уменьшите период.") from None
+        except OSError as exc:
+            raise journal.JournalError(f"SSH_LOCAL · Не удалось запустить OpenSSH. Код ОС {exc.errno}.") from None
+        self.log_details = journal.ssh_details(result.stderr or b"")
+        self.log_details.append(f"Код выхода SSH · {result.returncode}")
+        if result.returncode:
+            raise journal.JournalError(journal.failure(result.stderr or b"",result.returncode))
+        return journal.decode(result.stdout)

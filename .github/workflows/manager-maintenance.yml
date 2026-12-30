@@ -1,11 +1,12 @@
 name: Manager maintenance QA
 on:
   push:
-    branches: [feature/manager-maintenance]
+    branches: [feature/manager-maintenance, fix/manager-journal-errors]
 permissions:
   contents: read
 jobs:
   loopback:
+    if: github.ref_name == 'feature/manager-maintenance'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -59,17 +60,23 @@ jobs:
       - run: python -m unittest discover -s tests -p test_41_manager.py -v
         env:
           QT_QPA_PLATFORM: offscreen
+      - run: python -m unittest discover -s tests -p test_manager_journal.py -v
+        env:
+          QT_QPA_PLATFORM: offscreen
       - run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --add-data "scripts/manager_helper.py:scripts" --add-data "scripts/manager_inspect.py:scripts" --add-data "scripts/manager_replace.py:scripts" --collect-data tzdata run_manager.py
       - name: Test packaged Manager and capture screens
         shell: pwsh
         run: |
           $env:QT_QPA_PLATFORM = 'windows'
           $exe = (Resolve-Path dist/CramerServerManager.exe).Path
-          foreach ($arg in @('--smoke-test','--smoke-test-maintenance')) {
+          foreach ($arg in @('--smoke-test','--smoke-test-maintenance','--smoke-test-journal')) {
             $p = Start-Process -FilePath $exe -WorkingDirectory $env:RUNNER_TEMP -ArgumentList $arg -PassThru
             if (!$p.WaitForExit(90000) -or $p.ExitCode -ne 0) { throw "Manager failed $arg" }
           }
-          python scripts/capture_maintenance.py dist/screens
+          python scripts/capture_journal.py dist/screens
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item docs/MANAGER_JOURNAL_RU.md dist/
+          python scripts/capture_maintenance.py dist/maintenance
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item docs/MANAGER_MAINTENANCE_RU.md dist/
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -89,6 +96,6 @@ jobs:
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: Manager-screenshots
+          name: Manager-journal-screenshots
           path: dist/screens/
           if-no-files-found: error
