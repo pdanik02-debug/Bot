@@ -33,6 +33,28 @@ class MaintenanceTests(unittest.TestCase):
         self.key = self.root/"key"
         self.client = client.Admin("root@lab.example",22,self.key)
 
+    def test_audit_entries_are_filtered_by_host_and_do_not_display_raw_log(self):
+        import logging
+        log = self.root/"manager.log"
+        handler = logging.FileHandler(log,encoding="utf8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        before = client.AUDIT.level
+        client.AUDIT.addHandler(handler)
+        client.AUDIT.setLevel(logging.INFO)
+        try:
+            client.record_event("operator@lab.example",22,"tag_rejected",False)
+            client.record_event("operator@other.example",22,"stage",True)
+            client.AUDIT.error("password=secret")
+        finally:
+            client.AUDIT.removeHandler(handler)
+            client.AUDIT.setLevel(before)
+            handler.close()
+        rows = client.history(self.root,"root@lab.example","22")
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0][1:3],["Staging",3])
+        self.assertNotIn("secret",str(rows))
+        self.assertFalse(client.history(self.root,"root@lab.example","23"))
+
     def test_absent_key_and_bad_tag_no_connection(self):
         with patch("subprocess.run") as run:
             with self.assertRaisesRegex(ValueError,"ключа"):

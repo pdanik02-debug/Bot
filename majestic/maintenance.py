@@ -225,3 +225,53 @@ def diagnose(peer, tag):
     for name in ("Новая копия","Staging"):
         add(name,"SKIPPED","Только чтение. Новые операции с файлами не выполнялись.")
     return rows, info
+
+
+# Only allow-listed events from this client's rotating log are displayed or exported.
+EVENTS = {
+    "stage": ("Staging","Проверка пакета"),
+    "tag_rejected": ("Staging","Помощник отклонил тег"),
+    "backup": ("Копирование","Создание и проверка копии"),
+    "verify": ("Восстановление","Проверка восстановления"),
+    "release": ("Обновление","Проверка релиза"),
+    "plan": ("Обновление","План переключения"),
+    "activate": ("Обновление","Переключение версии"),
+    "rollback": ("Восстановление","Откат приложения"),
+    "inspect": ("Manager","Диагностика"),
+    "install_helper": ("Manager","Установка помощника"),
+    "rollback_helper": ("Manager","Откат помощника"),
+}
+
+
+def profile_id(target, port):
+    host = target.rsplit("@",1)[-1].lower()
+    return hashlib.sha256(f"{host}:{port}".encode()).hexdigest()[:24]
+
+
+def record_event(target, port, event, success):
+    if event in EVENTS:
+        from datetime import datetime, timezone
+        AUDIT.info("AUDIT %s %s %s %s", profile_id(target,port),
+                   datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),event,"OK" if success else "ERROR")
+
+
+def history(folder, target, port):
+    records = []
+    pattern = re.compile(r"[^\n]* INFO cramer\.maintenance AUDIT "+profile_id(target,port)+
+                         r" ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})Z ([a-z_]+) (OK|ERROR)")
+    for suffix in ("",".1",".2"):
+        try:
+            with (folder/("manager.log"+suffix)).open("rb") as stream:
+                lines = stream.read(512*1024).decode("utf8","replace").splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            match = pattern.fullmatch(line)
+            if match and match[2] in EVENTS:
+                kind, title = EVENTS[match[2]]
+                ok = match[3]=="OK"
+                records.append([match[1].replace("T"," ")+" UTC",kind,6 if ok else 3,
+                                "Manager · "+title+(" · успешно" if ok else " · ошибка")])
+                if len(records)>=200:
+                    return records
+    return records

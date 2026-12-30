@@ -21,6 +21,7 @@ from .app import Job, configure_fonts
 from .latency import network_sample
 from .manager_protocol import ManagerConnection
 from .maintenance_ui import Maintenance
+from .maintenance import record_event
 from .server_api import VERSION
 from .ui import STYLE, frame, label
 from .widgets import ChoiceBox
@@ -167,6 +168,8 @@ class ManagerWindow(QMainWindow):
         self.timer=QTimer(self,interval=45000)
         self.timer.timeout.connect(self.auto_refresh)
         if auto_connect:
+            if self.maintenance.host.text():
+                self.nav.setCurrentRow(6)
             self.timer.start()
             QTimer.singleShot(0,self.auto_refresh)
 
@@ -318,7 +321,17 @@ class ManagerWindow(QMainWindow):
         self.port.setEnabled(False)
         self.profiles.setEnabled(False)
         self.maintenance.lock(True)
-        job=self.job=Job(lambda:perform(connection,target,port),name)
+        def execute():
+            if name!="Создание копии":
+                return perform(connection,target,port)
+            try:
+                result = perform(connection,target,port)
+            except Exception:
+                record_event(target,port,"backup",False)
+                raise
+            record_event(target,port,"backup",True)
+            return result
+        job=self.job=Job(execute,name)
         self.done_callback=done
         job.result.connect(self.complete, Qt.ConnectionType.QueuedConnection)
         job.error.connect(self.status.setText, Qt.ConnectionType.QueuedConnection)
@@ -362,8 +375,11 @@ class ManagerWindow(QMainWindow):
                 return peer.request(operation,**kwargs)
             except Exception as error:
                 outcome=type(error).__name__
+                if operation=="stage" and str(error)=="Некорректное значение поля «tag».":
+                    record_event(target,port,"tag_rejected",False)
                 raise
             finally:
+                record_event(target,port,operation,outcome=="PASS")
                 logging.getLogger("cramer.manager").info("%s · %s · %.0f мс",
                     operation,outcome,(perf_counter()-started)*1000)
         self.task(message,run,done,failed=failed)

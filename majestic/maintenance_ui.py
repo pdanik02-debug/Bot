@@ -3,13 +3,13 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QStandardPaths
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout,
     QHeaderView, QInputDialog, QLabel, QLineEdit, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from scripts.manager_inspect import CATEGORIES, REVISIONS
-from .maintenance import (Admin, AUDIT, discover_target, diagnose, plan)
+from .maintenance import Admin, AUDIT, discover_target, diagnose, plan, history, record_event
 from scripts.manager_helper import version_key
 
 COLORS = {"PASS":"#7ee0a4","WARNING":"#edbd74","FAIL":"#ff7487","SKIPPED":"#a2a8b3"}
@@ -87,7 +87,7 @@ class Maintenance:
         self.install,self.undo = window.add_buttons(fix,("Установить исправление",lambda:self.change(False)),
                                                   ("Откатить помощник",lambda:self.change(True)))
         window.add_buttons(layout,("Подготовить план",self.prepare),("Сохранить отчёт",self.export))
-        self.local = []
+        self.folder = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
         self.reset()
         for field in (self.host,self.port,window.tag):
             field.textChanged.connect(self.reset)
@@ -104,11 +104,12 @@ class Maintenance:
         self.report_time = None
         self.events = []
         self.visible = []
+        self.local = []
         self.table.setRowCount(0)
         self.logs.setRowCount(0)
         self.detail.clear()
-        self.summary.setText("Тег из раздела «Обновления» · "+self.window.tag.text().strip()[:50])
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary.setText("Тег из раздела «Обновления» · "+self.window.tag.text().strip()[:50])
         self.instructions.setPlainText("Сначала запустите полную диагностику. Службы и база данных не изменяются.")
         self.lock(bool(self.window.job))
 
@@ -129,7 +130,12 @@ class Maintenance:
             self.present(([("SSH","FAIL",str(exc))],{}))
             return
         tag = self.window.tag.text().strip()
-        self.window.task("Диагностика · только чтение",lambda *_:diagnose(peer,tag),self.present,local=True)
+        port = self.port.text()
+        def inspect(*_):
+            result = diagnose(peer,tag)
+            record_event(peer.target,port,"inspect",not any(row[1]=="FAIL" for row in result[0]))
+            return result
+        self.window.task("Диагностика · только чтение",inspect,self.present,local=True)
 
     def present(self,result):
         self.report,self.info = result
@@ -155,13 +161,14 @@ class Maintenance:
 
     def receive_logs(self,events):
         self.events = events or []
-        self.note.setText("Журнал недоступен" if events is None else
+        self.local = history(self.folder,self.host.text().strip(),self.port.text())
+        self.note.setText("Журнал сервера недоступен · показаны локальные события" if events is None else
                           f"Событий сервера {len(self.events)} · 7 дней · только безопасные категории")
         self.filter_logs()
 
     def filter_logs(self):
         limit = (7,3,4,6)[self.level.currentIndex()]
-        rows = [r for host,r in self.local if host==self.host.text().strip()] + self.events
+        rows = self.local + self.events
         self.visible = [r for r in rows if r[2]<=limit and
                         (not self.kind.currentIndex() or r[1]==self.kind.currentText())
                         and self.search.text().casefold() in " ".join(map(str,r)).casefold()]
@@ -222,6 +229,7 @@ class Maintenance:
             f"{peer.target}:{self.port.text()} · /usr/local/sbin/cramer-manager\n"
             f"Версия {REVISIONS[new]}\nSHA-256 {new}\nВведите {phrase}")
         if not ok or answer != phrase or self.plans.get(rollback)!=(old,new):
+            AUDIT.info("%s %s cancelled",peer.target,action)
             self.window.status.setText("Операция отменена. Файлы не изменены.")
             return
         self.plans.clear()
@@ -235,7 +243,7 @@ class Maintenance:
                 failure = "Ответ потерян. Состояние операции неизвестно."
             rows,info = diagnose(peer,tag)
             if not failure and (info.get("helper",{}).get("sha")!=new or not info.get("api")
-                                or (not rollback and any(s=="FAIL" for _,s,_ in rows))):
+                                or (not rollback and any(s=="FAIL" and key=="Совместимость" for key,s,_ in rows))):
                 failure = "Повторная проверка выявила ошибку. Проверьте возможность отката."
             message = failure or "Сумма и API подтверждены повторно."
             AUDIT.info("%s %s %s",peer.target,action,message)
@@ -243,8 +251,7 @@ class Maintenance:
             return rows,info
         def done(result):
             row = result[0][0]
-            self.local.insert(0,(peer.target,[datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                                           "Manager",3 if row[1]=="FAIL" else 6,row[0]+" · "+row[2]]))
+            record_event(peer.target,self.port.text(),action+"_helper",row[1]=="PASS")
             self.window.invalidate_profile()
             self.present(result)
             self.tabs.setCurrentIndex(0)
@@ -256,7 +263,7 @@ class Maintenance:
         path,_ = QFileDialog.getSaveFileName(self.window,"Сохранить отчёт","Cramer-diagnostics.json","JSON (*.json)")
         if path:
             data = {"utc":self.report_time,"checks":self.report,
-                    "events":[r for host,r in self.local if host==self.host.text().strip()]+self.events, "plan":self.instructions.toPlainText()}
+                    "events":self.local+self.events, "plan":self.instructions.toPlainText()}
             try:
                 Path(path).write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf8")
                 self.window.status.setText("Диагностический отчёт сохранён.")
