@@ -1,0 +1,51 @@
+name: Cramer personal Windows QA
+on:
+  push:
+    branches: [test/cramer-windows-baa7d13]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - run: python -m pip check
+      - run: python -X utf8 scripts/manual_windows.py
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/CramerHelper_Portable.zip
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/CramerHelper.exe
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/BUILD_REPORT_RU.md
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/TEST_REPORT_RU.md
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/SHA256SUMS.txt
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Windows-QA-evidence
+          path: evidence/
