@@ -373,8 +373,8 @@ def configure_fonts(app):
 def migrate_data_directory(destination):
     """Take a consistent copy of the previous local database, keeping the original."""
     import shutil
-    import sqlite3
-    from tempfile import TemporaryDirectory
+    from contextlib import closing
+    from tempfile import TemporaryDirectory, mkdtemp
 
     if (destination / "majestic.sqlite3").exists():
         return
@@ -385,18 +385,25 @@ def migrate_data_directory(destination):
     destination.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination) as folder:
         staged = Path(folder) / "majestic.sqlite3"
-        incoming = sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)
-        outgoing = sqlite3.connect(staged)
-        try:
+        with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as incoming, \
+                closing(sqlite3.connect(staged)) as outgoing:
             incoming.backup(outgoing)
             if outgoing.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise ValueError("Не удалось проверить прежнюю базу данных.")
-        finally:
-            outgoing.close()
-            incoming.close()
-        os.replace(staged, destination / "majestic.sqlite3")
-    if (old / "backups").exists():
-        shutil.copytree(old / "backups", destination / "backups", dirs_exist_ok=True)
+        # Publish without replacing a database created by a concurrent first start.
+        try:
+            publish = os.rename if os.name == "nt" else os.link
+            publish(staged, destination / "majestic.sqlite3")
+        except FileExistsError:
+            return
+    if (old / "backups").is_dir():
+        backups = destination / "backups"
+        try:
+            backups.mkdir()
+        except FileExistsError:
+            # Keep SQLite files and their sidecars together, without merging sets.
+            backups = Path(mkdtemp(prefix="legacy-", dir=backups))
+        shutil.copytree(old / "backups", backups, dirs_exist_ok=True)
 
 
 def main():
