@@ -484,6 +484,10 @@ def main():
         from .rc12_navigation import SECTIONS
         from .telegram import Telegram
 
+        # Only the isolated smoke database is used here, never the user's profile.
+        store.update_settings(1, zone="Asia/Tokyo")
+        if Store(directory / "majestic.sqlite3").settings(1)["zone"] != "Asia/Tokyo":
+            return 1
         routes=[(section,tab,target) for section,tabs in SECTIONS.items() for tab,target in tabs.items()]
         window.receive_inventory([dict(id=1,name="Cramer Smoke Test",owner_access=True,
                                        available=True,channels=[],roles=[],voice=[])])

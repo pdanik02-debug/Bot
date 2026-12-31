@@ -9,7 +9,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QCoreApplication,QEvent,QTimer,Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication,QDialog,QPushButton,QScrollArea
+from PySide6.QtWidgets import QApplication,QDialog,QPushButton,QScrollArea,QTableWidget
 from majestic.app import configure_fonts
 from majestic.family_features import QUESTIONS
 from majestic.rc12_navigation import SECTIONS
@@ -107,6 +107,23 @@ def capture(folder,width,height):
                            for button in visible)
                 if not dialog.grab().save(str(folder/f"D{len(dialogs)+1:02d}-{name}.png")):
                     raise RuntimeError(name)
+                if name=="карточка сбора":
+                    # A partially visible row at the fold is distinct from an unreachable action.
+                    area=dialog.findChild(QScrollArea,"dialog-scroll")
+                    table=dialog.findChild(QTableWidget)
+                    reached=0
+                    for row in range(table.rowCount()):
+                        button=table.cellWidget(row,table.columnCount()-1)
+                        table.scrollToItem(table.item(row,1),table.ScrollHint.PositionAtCenter)
+                        app.processEvents()
+                        area.ensureWidgetVisible(button,0,0)
+                        app.processEvents()
+                        if button.visibleRegion().contains(button.rect().center()):
+                            reached+=1
+                    print(f"::notice::Доступность действий после прокрутки {reached}/{table.rowCount()}",flush=True)
+                    if not reached or reached!=table.rowCount():
+                        dialog.reject()
+                        return
                 QTest.keyClick(dialog,Qt.Key.Key_Escape)
                 escaped=not dialog.isVisible()
                 dialogs.append(f"{name}: {dialog.windowTitle()} · {size.width()}×{size.height()} "

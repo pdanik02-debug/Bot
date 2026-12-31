@@ -1,10 +1,11 @@
 """Native desktop client for the separate Staff HTTPS API."""
 import json
+import re
 import sys
 import time
 from datetime import datetime
 
-from PySide6.QtCore import QByteArray, QTimer, Qt, QUrl, QUrlQuery
+from PySide6.QtCore import QByteArray, QSignalBlocker, QTimer, Qt, QUrl, QUrlQuery
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
@@ -240,7 +241,9 @@ class StaffWindow(QMainWindow):
                 try:
                     result = body if raw else json.loads(body) if body else None
                     done(result)
-                except (KeyError, TypeError, ValueError):
+                except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                    if pending or path == "guilds":
+                        self.sign_out(send=False)
                     self.status.setText("Некорректный ответ сервера Staff.")
                 return
             if status == 401 or pending:
@@ -262,6 +265,10 @@ class StaffWindow(QMainWindow):
         self.status.setText("Открываем вход через Discord…")
 
         def started(reply):
+            if not isinstance(reply, dict) or not all(
+                    isinstance(reply.get(key), str) and re.fullmatch(r"[A-Za-z0-9_-]+", reply[key])
+                    for key in ("state", "client_key")):
+                raise ValueError
             url = QUrl(reply["authorize"], QUrl.ParsingMode.StrictMode)
             if (not url.isValid() or url.scheme() != "https" or url.host() != "discord.com"
                     or url.port(-1) not in (-1, 443) or url.path() != "/oauth2/authorize"
@@ -288,9 +295,14 @@ class StaffWindow(QMainWindow):
             return
 
         def completed(payload):
-            if payload.get("pending"):
-                QTimer.singleShot(1500, self.poll)
+            if not isinstance(payload, dict):
+                raise ValueError
+            if payload.get("pending") is True:
+                attempt = self.attempt
+                QTimer.singleShot(1500, lambda: self.poll() if self.attempt is attempt else None)
             else:
+                if not isinstance(payload.get("token"), str) or not re.fullmatch(r"[A-Za-z0-9_-]+", payload["token"]):
+                    raise ValueError
                 self.token = payload["token"]
                 self.attempt = None
                 self.update_state()
@@ -300,11 +312,15 @@ class StaffWindow(QMainWindow):
                      query={"state": self.attempt["state"]}, pending=True)
 
     def load_guilds(self, guilds):
-        self.guild.blockSignals(True)
-        self.guild.clear()
-        for guild in guilds:
-            self.guild.addItem(guild["name"], guild["id"])
-        self.guild.blockSignals(False)
+        if not isinstance(guilds, list) or not all(
+                isinstance(guild, dict) and isinstance(guild.get("name"), str)
+                and isinstance(guild.get("id"), str) and re.fullmatch("[0-9]+", guild["id"])
+                for guild in guilds):
+            raise ValueError
+        with QSignalBlocker(self.guild):
+            self.guild.clear()
+            for guild in guilds:
+                self.guild.addItem(guild["name"], guild["id"])
         if not guilds:
             self.sign_out(send=False)
             self.status.setText("Нет доступных серверов.")
@@ -319,6 +335,7 @@ class StaffWindow(QMainWindow):
         self.attempt = None
         self.guild.clear()
         self.table.clear()
+        self.search.clear()
         self.rows = []
         for metric in self.metrics.values():
             metric.setText("—")
@@ -355,6 +372,8 @@ class StaffWindow(QMainWindow):
             if version != self.load_generation:
                 return
             if self.page == "Обзор":
+                if not isinstance(payload, dict):
+                    raise ValueError
                 for key, metric in self.metrics.items():
                     value = payload.get(key)
                     metric.setText("—" if value is None else str(value))
@@ -364,6 +383,8 @@ class StaffWindow(QMainWindow):
                 self.status.setText("Обзор обновлён.")
                 return
             rows = [payload] if isinstance(payload, dict) else payload
+            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                raise ValueError
             if query and self.page != "Журналы":
                 needle = query.casefold()
                 rows = [row for row in rows
