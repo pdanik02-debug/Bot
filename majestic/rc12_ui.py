@@ -902,7 +902,8 @@ class RC12Pages:
         self.rc12_buttons(self.rc12_footer_actions,entries)
 
     def rc12_route_header(self,section,tab):
-        self.rc12_heading.setText(HEADINGS.get((section,tab),tab if tab.startswith("Редактирование") else section))
+        from .navigation import PARENT
+        self.rc12_heading.setText(PARENT.get((section, tab), HEADINGS.get((section, tab), tab)))
         descriptions={
             "Обзор":"Состояние семьи и задачи руководства",
             "Мероприятия":"Обычные сборы, капты, календарь и история",
@@ -922,7 +923,9 @@ class RC12Pages:
             choices=[("Создать шаблон",self.template_dialog,True)]
         elif section=="Мероприятия" and tab=="Календарь":
             choices=[("Создать сбор",lambda:self.event_form(day=self.day),True)]
-        elif section in ("Мероприятия","Обзор"):
+        elif section=="Обзор":
+            choices=[("Обновить", self.refresh_overview, False), ("Создать сбор", self.event_form, True)]
+        elif section=="Мероприятия":
             choices=event_actions
         elif section=="Состав семьи" and tab!="Профиль":
             choices=[("Обновить состав",self.refresh_family,True)]
@@ -933,7 +936,7 @@ class RC12Pages:
         elif section=="Финансы" and tab in ("Начисления","Ведомости","Обязательства"):
             choices=[("Дневные выплаты",self.capt_day_dialog,False),
                      ("Калькулятор",lambda:self.open_rc12_route("Финансы","Калькулятор"),True)]
-        elif section=="Персонал":
+        elif section=="Персонал" and tab!="Отпуска":
             kind="Повышения" if tab in ("Повышения","Должности") else "Взыскания и ресурсы"
             choices=[("Настроить правила",lambda:self.open_rc12_route("Правила семьи",kind),False)]
         elif section=="Рекрутинг" and tab in ("Заявки","История"):
@@ -968,9 +971,12 @@ class RC12Pages:
             choices=[]
         self.rc12_buttons(self.rc12_header_actions,choices)
         if section=="Обзор":
+            self.rc12_footer(("Создать капт", event_actions[1][1], False),
+                             ("Подключения", lambda: self.open_rc12_route("Discord", "Подключение"), False))
             self.rc12_header_actions.insertWidget(0,self.overview_period)
             self.overview_period.show()
-        self.rc12_footer()
+        if section != "Обзор":
+            self.rc12_footer()
         if route==("Публикации","Оформление"):
             self.rc12_footer(("Отменить",self.style_revert,False),("Сохранить настройки",self.style_save,True))
         elif route==("Discord","Подключение"):
@@ -1024,13 +1030,11 @@ class RC12Pages:
             if any(host.active and (host.pending or (host.changed and host.changed())) for host in self.rc12_form_guards):
                 return
         elif not self.rc12_leave_form((section,tab)):
-            with QSignalBlocker(self.nav), QSignalBlocker(self.rc12_tabbar):
-                self.nav.setCurrentItem(self.rc12_nav_items[self.rc12_section])
-                old_tabs=list(SECTIONS[self.rc12_section])
-                self.rc12_tabbar.setCurrentIndex(old_tabs.index(self.rc12_tab) if self.rc12_tab in old_tabs else -1)
+            self.sync_navigation(self.rc12_section, self.rc12_tab)
             return
         if self.rc12_editor and self.stack.currentIndex()==self.rc12_event_index and target!="Редактор мероприятия":
             if not self.rc12_leave_event():
+                self.sync_navigation(self.rc12_section, self.rc12_tab)
                 return
         self.rc12_section,self.rc12_tab=section,tab
         self.rc12_workspace_generation+=1
@@ -1405,10 +1409,10 @@ class RC12Pages:
         self.rc12_breadcrumb.setVisible(not collapsed or self.width()>690)
         for group,heading in self.rc12_nav_labels:
             heading.setHidden(collapsed)
-        for index,section in enumerate(SECTIONS):
-            item=self.rc12_nav_items[section]
+        from .navigation import ICONS
+        for section, item in self.rc12_nav_items.items():
             item.setText("" if collapsed else section)
-            item.setIcon(icon(index,"#F18A9C" if section==getattr(self,"rc12_section",None) else "#989FAB"))
+            item.setIcon(icon(ICONS[section], "#FFFFFF" if item is self.nav.currentItem() else "#B9BDD4"))
             item.setToolTip(section)
             item.setSizeHint(QSize(32 if collapsed else 110,34))
 

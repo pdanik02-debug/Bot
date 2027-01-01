@@ -13,6 +13,7 @@ from majestic.family_features import QUESTIONS
 from majestic.question_builder import QuestionBuilder
 from majestic.rc12_navigation import SECTIONS
 from majestic.store import Store
+from majestic.navigation import DESTINATIONS, PARENT
 from majestic.ui import GarpiWindow, PAGES
 from majestic.widgets import MultiChoice, PageDateTimeEdit
 
@@ -87,7 +88,7 @@ class RC12WorkspaceAcceptance(TestCase):
             for tab, target in tabs.items():
                 self.route(group, tab)
                 self.assertEqual(PAGES[window.stack.currentIndex()], target)
-                self.assertEqual(window.rc12_nav_items[group], window.nav.currentItem())
+                self.assertEqual(window.rc12_nav_items[PARENT[group,tab]], window.nav.currentItem())
                 self.assertIsNone(QApplication.activeModalWidget())
         for section, tab, expected in (
             ("Финансы", "Калькулятор", "Параметры выплаты"),

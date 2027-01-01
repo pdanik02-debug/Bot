@@ -12,6 +12,15 @@ from PySide6.QtWidgets import (
 FAMILY = "Состав семьи"
 
 
+def family_members(rows, settings, guild):
+    family = {str(role) for role in settings.get("family_roles", ()) if role != guild}
+    for row in rows:
+        player = dict(row)
+        player["role_map"] = json.loads(player["roles"])
+        if not player["synced"] or family.intersection(player["role_map"]):
+            yield player
+
+
 def member_name(player):
     return player["nickname"] or player["name"]
 
@@ -122,12 +131,8 @@ class FamilyPage:
         if self.profile_key:
             return
         guild = self.current_guild()
-        players = [dict(row) for row in self.store.directory(guild)] if guild else []
-        for player in players:
-            player["role_map"] = json.loads(player["roles"])
         settings=self.store.settings(guild)
-        family = {str(role) for role in settings.get("family_roles", ()) if role != guild}
-        players = [p for p in players if not p["synced"] or family.intersection(p["role_map"])]
+        players = list(family_members(self.store.directory(guild), settings, guild)) if guild else []
         leaders={str(role) for role in settings["access"].get("lead",[]) if role!=guild}
         counts = (len(players),sum(bool(p["caller"]) for p in players))
         self.family_leader_number.setText(str(sum(bool(leaders.intersection(p["role_map"])) for p in players)) if guild else "—")

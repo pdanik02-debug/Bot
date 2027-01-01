@@ -5,6 +5,7 @@ from pathlib import Path
 
 from majestic.diagnostics import CHECKS, local_diagnostics
 from majestic.store import Store
+from majestic.navigation import DESTINATIONS, PARENT
 
 
 class RedesignTests(unittest.TestCase):
@@ -49,12 +50,12 @@ class RedesignTests(unittest.TestCase):
         window.timer.stop()
         actual=[item.data(Qt.ItemDataRole.UserRole) for index in range(window.nav.count())
                 if (item:=window.nav.item(index)).data(Qt.ItemDataRole.UserRole)]
-        self.assertEqual(actual,list(SECTIONS))
-        self.assertEqual(len(actual),15)
+        self.assertEqual(actual,list(DESTINATIONS))
+        self.assertEqual(len(actual),12)
         for section,tabs in SECTIONS.items():
             for tab,page in tabs.items():
                 window.open_rc12_route(section,tab)
-                self.assertEqual(window.nav.currentItem().data(Qt.ItemDataRole.UserRole),section)
+                self.assertEqual(window.nav.currentItem().data(Qt.ItemDataRole.UserRole),PARENT[section,tab])
                 self.assertEqual(PAGES[window.stack.currentIndex()],page)
         self.assertTrue(all(label.text() == "Не проверено" for label in window.diagnostic_labels.values()))
         for text,section,tab in (("финансы","Финансы","Начисления"),("бронежилеты","Правила семьи","Взыскания и ресурсы"),

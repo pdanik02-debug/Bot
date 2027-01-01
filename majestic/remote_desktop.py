@@ -38,6 +38,8 @@ class RemoteStore:
         self.ui_thread = threading.get_ident()
         self.pending = {}
         self.render_keys = set()
+        self.read_errors = {}
+        self.last_received = {}
         self.generation = 0
         self.retry_after = 0
         self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="cramer-read")
@@ -57,6 +59,9 @@ class RemoteStore:
 
     def invalidate(self, *, drop=False):
         self.generation += 1
+        self.read_errors.clear()
+        if drop:
+            self.last_received.clear()
         self.cache = {} if drop else {key: (0,entry[1]) for key,entry in self.cache.items()}
         for future, _ in self.pending.values():
             future.cancel()
@@ -72,15 +77,35 @@ class RemoteStore:
                 continue
             try:
                 result = future.result()
-            except ValueError:
+            except (ValueError, OSError, TimeoutError):
                 self.retry_after = time.monotonic() + 4
+                self.read_errors[key] = "Не удалось получить данные API"
+                changed |= key in self.render_keys
                 continue
+            changed |= key in self.render_keys and key in self.read_errors
+            self.read_errors.pop(key, None)
             old = self.cache.get(key)
-            if len(self.cache) >= 500:
-                self.cache.pop(next(iter(self.cache)))
+            if old is None and len(self.cache) >= 500:
+                oldest = next(iter(self.cache))
+                self.cache.pop(oldest)
+                self.last_received.pop(oldest, None)
+            self.last_received[key] = time.time()
             self.cache[key] = time.monotonic(), result
             changed |= key in self.render_keys and (old is None or old[1] != result)
         return changed
+
+    def snapshot_status(self):
+        """Return availability and the oldest receipt time for the visible queries."""
+        keys = self.render_keys
+        missing = not keys or any(key not in self.cache for key in keys)
+        stamp = None if missing else min((self.last_received.get(k, 0) for k in keys), default=0)
+        if not self.online or any(key in self.read_errors for key in keys):
+            return ("Нет связи с API" if not self.online else "Ошибка чтения API"), stamp
+        if missing:
+            return "Получаем данные с сервера…", None
+        if any(key in self.pending or not self.cache[key][0] for key in keys):
+            return "Обновляем данные…", stamp
+        return "Данные получены", stamp
 
     def fresh(self, method, *args, **kwargs):
         return self.connection.call("read", method, *args, **kwargs)
