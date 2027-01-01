@@ -113,6 +113,10 @@ class Members(TestCase):
         tabs = page.findChild(QTabBar)
         tabs.setCurrentIndex(1)
         calendar=page.findChild(QCalendarWidget)
+        self.assertEqual(calendar.locale().name(), "ru_RU")
+        header=calendar.headerTextFormat()
+        self.assertGreater(header.foreground().color().lightness() - header.background().color().lightness(), 140)
+        self.assertEqual(calendar.verticalHeaderFormat(), QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
         def rows():
             self.app.processEvents()
             return [t.rowCount() for t in page.findChildren(QTableWidget)

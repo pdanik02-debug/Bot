@@ -1,5 +1,5 @@
 """Native owner workspace for leave policy, review and panel publication."""
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QLocale, Qt
 from PySide6.QtWidgets import (QCalendarWidget, QCheckBox, QDateEdit, QInputDialog, QLineEdit,
                                QTabBar, QVBoxLayout)
 
@@ -215,6 +215,24 @@ def draw_leave(window, area):
         history.addWidget(state)
         tabs = QTabBar()
         calendar = QCalendarWidget()
+        calendar.setAccessibleName("Календарь отпусков")
+        calendar.setLocale(QLocale("ru_RU"))
+        calendar.setFirstDayOfWeek(Qt.DayOfWeek.Monday)
+        calendar.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        calendar.setMinimumHeight(218)
+        header = QTextCharFormat()
+        header.setBackground(QColor("#282A42"))
+        header.setForeground(QColor("#F4F4FF"))
+        calendar.setHeaderTextFormat(header)
+        for weekday in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
+            weekend = QTextCharFormat()
+            weekend.setForeground(QColor("#D9CFFF"))
+            calendar.setWeekdayTextFormat(weekday, weekend)
+        calendar.setStyleSheet("""
+            QCalendarWidget QAbstractItemView { selection-background-color: #5231B7; selection-color: white; }
+            QCalendarWidget QToolButton { padding: 3px 8px; background: #22243A; border-radius: 4px; }
+            QCalendarWidget QToolButton:hover { background: #363955; }
+        """)
         tabs.addTab("Список")
         tabs.addTab("Календарь")
         history.addWidget(tabs)
@@ -243,11 +261,14 @@ def draw_leave(window, area):
                     if statuses:
                         fmt = QTextCharFormat()
                         fmt.setForeground(QColor(colors[statuses[0]]))
+                        fmt.setBackground(QColor("#302B49"))
                         fmt.setToolTip(", ".join(STATUS[key] for key in statuses))
                         calendar.setDateTextFormat(date, fmt)
                 selected = calendar.selectedDate()
                 visible = [(r,a,b) for r,a,b in visible if a <= selected <= b]
             message = f"Найдено · {len(visible)}" if visible else "Нет заявок по выбранным условиям."
+            if tabs.currentIndex():
+                message = calendar.selectedDate().toString("dd.MM.yyyy") + " · " + message
             if len(rows) == 50:
                 message += " Показана выборка из 50 последних заявок с приоритетом ожидающих."
             info.setText(message)

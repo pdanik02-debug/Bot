@@ -162,6 +162,31 @@ def capture(folder,width,height):
         capture_dialog("личное дело рекрутера",lambda:window.recruiter_profile(11,report["people"][0],0,2**62))
         capture_dialog("выбор категории очистки",lambda:window.statistics_player(11,store.directory(11)))
         capture_dialog("архив тестовых записей",lambda:window.draw_test_archive(11,events,[]))
+        # Keep the real Qt calendar and SQLite filtering, with only the Discord transport isolated.
+        from datetime import timedelta
+        from PySide6.QtCore import QDate
+        from PySide6.QtWidgets import QCalendarWidget, QTabBar
+        from unittest.mock import patch
+        first = window.local_date(int(time.time())).date() + timedelta(days=2)
+        store.leave_submit(11,1,first.isoformat(),(first+timedelta(days=3)).isoformat(),"Тестовая заявка")
+        def leave_snapshot(capability, task, done, *args, **kwargs):
+            if capability != "rc13-leave":
+                raise RuntimeError("Unexpected service during calendar capture")
+            done((store.leave_policy(11),store.leave_rows(11)))
+        with patch.object(window,"rc12_request",leave_snapshot):
+            window.open_rc12_route("Персонал","Отпуска")
+            page=window.stack.currentWidget()
+            page.findChild(QTabBar).setCurrentIndex(1)
+            calendar=page.findChild(QCalendarWidget)
+            calendar.setSelectedDate(QDate(first))
+            app.processEvents()
+            if calendar.locale().name()!="ru_RU" or not any(
+                    table.accessibleName()=="Заявки на отпуск" and table.rowCount()==1 and table.isVisible()
+                    for table in page.findChildren(QTableWidget)):
+                raise RuntimeError("Leave calendar did not show the selected request")
+            grab("Отпуска","Календарь")
+        window.open_rc12_route("Discord","Конструктор",panel="Мероприятия")
+        grab("Discord","Черновик мероприятий")
         window.hide()
         (folder/"capture-results.txt").write_text("\n".join([*files,*dialogs])+"\n",encoding="utf-8")
 
