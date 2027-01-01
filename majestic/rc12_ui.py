@@ -156,13 +156,21 @@ class RC12Pages:
             "Операции с данными","Приложение RC12","Анкета и панель","Профиль бота",
             "Доступ к финансам","Дисциплина и апелляции"))
 
-    def rc12_request(self,capability,invoke,done,status=None):
+    def rc12_request(self,capability,invoke,done,status=None,*,on_error=None):
+        from shiboken6 import isValid
         guild=self.current_guild()
         def fail(error):
+            if self.current_guild() != guild or (status is not None and not isValid(status)):
+                return
+            if on_error is not None:
+                on_error(error)
+                return
             if status is not None:
                 status.setText(error)
             else:
                 self.warn(error)
+        if self.job is not None and on_error is not None:
+            return fail("Дождитесь завершения текущей операции.")
         if not guild:
             return fail("Выберите Discord-сервер.")
         if not self.owner_access():
@@ -170,9 +178,9 @@ class RC12Pages:
         if getattr(self,"remote_connection",None):
             capabilities=getattr(self,"remote_capabilities",None)
             if capability and capabilities is not None and capability not in capabilities:
-                return fail("Функция требует Cramer Helper Server 4.1.0-rc.12. Черновик сохранён.")
+                return fail("Обновите сервер для поддержки этой операции. Изменения не отправлены.")
         elif not self.worker or not self.worker.loop or not self.worker.bot:
-            return fail("Подключите Discord. Черновик сохранён.")
+            return fail("Подключите Discord. Изменения не отправлены.")
         def applied(result):
             if self.current_guild()==guild:
                 done(result)
@@ -894,7 +902,8 @@ class RC12Pages:
         self.rc12_buttons(self.rc12_footer_actions,entries)
 
     def rc12_route_header(self,section,tab):
-        self.rc12_heading.setText(HEADINGS.get((section,tab),tab if tab.startswith("Редактирование") else section))
+        from .navigation import PARENT
+        self.rc12_heading.setText(PARENT.get((section, tab), HEADINGS.get((section, tab), tab)))
         descriptions={
             "Обзор":"Состояние семьи и задачи руководства",
             "Мероприятия":"Обычные сборы, капты, календарь и история",
@@ -914,7 +923,9 @@ class RC12Pages:
             choices=[("Создать шаблон",self.template_dialog,True)]
         elif section=="Мероприятия" and tab=="Календарь":
             choices=[("Создать сбор",lambda:self.event_form(day=self.day),True)]
-        elif section in ("Мероприятия","Обзор"):
+        elif section=="Обзор":
+            choices=[("Обновить", self.refresh_overview, False), ("Создать сбор", self.event_form, True)]
+        elif section=="Мероприятия":
             choices=event_actions
         elif section=="Состав семьи" and tab!="Профиль":
             choices=[("Обновить состав",self.refresh_family,True)]
@@ -925,7 +936,7 @@ class RC12Pages:
         elif section=="Финансы" and tab in ("Начисления","Ведомости","Обязательства"):
             choices=[("Дневные выплаты",self.capt_day_dialog,False),
                      ("Калькулятор",lambda:self.open_rc12_route("Финансы","Калькулятор"),True)]
-        elif section=="Персонал":
+        elif section=="Персонал" and tab!="Отпуска":
             kind="Повышения" if tab in ("Повышения","Должности") else "Взыскания и ресурсы"
             choices=[("Настроить правила",lambda:self.open_rc12_route("Правила семьи",kind),False)]
         elif section=="Рекрутинг" and tab in ("Заявки","История"):
@@ -958,11 +969,22 @@ class RC12Pages:
             choices=[("Экспорт CSV",self.export_stats,True)]
         else:
             choices=[]
+        panel = {"Рекрутинг":"Заявки", "Отпуска":"Отпуска", "Мероприятия":"Мероприятия",
+                 "Повышения":"Повышения", "Дисциплина":"Дисциплина", "Финансы":"Финансы"}.get(PARENT.get(route))
+        if panel and self.owner_access():
+            choices.append(("Панель Discord",lambda:self.open_rc12_route("Discord","Конструктор",panel=panel),False))
+        if self.owner_access() and route in (("Персонал","Апелляции"), ("Финансы","Ведомости")):
+            from .request_ui import review_requests
+            topic = "finance" if section=="Финансы" else "discipline"
+            choices.append(("Обращения",lambda:review_requests(self,topic),False))
         self.rc12_buttons(self.rc12_header_actions,choices)
         if section=="Обзор":
+            self.rc12_footer(("Создать капт", event_actions[1][1], False),
+                             ("Подключения", lambda: self.open_rc12_route("Discord", "Подключение"), False))
             self.rc12_header_actions.insertWidget(0,self.overview_period)
             self.overview_period.show()
-        self.rc12_footer()
+        if section != "Обзор":
+            self.rc12_footer()
         if route==("Публикации","Оформление"):
             self.rc12_footer(("Отменить",self.style_revert,False),("Сохранить настройки",self.style_save,True))
         elif route==("Discord","Подключение"):
@@ -973,6 +995,9 @@ class RC12Pages:
 
     def rc12_leave_form(self,destination=None):
         self.rc12_form_guards=[area for area in self.rc12_form_guards if area.active]
+        if any(area.pending for area in self.rc12_form_guards):
+            self.statusBar().showMessage("Дождитесь подтверждения операции.", 5000)
+            return False
         area=next((area for area in self.rc12_form_guards if area.changed and area.changed()),None)
         catalog=self.rc12_catalog_session
         rank_routes={("Роли и права","Ранги"):"Ранги",("Правила семьи","Повышения"):"Требования"}
@@ -1004,19 +1029,20 @@ class RC12Pages:
             return True
         return False
 
-    def open_rc12_route(self,section,tab=None):
+    def open_rc12_route(self,section,tab=None,*,panel=None):
         if section not in SECTIONS:
             return
         tab=tab or next(iter(SECTIONS[section]))
         target=SECTIONS[section][tab]
-        if (section,tab)!=(getattr(self,"rc12_section",None),getattr(self,"rc12_tab",None)) and not self.rc12_leave_form((section,tab)):
-            with QSignalBlocker(self.nav), QSignalBlocker(self.rc12_tabbar):
-                self.nav.setCurrentItem(self.rc12_nav_items[self.rc12_section])
-                old_tabs=list(SECTIONS[self.rc12_section])
-                self.rc12_tabbar.setCurrentIndex(old_tabs.index(self.rc12_tab) if self.rc12_tab in old_tabs else -1)
+        if (section,tab) == (getattr(self,"rc12_section",None),getattr(self,"rc12_tab",None)):
+            if any(host.active and (host.pending or (host.changed and host.changed())) for host in self.rc12_form_guards):
+                return
+        elif not self.rc12_leave_form((section,tab)):
+            self.sync_navigation(self.rc12_section, self.rc12_tab)
             return
         if self.rc12_editor and self.stack.currentIndex()==self.rc12_event_index and target!="Редактор мероприятия":
             if not self.rc12_leave_event():
+                self.sync_navigation(self.rc12_section, self.rc12_tab)
                 return
         self.rc12_section,self.rc12_tab=section,tab
         self.rc12_workspace_generation+=1
@@ -1071,7 +1097,7 @@ class RC12Pages:
             if not self.rc12_catalog_session and self.status=="Подключён":
                 self.rc12_load_catalog(target)
         if target in self.rc12_work_pages:
-            self.draw_rc12_settings(target,section,tab)
+            self.draw_rc12_settings(target,section,tab,panel_name=panel)
         self.refresh()
 
     def rc12_reload_area(self):
@@ -1204,7 +1230,7 @@ class RC12Pages:
 
         self.load_dialog_data(read,guarded(area,loaded))
 
-    def draw_rc12_settings(self,target,section,tab):
+    def draw_rc12_settings(self,target,section,tab,*,panel_name=None):
         from .ui import clear
         from .personnel_ui import open_settings
 
@@ -1217,7 +1243,7 @@ class RC12Pages:
             return draw_work_journal(self, area)
         if target=="Конструктор панелей":
             from .custom_panels_ui import draw_custom_panels
-            return draw_custom_panels(self, area)
+            return draw_custom_panels(self, area, section=panel_name)
         if target=="Голосовые сессии":
             from .voice_ui import draw_voice_audit
             return draw_voice_audit(self, area)
@@ -1320,16 +1346,25 @@ class RC12Pages:
                 appearance.addWidget(remember)
                 appearance.addWidget(compact)
                 navigation.addWidget(self.button("Сбросить вид",lambda:(compact.setChecked(False),remember.setChecked(True))))
+                status = note("")
+                appearance.addWidget(status)
+                def fields():
+                    return {"window/remember": remember.isChecked(), "rc12/sidebar_collapsed": compact.isChecked()}
+                baseline = fields()
                 def changed():
-                    return (remember.isChecked()!=self.preferences.value("window/remember",True,type=bool)
-                            or compact.isChecked()!=self.rc12_collapsed)
+                    return fields() != baseline
                 def save():
-                    self.preferences.setValue("window/remember",remember.isChecked())
-                    if not remember.isChecked():
-                        self.preferences.remove("window/geometry")
-                    if compact.isChecked()!=self.rc12_collapsed:
-                        self.toggle_rc12_sidebar()
-                    self.statusBar().showMessage("Настройки интерфейса сохранены.",5000)
+                    from .persistence import save_preferences
+                    nonlocal baseline
+                    try:
+                        save_preferences(self.preferences, baseline, fields())
+                    except ValueError as error:
+                        status.setText(str(error))
+                        return
+                    baseline = fields()
+                    self.rc12_collapsed = compact.isChecked()
+                    self.rc12_sidebar_layout()
+                    status.setText("Настройки интерфейса сохранены.")
                 area.guard(changed,save)
                 self.rc12_footer(("Отменить",self.rc12_reload_area,False),("Сохранить настройки",save,True))
             elif tab=="Обновления":
@@ -1349,8 +1384,13 @@ class RC12Pages:
             return
 
     def toggle_rc12_sidebar(self):
+        from .persistence import save_preferences
+        key = "rc12/sidebar_collapsed"
+        try:
+            save_preferences(self.preferences, {key: self.rc12_collapsed}, {key: not self.rc12_collapsed})
+        except ValueError as error:
+            return self.statusBar().showMessage(str(error), 8000)
         self.rc12_collapsed=not self.rc12_collapsed
-        self.preferences.setValue("rc12/sidebar_collapsed",self.rc12_collapsed)
         self.rc12_sidebar_layout()
 
     def rc12_sidebar_layout(self):
@@ -1377,10 +1417,10 @@ class RC12Pages:
         self.rc12_breadcrumb.setVisible(not collapsed or self.width()>690)
         for group,heading in self.rc12_nav_labels:
             heading.setHidden(collapsed)
-        for index,section in enumerate(SECTIONS):
-            item=self.rc12_nav_items[section]
+        from .navigation import ICONS
+        for section, item in self.rc12_nav_items.items():
             item.setText("" if collapsed else section)
-            item.setIcon(icon(index,"#F18A9C" if section==getattr(self,"rc12_section",None) else "#989FAB"))
+            item.setIcon(icon(ICONS[section], "#FFFFFF" if item is self.nav.currentItem() else "#B9BDD4"))
             item.setToolTip(section)
             item.setSizeHint(QSize(32 if collapsed else 110,34))
 
@@ -1624,14 +1664,29 @@ class RC12Pages:
                 self.rc12_editor=None
                 self.open_rc12_event(source,event=event,day=day)
 
-        def dismiss():
-            self.open_rc12_route("Мероприятия")
+        previewed = None
+
+        def preview():
+            nonlocal previewed
+            previewed = None
+            try:
+                from copy import deepcopy
+                snapshot = deepcopy(fields_snapshot(verify=True))
+                draw()
+            except ValueError as error:
+                status.setText(str(error))
+                return
+            previewed = snapshot
+            status.setText("Предпросмотр проверен. Сообщение не отправлено.")
 
         def save():
             try:
                 details=fields_snapshot(verify=True)
             except ValueError as error:
                 status.setText(str(error))
+                return
+            if not event and details != previewed:
+                status.setText("Перед публикацией нажмите «Предпросмотр» и проверьте текущие данные.")
                 return
             if self.status!="Подключён":
                 status.setText("Discord отключён. Черновик остался в редакторе.")
@@ -1661,7 +1716,7 @@ class RC12Pages:
         self.rc12_section,self.rc12_tab=section,tab
         self.apply_rc12_page("Редактор мероприятия",section,tab)
         title="Сохранить" if event else "Опубликовать капт" if source["event_type"]=="capt" else "Опубликовать сбор"
-        self.rc12_footer(("Сбросить",reset,False),("Предпросмотр",draw,False),(title,save,True))
+        self.rc12_footer(("Сбросить",reset,False),("Предпросмотр",preview,False),(title,save,True))
 
     def restore_rc12_event(self,guild,event,dialog):
         if self.confirm_dialog("Восстановить","Восстановить мероприятие из корзины на текущем сервере?"):

@@ -42,9 +42,15 @@ class Payouts:
             db.execute("""CREATE INDEX IF NOT EXISTS manual_payout_history ON manual_payouts(guild,id DESC)""")
             db.execute("PRAGMA user_version=19")
 
-    def finance_history(self, guild, page=0):
+    def finance_history(self, guild, page=0, *, due=False):
+        if type(due) is not bool:
+            raise ValueError("Проверьте фильтр ведомостей.")
         if type(page) is not int or not 0 <= page <= 10000:
             raise ValueError("Некорректная страница истории выплат.")
+        from .finance_admin import LEDGER
+        scope = """ AND EXISTS(SELECT 1 FROM (""" + LEDGER + """) pending
+            WHERE pending.source=h.source AND pending.number=h.number
+            AND pending.state IN ('approved','exported'))""" if due else ""
         with self.db() as db:
             rows = db.execute("""SELECT * FROM (
                 SELECT 'bonus' source, e.id number, e.title title, b.stamp stamp, b.actor actor,
@@ -64,6 +70,7 @@ class Payouts:
                     WHERE x.guild=:guild AND x.source=h.source AND x.number=h.number)
                 AND NOT EXISTS(SELECT 1 FROM rc7_finance_hidden x WHERE x.guild=:guild
                     AND x.source=h.source AND x.number=h.number)
+                """ + scope + """
                 ORDER BY stamp DESC, source, number DESC, revision DESC LIMIT 13 OFFSET :offset""",
                 {"guild":guild,"offset":page*12}).fetchall()
         return [dict(row) for row in rows]

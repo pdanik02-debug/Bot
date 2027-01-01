@@ -213,10 +213,23 @@ class DesktopActions:
                 details = "\n".join(confirmed) or "Нет подтверждённых изменений."
                 raise ValueError(f"{failed}\n\nОтветы Discord:\n{details}")
 
-    async def edit_family_identity(self, guild_id, member_id, nickname, static_id):
+    async def desktop_inbox(self, guild_id, topic, *, offset=0, number=None, expected=None, response=None):
+        guild = self.resolve_guild(guild_id)
+        actor, _ = await self.operator(guild, administrator=True)
+        if number is None:
+            return await self.bot.call("request_list", guild.id, topic, actor.id, owner=True, offset=offset)
+        return await self.bot.call("request_review", guild.id, topic, actor.id, number, expected, response)
+
+    async def desktop_member_note(self, guild_id, member_id, text=None, expected=None):
         guild = self.resolve_guild(guild_id)
         operator, _ = await self.operator(guild, administrator=True)
-        await self.bot.call("save_family_identity", guild_id, member_id, operator.id, nickname, static_id)
+        return await self.bot.call("member_note", guild.id, member_id, operator.id, text=text, expected=expected)
+
+    async def edit_family_identity(self, guild_id, member_id, nickname, static_id, expected=None):
+        guild = self.resolve_guild(guild_id)
+        operator, _ = await self.operator(guild, administrator=True)
+        return await self.bot.call("save_family_identity", guild_id, member_id, operator.id, nickname, static_id,
+                                   expected=expected)
 
     async def refresh_members(self, guild_id):
         guild = self.resolve_guild(guild_id)
@@ -529,7 +542,7 @@ class DesktopActions:
                 return {"message": "Панель отключена. Удалить сообщение в Discord не удалось."}
             return {"message": "Панель удалена."}
 
-    async def desktop_leave_policy(self, guild_id, options=None):
+    async def desktop_leave_policy(self, guild_id, options=None, expected=None):
         guild = self.resolve_guild(guild_id)
         actor, _ = await self.operator(guild, administrator=True)
         if options is None:
@@ -539,7 +552,18 @@ class DesktopActions:
         if options.get("role"):
             from .leave_discord import validate_leave_role
             await validate_leave_role(self.bot, guild, options["role"])
-        return await self.bot.call("save_leave_policy", guild.id, actor.id, options)
+        return await self.bot.call("save_leave_policy", guild.id, actor.id, options, expected=expected)
+
+    async def desktop_own_leave(self, guild_id, first, last, reason):
+        from .personnel_discord import is_family
+        guild = self.resolve_guild(guild_id)
+        actor, _ = await self.operator(guild, administrator=True)
+        settings = await self.bot.call("settings", guild.id)
+        promotion = await self.bot.call("people_config", guild.id, "promotion")
+        if actor.bot or actor.pending or not is_family(actor, guild.id, settings, promotion):
+            raise ValueError("Для своей заявки требуется действующая роль семьи.")
+        number = await self.bot.call("leave_submit", guild.id, actor.id, first, last, reason)
+        return await self.bot.call("leave_receipt", guild.id, number, actor.id)
 
     async def desktop_leave_rows(self, guild_id):
         guild = self.resolve_guild(guild_id)

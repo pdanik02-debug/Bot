@@ -43,7 +43,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v4.1.') || github.head_ref == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-server-manager-finance-performance' || github.ref_name == 'feature/4.1-rc5-statistics' || github.head_ref == 'feature/4.1-rc5-statistics' || github.ref_name == 'feature/4.1-rc6-reset' || github.head_ref == 'feature/4.1-rc6-reset'
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --collect-data tzdata run_manager.py
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --add-data "scripts/manager_helper.py:scripts" --add-data "scripts/manager_inspect.py:scripts" --add-data "scripts/manager_replace.py:scripts" --collect-data tzdata run_manager.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:QT_QPA_PLATFORM = 'windows'
           python -c "import subprocess; subprocess.run(['ssh.exe', '-V'], check=True, creationflags=subprocess.CREATE_NO_WINDOW)"

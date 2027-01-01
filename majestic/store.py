@@ -120,9 +120,10 @@ from .finance_admin import FinanceAdministration
 from .personnel import Personnel
 from .rank_catalog import RankCatalog
 from .publications import Publications
+from .private_requests import PrivateRequests
 
 
-class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data, StatisticsAdmin, FamilyHubData, FullStatisticsReset, DiscordRC7Data, FinanceAdministration, Personnel, Publications, RankCatalog, LeaveData, VoiceAuditData, CustomPanels):
+class Store(PrivateRequests, Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data, StatisticsAdmin, FamilyHubData, FullStatisticsReset, DiscordRC7Data, FinanceAdministration, Personnel, Publications, RankCatalog, LeaveData, VoiceAuditData, CustomPanels):
     def __init__(self, path):
         self.path = path
         self.migrate()
@@ -186,13 +187,52 @@ class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeat
                             break
             return settings | {"channels": channels}
 
+    def save_automation(self, guild, options, expected):
+        from zoneinfo import ZoneInfo
+        notifications = {"zone","intervals","private_reminders_enabled","test"}
+        events = {"auto_registration_close","registration_close_before","auto_finish_regular","auto_finish_capt"}
+        if (type(options) is not dict or type(expected) is not dict or options.keys() != expected.keys()
+                or set(options) not in (notifications, events, notifications | events)):
+            raise ValueError("Передайте полный раздел автоматизации.")
+        for key, value in options.items():
+            if key == "zone":
+                try:
+                    if not isinstance(value,str):
+                        raise ValueError()
+                    ZoneInfo(value)
+                except (ValueError,KeyError) as exc:
+                    raise ValueError("Проверьте часовой пояс IANA.") from exc
+            elif key == "intervals":
+                if (type(value) is not list or not 1 <= len(value) <= 20
+                        or any(type(n) is not int or not 0 <= n <= 10080 for n in value)
+                        or value != sorted(set(value),reverse=True)):
+                    raise ValueError("Проверьте интервалы уведомлений.")
+            elif key == "registration_close_before":
+                if type(value) is not int or not 0 <= value <= 1440:
+                    raise ValueError("Проверьте время закрытия регистрации.")
+            elif type(value) is not bool:
+                raise ValueError("Проверьте переключатели автоматизации.")
+        self._write_settings(guild, options, expected)
+        confirmed = self.settings(guild)
+        if any(confirmed.get(k) != v for k,v in options.items()):
+            raise ValueError("Запись не подтверждена. Перечитайте настройки.")
+        return {k:confirmed[k] for k in options}
+
     def update_settings(self, guild, **updates):
+        self._write_settings(guild, updates)
+
+    def _write_settings(self, guild, updates, expected=None):
         if "capt_rate" in updates:
             whole(updates["capt_rate"], 1_000_000_000, "Укажите целую ставку от 0 до 1 000 000 000.")
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT data FROM settings WHERE guild=?", (guild,)).fetchone()
-            data = (json.loads(row[0]) if row else {}) | updates
+            data = json.loads(row[0]) if row else {}
+            if expected is not None:
+                current = DEFAULTS | data
+                if any(current.get(k, False) != v for k,v in expected.items()):
+                    raise ValueError("Настройки уже изменились. Скопируйте свой ввод и перечитайте раздел.")
+            data.update(updates)
             db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (guild, json.dumps(data)))
             for kind in ("regular", "capt"):
                 if updates.get("auto_finish_" + kind) is False:

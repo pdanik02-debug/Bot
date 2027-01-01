@@ -23,7 +23,7 @@ async def reviewer(bot, interaction, owner):
         raise ValueError("Действие доступно руководству.")
 
 
-async def leave_menu(bot, interaction, *, owner=None):
+async def leave_menu(bot, interaction, *, owner=None, entry=None, authorize=None):
     guild, actor = scope(interaction)
     if owner is not None and actor != owner:
         raise ValueError("Откройте своё меню.")
@@ -36,6 +36,8 @@ async def leave_menu(bot, interaction, *, owner=None):
             raise ValueError("Откройте своё меню.")
 
         async def submit(sent, first, last, reason):
+            if authorize:
+                await authorize(sent)
             await check_family(bot, sent, (guild, actor), fresh=True)
             await bot.call("leave_submit", guild, actor, first, last, reason)
             await leave_menu(bot, sent, owner=actor)
@@ -46,6 +48,22 @@ async def leave_menu(bot, interaction, *, owner=None):
             ("Причина", "", 400, True),
         ], submit))
 
+    if entry == "leave_new":
+        return await request(interaction)
+    if entry == "leave_cancel":
+        pending = [row for row in rows if row["status"] == "pending"]
+        if not pending:
+            return await wizard_reply(interaction,"Нет заявок, ожидающих решения.")
+        for row in pending[:10]:
+            async def cancel(current, item=row):
+                if authorize:
+                    await authorize(current)
+                await check_family(bot, current, (guild, actor), fresh=True)
+                await bot.call("leave_action", guild, item["id"], actor, "cancel", item["revision"])
+                await leave_menu(bot, current, owner=actor)
+            add_button(view, f"Отменить №{row['id']}", cancel, discord.ButtonStyle.danger)
+        lines = [f"№{r['id']} · <t:{r['starts']}:d> — <t:{r['ends']-1}:d>" for r in pending[:10]]
+        return await wizard_reply(interaction, "Подтвердите отмену заявки\n" + "\n".join(lines), view)
     add_button(view, "Подать заявку", request)
 
     current_row = next((row for row in rows if row["status"] in ("active", "scheduled", "pending")), None)

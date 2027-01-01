@@ -13,6 +13,7 @@ from majestic.family_features import QUESTIONS
 from majestic.question_builder import QuestionBuilder
 from majestic.rc12_navigation import SECTIONS
 from majestic.store import Store
+from majestic.navigation import DESTINATIONS, PARENT
 from majestic.ui import GarpiWindow, PAGES
 from majestic.widgets import MultiChoice, PageDateTimeEdit
 
@@ -87,7 +88,7 @@ class RC12WorkspaceAcceptance(TestCase):
             for tab, target in tabs.items():
                 self.route(group, tab)
                 self.assertEqual(PAGES[window.stack.currentIndex()], target)
-                self.assertEqual(window.rc12_nav_items[group], window.nav.currentItem())
+                self.assertEqual(window.rc12_nav_items[PARENT[group,tab]], window.nav.currentItem())
                 self.assertIsNone(QApplication.activeModalWidget())
         for section, tab, expected in (
             ("Финансы", "Калькулятор", "Параметры выплаты"),
@@ -376,3 +377,62 @@ class RC12WorkspaceAcceptance(TestCase):
         self.assertFalse(self.window.preferences.value("window/remember",True,type=bool))
         self.assertTrue(self.window.preferences.value("rc12/sidebar_collapsed",False,type=bool))
         self.assertEqual(self.db.settings(11),before)
+
+    def test_v42_automation_conflict_preserves_form_and_database(self):
+        page = self.route("Автоматизация", "Напоминания")
+        intervals = next(w for w in page.findChildren(QLineEdit) if w.text()=="60, 30, 15, 5, 0")
+        intervals.setText("20, 10")
+        Store(self.db.path).update_settings(11,intervals=[25],unknown={"legacy":1})
+        self.click(self.window,"Сохранить настройки")
+        self.assertTrue(any("уже изменились" in w.text() for w in page.findChildren(QLabel)))
+        self.assertEqual(intervals.text(),"20, 10")
+        self.assertEqual(self.db.settings(11)["intervals"],[25])
+        self.assertTrue(any(a.changed() and not a.pending for a in self.window.rc12_form_guards))
+        self.assertEqual(self.db.settings(11)["unknown"],{"legacy":1})
+
+    def test_v42_automation_invalid_receipt_and_retry(self):
+        page = self.route("Автоматизация", "Напоминания")
+        intervals = next(w for w in page.findChildren(QLineEdit) if w.text()=="60, 30, 15, 5, 0")
+        intervals.setText("20, 10")
+        with patch.object(self.db,"save_automation",return_value=None):
+            self.click(self.window,"Сохранить настройки")
+        self.assertTrue(any("не подтвердил" in w.text() for w in page.findChildren(QLabel)))
+        self.db.update_settings(11,auto_finish_capt=True)
+        self.click(self.window,"Сохранить настройки")
+        current = Store(self.db.path).settings(11)
+        self.assertTrue(current["auto_finish_capt"])
+        self.assertEqual(current["intervals"],[20,10])
+        self.assertFalse(any(a.changed() or a.pending for a in self.window.rc12_form_guards))
+        for bad in ({"capt_rate": 1},{"test":True}):
+            with self.assertRaises(ValueError):
+                self.db.save_automation(11,bad,bad)
+
+    def test_v42_publish_requires_current_preview(self):
+        self.window.event_form({"title":"Проверка","channel":61,"roles":[30]})
+        editor = self.window.stack.currentWidget()
+        self.addCleanup(self.window.rc12_editor["timer"].stop)
+        def status(part):
+            texts=[w.text() for w in editor.findChildren(QLabel)]
+            self.assertTrue(any(part in t for t in texts),texts)
+        with patch.object(self.window,"network") as network:
+            self.click(self.window,"Опубликовать сбор")
+            status("Перед публикацией")
+            self.click(self.window,"Предпросмотр")
+            status("Предпросмотр проверен")
+            self.click(self.window,"Опубликовать сбор")
+            status("Discord отключён")
+            next(w for w in editor.findChildren(QLineEdit) if w.text()=="Проверка").setText("Изменён")
+            self.click(self.window,"Опубликовать сбор")
+            status("Перед публикацией")
+            network.assert_not_called()
+        self.assertFalse(self.db.event_cards(11))
+        self.window.rc12_editor=None
+
+    def test_v42_recruitment_panel_shortcut_keeps_offline_draft(self):
+        self.route("Рекрутинг","Заявки")
+        self.click(self.window,"Панель Discord")
+        self.assertEqual((self.window.rc12_section,self.window.rc12_tab),("Discord","Конструктор"))
+        page=self.window.stack.currentWidget()
+        self.assertIn("Заявки на вступление",[w.text() for w in page.findChildren(QLineEdit)])
+        self.click(page,"Сохранить черновик")
+        self.assertFalse(self.db.custom_panels(11))

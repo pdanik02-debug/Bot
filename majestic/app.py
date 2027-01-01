@@ -134,7 +134,12 @@ class Job(QThread):
             self.result.emit(self.task())
         except Exception as exc:
             log_traceback("Ошибка локальной операции" + (f" · {self.operation}" if self.operation else ""), exc)
-            self.error.emit(str(exc) if isinstance(exc, ValueError) else "Операция не выполнена. Откройте журнал работы.")
+            from .persistence import sqlite_message
+            if isinstance(exc, sqlite3.Error):
+                self.error.emit(sqlite_message(exc))
+            else:
+                self.error.emit(str(exc) if isinstance(exc, ValueError) else
+                                "Ошибка операции (%s). Результат не подтверждён." % type(exc).__name__)
 
 
 class Window(QMainWindow):
@@ -161,8 +166,16 @@ class Window(QMainWindow):
         else:
             registry.remove("MajesticFamilyControl")
         registry.sync()
-        if registry.status() != QSettings.Status.NoError:
-            QMessageBox.warning(self, SERVICE, "Не удалось изменить автозапуск Windows.")
+        # Read through Win32 independently of the QSettings process cache.
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+                actual = winreg.QueryValueEx(key, "MajesticFamilyControl")[0]
+        except FileNotFoundError:
+            actual = None
+        if (registry.status() != QSettings.Status.NoError
+                or actual != (subprocess.list2cmdline(command) if enabled else None)):
+            raise ValueError("Не удалось подтвердить автозапуск Windows. Проверьте права на запись в реестр.")
 
     def submit(self, task, done=lambda _: None, *, quiet=False, on_error=None, operation=""):
         if self.job is not None:
@@ -373,8 +386,8 @@ def configure_fonts(app):
 def migrate_data_directory(destination):
     """Take a consistent copy of the previous local database, keeping the original."""
     import shutil
-    import sqlite3
-    from tempfile import TemporaryDirectory
+    from contextlib import closing
+    from tempfile import TemporaryDirectory, mkdtemp
 
     if (destination / "majestic.sqlite3").exists():
         return
@@ -385,18 +398,25 @@ def migrate_data_directory(destination):
     destination.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination) as folder:
         staged = Path(folder) / "majestic.sqlite3"
-        incoming = sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)
-        outgoing = sqlite3.connect(staged)
-        try:
+        with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as incoming, \
+                closing(sqlite3.connect(staged)) as outgoing:
             incoming.backup(outgoing)
             if outgoing.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise ValueError("Не удалось проверить прежнюю базу данных.")
-        finally:
-            outgoing.close()
-            incoming.close()
-        os.replace(staged, destination / "majestic.sqlite3")
-    if (old / "backups").exists():
-        shutil.copytree(old / "backups", destination / "backups", dirs_exist_ok=True)
+        # Publish without replacing a database created by a concurrent first start.
+        try:
+            publish = os.rename if os.name == "nt" else os.link
+            publish(staged, destination / "majestic.sqlite3")
+        except FileExistsError:
+            return
+    if (old / "backups").is_dir():
+        backups = destination / "backups"
+        try:
+            backups.mkdir()
+        except FileExistsError:
+            # Keep SQLite files and their sidecars together, without merging sets.
+            backups = Path(mkdtemp(prefix="legacy-", dir=backups))
+        shutil.copytree(old / "backups", backups, dirs_exist_ok=True)
 
 
 def main():
@@ -475,15 +495,26 @@ def main():
     window.show()
     if smoke:
         from .rc12_navigation import SECTIONS
+        from .navigation import DESTINATIONS, PARENT
         from .telegram import Telegram
 
+        # Only the isolated smoke database is used here, never the user's profile.
+        from .persistence import save_preferences
+        preferences = QSettings(str(directory / "smoke.ini"), QSettings.Format.IniFormat)
+        save_preferences(preferences, {"tray":False}, {"tray":True})
+        if not preferences.value("tray",False,type=bool):
+            return 1
+        store.update_settings(1, zone="Asia/Tokyo")
+        if Store(directory / "majestic.sqlite3").settings(1)["zone"] != "Asia/Tokyo":
+            return 1
         routes=[(section,tab,target) for section,tabs in SECTIONS.items() for tab,target in tabs.items()]
         window.receive_inventory([dict(id=1,name="Cramer Smoke Test",owner_access=True,
                                        available=True,channels=[],roles=[],voice=[])])
 
         def check(index=0):
             if (not callable(Telegram) or window.stack.count()!=len(PAGES)
-                    or window.nav.count()!=len(SECTIONS)+3):
+                    or list(window.rc12_nav_items)!=list(DESTINATIONS)
+                    or len(DESTINATIONS)!=12 or len(routes)!=65):
                 app.exit(1)
                 return
             if index==len(routes):
@@ -499,7 +530,8 @@ def main():
                 return
             section,tab,target=routes[index]
             window.open_rc12_route(section,tab)
-            if window.stack.currentIndex()!=PAGES.index(target):
+            if (window.stack.currentIndex()!=PAGES.index(target)
+                    or window.nav.currentItem().data(Qt.ItemDataRole.UserRole)!=PARENT[section,tab]):
                 app.exit(1)
                 return
             QTimer.singleShot(50, lambda: check(index+1))

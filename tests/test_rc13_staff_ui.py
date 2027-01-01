@@ -49,3 +49,41 @@ class StaffUiTests(TestCase):
         window.request.assert_not_called()
         window.close()
         app.processEvents()
+
+    def test_signout_forgets_private_search(self):
+        app = QApplication.instance() or QApplication([])
+        window = StaffWindow()
+        self.addCleanup(window.close)
+        window.search.setText("Личное дело")
+        window.sign_out(send=False)
+        self.assertEqual(window.search.text(), "")
+
+    def test_invalid_session_reply_resets_login_without_network(self):
+        app = QApplication.instance() or QApplication([])
+        window = StaffWindow()
+        self.addCleanup(window.close)
+        window.origin = staff_origin("https://staff.example")
+        window.http = Mock()
+        reply = window.http.post.return_value
+        reply.attribute.return_value = 200
+        import time
+        for body in (b"null", b"[]", b"{}", b'{"token":""}', b"broken"):
+            with self.subTest(body=body):
+                window.attempt = dict(key="fixture",state="state",until=time.monotonic()+10)
+                window.update_state()
+                reply.readAll.return_value = body
+                window.poll()
+                reply.finished.connect.call_args.args[0]()
+                self.assertIsNone(window.attempt)
+                self.assertFalse(window.login.isHidden())
+                self.assertIn("Некорректный",window.status.text())
+                self.assertFalse(window.token)
+
+    def test_invalid_guild_list_does_not_disable_future_signals(self):
+        app = QApplication.instance() or QApplication([])
+        window = StaffWindow()
+        self.addCleanup(window.close)
+        with self.assertRaises((ValueError,KeyError)):
+            window.load_guilds([{"id":"17", "name":"Valid"}, {"name":"Missing ID"}])
+        self.assertFalse(window.guild.signalsBlocked())
+        self.assertEqual(window.guild.count(),0)

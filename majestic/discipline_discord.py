@@ -58,7 +58,7 @@ def decimal_entry(text, label):
     return int(text)
 
 
-async def my_sanctions(bot, interaction, scope, *, history=False, offset=0):
+async def my_sanctions(bot, interaction, scope, *, history=False, offset=0, appealing=False):
     await check_family(bot, interaction, scope)
     await bot.call("sanctions_expire", scope[0])
     records = await bot.call("sanctions", *scope, active=not history, offset=offset)
@@ -75,9 +75,9 @@ async def my_sanctions(bot, interaction, scope, *, history=False, offset=0):
         await personal_profile(bot, current, scope)
 
     async def turn(current, position):
-        await my_sanctions(bot, current, scope, history=history, offset=position)
+        await my_sanctions(bot, current, scope, history=history, offset=position, appealing=appealing)
 
-    add_picker(view, "Открыть взыскание", records[:8], lambda row: f"{row['terms']['title']} · {CASE_STATUS[row['state']]}", select)
+    add_picker(view, "Выбрать дело для апелляции" if appealing else "Открыть взыскание", records[:8], lambda row: f"{row['terms']['title']} · {CASE_STATUS[row['state']]}", select)
     paging(view, offset, len(records)>8, turn)
     show_button(view, "Активные" if history else "История", change, row=2)
     show_button(view, "Назад", back, row=2)
@@ -85,6 +85,8 @@ async def my_sanctions(bot, interaction, scope, *, history=False, offset=0):
         f"• {row['terms']['title']} · {CASE_STATUS[row['state']]} · <t:{row['stamp']}:d>" for row in records[:8])
     if not records:
         description = "История пуста." if history else "Активных взысканий нет."
+    if appealing and records:
+        description = "Откройте дело. Если доступно обжалование, выберите подачу апелляции.\n" + description
     await wizard_reply(interaction, None, view, embed=embed("МОИ ВЗЫСКАНИЯ", description))
 
 

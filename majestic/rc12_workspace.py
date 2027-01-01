@@ -59,6 +59,7 @@ class WorkArea(QWidget):
         self.settings_action = None
         self.shared_actions = False
         self.disposed = False
+        self.pending = False
         layout.addWidget(self)
         if title:
             from .ui import label

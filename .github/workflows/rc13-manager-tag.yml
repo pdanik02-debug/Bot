@@ -1,7 +1,7 @@
 name: RC13 Server Manager validation
 on:
   push:
-    branches: [rc13.1-manager-tag-validation]
+    branches: [rc13.1-manager-tag-validation, fix/cramer-staging-tags]
 permissions:
   contents: read
 jobs:
@@ -19,8 +19,8 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python -m unittest discover -s tests -p test_41_manager.py -v
       - name: Build Manager EXE
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --collect-data tzdata run_manager.py
-      - name: Check published RC13 through packaged Windows Manager
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --add-data "majestic/assets/cramer.ico:majestic/assets" --add-data "scripts/manager_helper.py:scripts" --add-data "scripts/manager_inspect.py:scripts" --add-data "scripts/manager_replace.py:scripts" --collect-data tzdata run_manager.py
+      - name: Check published RC13.1 through packaged Windows Manager
         shell: pwsh
         run: |
           $env:QT_QPA_PLATFORM = 'windows'
@@ -74,22 +74,38 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sudo useradd --system --no-create-home --shell /usr/sbin/nologin cramer-stage
-          sudo install -d -m 0755 /opt/cramer-tag-lab
-          sudo python3 -m venv /opt/cramer-tag-lab/runtime-venv
-          sudo /opt/cramer-tag-lab/runtime-venv/bin/pip install -r deploy/ubuntu/requirements.txt
-      - name: Stage the live release using the helper RPC validator
+          sudo install -d -m 0755 /opt/cramer
+          sudo install -d -m 0700 /var/lib/cramer /etc/cramer
+          sudo python3 -m venv /opt/cramer/runtime-venv
+          sudo /opt/cramer/runtime-venv/bin/pip install -r deploy/ubuntu/requirements.txt
+          sudo install -o root -g root -m 0755 scripts/manager_helper.py /usr/local/sbin/cramer-manager
+          sudo install -o root -g root -m 0644 scripts/server_backup.py /usr/local/sbin/server_backup.py
+      - name: Stage published RC13.1 via installed helper on disposable runner
         run: |
-          sudo /opt/cramer-tag-lab/runtime-venv/bin/python - <<'PY'
+          set -euo pipefail
+          echo '{"protocol":1,"operation":"stage","arguments":{"tag":"v4.1.0-rc.13.1"}}' |
+            sudo -n /usr/local/sbin/cramer-manager > staging.json
+          python3 - <<'PY'
+          import json
           from pathlib import Path
-          from scripts.manager_helper import Manager, arguments
-          root = Path("/opt/cramer-tag-lab")
-          state, config = root/"state", root/"config"
-          state.mkdir(mode=0o700)
-          config.mkdir(mode=0o700)
-          tag = "v4.1.0-rc.13.1"
-          operation, values = arguments({"protocol":1,"operation":"stage","arguments":{"tag":tag}})
-          result = getattr(Manager(root,state,config,root/"manager"), operation)(**values)
-          assert result["tag"] == tag and result["staging"] == "PASS"
-          assert not (state/"main.sqlite3").exists()
-          print(result)
+          report = json.loads(Path("staging.json").read_text())
+          if "error" in report:
+              raise SystemExit("::error::" + report["error"])
+          result = report["result"]
+          assert result["tag"] == "v4.1.0-rc.13.1" and result["staging"] == "PASS"
+          assert result["schema"] == 19
+          assert result["checks"] == ["backup_restore", "local_https", "rc12_migration", "rc12_restore"]
+          print("::notice::" + json.dumps(result))
           PY
+          sudo test ! -e /var/lib/cramer/main.sqlite3
+          sudo test ! -e /opt/cramer/current
+          sha256sum scripts/manager_helper.py scripts/server_backup.py > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RC13-TEST-helper
+          path: |
+            scripts/manager_helper.py
+            scripts/server_backup.py
+            staging.json
+            SHA256SUMS.txt
+          if-no-files-found: error

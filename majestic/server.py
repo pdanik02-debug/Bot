@@ -11,6 +11,7 @@ import shutil
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import ssl
 import time
 
@@ -159,6 +160,9 @@ class Server(DiscordDesktopActions):
             return web.json_response(pack(value))
         except ValueError as error:
             return web.json_response(pack({"error": str(error)}), status=409)
+        except sqlite3.Error as error:
+            from .persistence import sqlite_message
+            return web.json_response(pack({"error": sqlite_message(error)}), status=409)
         except (TypeError, KeyError):
             return web.json_response(pack({"error": "Неверные параметры запроса."}), status=409)
         except Exception as error:

@@ -15,6 +15,7 @@ from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication, QWidget
 
 from majestic.store import Store
+from majestic.rc12_navigation import SECTIONS
 from majestic.ui import GarpiWindow, PAGES
 
 
@@ -40,17 +41,18 @@ def run(root):
             store.transition(number, "completed")
     window = GarpiWindow(store, root, smoke=True)
     window.timer.stop()
-    window.receive_inventory([dict(id=100,name="Тестовый сервер",channels=[],voice=[],roles=[])])
+    window.receive_inventory([dict(id=100,name="Тестовый сервер",owner_access=True,available=True,channels=[],voice=[],roles=[])])
     window.resize(1280, 820)
     window.show()
     samples, timings = [], []
+    routes = [(s,t,p) for s,tabs in SECTIONS.items() for t,p in tabs.items()]
     for turn in range(12):
-        for index, page in enumerate(PAGES):
+        for section, tab, page in routes:
             before = time.perf_counter()
-            window.go(page)
+            window.open_rc12_route(section, tab)
             app.processEvents()
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-            assert window.stack.currentIndex() == index
+            assert window.stack.currentIndex() == PAGES.index(page), (section,tab)
             timings.append((time.perf_counter()-before)*1000)
         gc.collect()
         if turn in (2, 5, 11):
@@ -58,7 +60,7 @@ def run(root):
                             "widgets": len(window.findChildren(QWidget))})
     window.hide()
     assert samples[0]["widgets"] == samples[-1]["widgets"]
-    return {"pages": len(PAGES), "navigation_actions": len(timings), "median_ms": round(statistics.median(timings), 2),
+    return {"routes": len(routes), "navigation_actions": len(timings), "median_ms": round(statistics.median(timings), 2),
             "max_ms": round(max(timings), 2), "samples": samples}
 
 

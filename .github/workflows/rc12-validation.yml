@@ -72,7 +72,7 @@ jobs:
             throw 'Приложение не завершило дымовой запуск'
           }
           if ($process.ExitCode -ne 0) { throw "EXE вернул $($process.ExitCode)" }
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --collect-data tzdata run_manager.py
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name CramerServerManager --icon majestic/assets/cramer.ico --add-data "scripts/manager_helper.py:scripts" --add-data "scripts/manager_inspect.py:scripts" --add-data "scripts/manager_replace.py:scripts" --collect-data tzdata run_manager.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ssh.exe -V
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

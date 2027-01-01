@@ -1,5 +1,4 @@
 """Separate Windows UI for maintenance over the Server Manager SSH protocol."""
-from datetime import datetime
 import logging
 from logging.handlers import RotatingFileHandler
 from time import perf_counter, time
@@ -18,8 +17,11 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFormLayout, QGridLayo
     QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QHeaderView)
 
 from .app import Job, configure_fonts
+from . import journal
 from .latency import network_sample
-from .manager_protocol import ManagerConnection
+from .manager_protocol import ManagerConnection, ssh_arguments
+from .maintenance_ui import Maintenance
+from .maintenance import record_event
 from .server_api import VERSION
 from .ui import STYLE, frame, label
 from .widgets import ChoiceBox
@@ -49,7 +51,7 @@ class ManagerWindow(QMainWindow):
         self.nav.setStyleSheet("#managerNavigation::item {padding: 9px 8px;} "
                                "#managerNavigation::item:selected {background: #3e2430; color: #ff7487;}")
         self.nav.setFixedWidth(175)
-        names=("Обзор","Обновления","Резервные копии","Откат","Диагностика","Журналы")
+        names=("Обзор","Обновления","Резервные копии","Откат","Диагностика","Журналы","Обслуживание")
         self.nav.addItems(names)
         side.addWidget(self.nav)
         body=QVBoxLayout()
@@ -62,7 +64,8 @@ class ManagerWindow(QMainWindow):
         self.port.setMaximumWidth(75)
         bar.addWidget(self.target,1)
         bar.addWidget(self.port)
-        bar.addWidget(self.button("Обновить обзор", self.overview, True))
+        self.overview_button=self.button("Обновить обзор", self.overview, True)
+        bar.addWidget(self.overview_button)
         self.profiles=ChoiceBox()
         self.profiles.setAccessibleName("Сохранённые профили SSH")
         self.profiles.activated.connect(self.select_profile)
@@ -77,7 +80,7 @@ class ManagerWindow(QMainWindow):
         for name in names:
             widget=QWidget()
             column=QVBoxLayout(widget)
-            column.addWidget(QLabel(name,objectName="title"))
+            column.addWidget(QLabel("Диагностика и обслуживание сервера" if name=="Обслуживание" else name,objectName="title"))
             self.stack.addWidget(widget)
             self.pages[name]=column
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
@@ -153,8 +156,24 @@ class ManagerWindow(QMainWindow):
         filters.addRow("Последние минуты",self.minutes)
         filters.addRow("Уровень 0–7 (7 · все)",self.level)
         logs.addLayout(filters)
-        self.add_buttons(logs,("Загрузить журнал",self.logs))
+        self.load_logs, self.retry_logs = self.add_buttons(logs,("Загрузить журнал",self.logs),("Повторить",self.logs))
         self.log_table=self.table(logs,("Время","Уровень","Событие"))
+        self.log_table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.ResizeToContents)
+        self.log_table.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.ResizeToContents)
+        self.log_empty = QLabel()
+        self.log_empty.setTextFormat(Qt.TextFormat.PlainText)
+        self.log_empty.setWordWrap(True)
+        self.log_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logs.addWidget(self.log_empty,1)
+        self.log_details = QTextEdit(readOnly=True)
+        self.log_details.setMaximumHeight(145)
+        logs.addWidget(self.log_details)
+        self.copy_logs = self.button("Копировать подробности ошибки",self.copy_log_error)
+        logs.addWidget(self.copy_logs)
+        self.reset_log_view()
+        self.target.textChanged.connect(self.reset_log_view)
+        self.port.textChanged.connect(self.reset_log_view)
+        self.maintenance = Maintenance(self,self.pages["Обслуживание"])
         self.target.textEdited.connect(self.invalidate_profile)
         self.port.textEdited.connect(self.invalidate_profile)
         self.tag.textEdited.connect(self.invalidate_release)
@@ -164,6 +183,8 @@ class ManagerWindow(QMainWindow):
         self.timer=QTimer(self,interval=45000)
         self.timer.timeout.connect(self.auto_refresh)
         if auto_connect:
+            if self.maintenance.host.text().startswith("root@"):
+                self.nav.setCurrentRow(6)
             self.timer.start()
             QTimer.singleShot(0,self.auto_refresh)
 
@@ -224,16 +245,23 @@ class ManagerWindow(QMainWindow):
     def auto_refresh(self):
         if not self.auto_connect or self.job or not self.target.text().strip() or "--smoke-test" in sys.argv:
             return
+        if self.nav.currentRow()==6:
+            return
         if self.nav.currentRow()==2:
             self.backups()
         elif self.nav.currentRow()==4:
             self.diagnostics()
         elif self.nav.currentRow()==5:
-            self.logs()
+            if not self.log_failed:
+                self.logs()
         else:
             self.overview()
 
     def tab_refresh(self,index):
+        for widget in (self.target,self.port,self.overview_button,self.profiles):
+            widget.setVisible(index!=6)
+        if index==6:
+            self.status.setText("Административный профиль · подтверждение требуется для каждого изменения.")
         if index in (0,2,4,5):
             self.auto_refresh()
 
@@ -308,7 +336,18 @@ class ManagerWindow(QMainWindow):
         self.target.setEnabled(False)
         self.port.setEnabled(False)
         self.profiles.setEnabled(False)
-        job=self.job=Job(lambda:perform(connection,target,port),name)
+        self.maintenance.lock(True)
+        def execute():
+            if name!="Создание копии":
+                return perform(connection,target,port)
+            try:
+                result = perform(connection,target,port)
+            except Exception:
+                record_event(target,port,"backup",False)
+                raise
+            record_event(target,port,"backup",True)
+            return result
+        job=self.job=Job(execute,name)
         self.done_callback=done
         job.result.connect(self.complete, Qt.ConnectionType.QueuedConnection)
         job.error.connect(self.status.setText, Qt.ConnectionType.QueuedConnection)
@@ -333,6 +372,10 @@ class ManagerWindow(QMainWindow):
         self.target.setEnabled(True)
         self.port.setEnabled(True)
         self.profiles.setEnabled(True)
+        self.maintenance.lock(False)
+        self.copy_logs.setEnabled(self.log_failed)
+        self.minutes.setEnabled(True)
+        self.level.setEnabled(True)
         self.backup_controls()
 
     def closeEvent(self,event):
@@ -344,17 +387,33 @@ class ManagerWindow(QMainWindow):
             event.accept()
 
     def request(self, operation, message, done, *, failed=None, **kwargs):
-        def run(peer,*_):
+        def run(peer,target,port):
             started=perf_counter()
             outcome="PASS"
             try:
-                return peer.request(operation,**kwargs)
+                result = peer.request(operation,**kwargs)
+                if operation=="logs":
+                    return journal.rows(result)
+                return result
             except Exception as error:
                 outcome=type(error).__name__
+                if operation=="stage" and str(error)=="Некорректное значение поля «tag».":
+                    outcome="tag_rejected"
+                if operation=="logs" and not isinstance(error,journal.JournalError):
+                    raise journal.JournalError(f"LOG_CLIENT · {type(error).__name__} при чтении журнала. "
+                                               "Проверьте совместимость клиента и помощника.") from None
                 raise
             finally:
-                logging.getLogger("cramer.manager").info("%s · %s · %.0f мс",
-                    operation,outcome,(perf_counter()-started)*1000)
+                if operation=="logs":
+                    self.log_context.extend(getattr(peer,"log_details",[]))
+                try:
+                    record_event(target,port,"tag_rejected" if outcome=="tag_rejected" else operation,outcome=="PASS")
+                    logging.getLogger("cramer.manager").info("%s · %s · %.0f мс",
+                        operation,outcome,(perf_counter()-started)*1000)
+                except Exception as audit_error:
+                    # A failed audit sink must never replace the transport result.
+                    if operation=="logs":
+                        self.log_context.append(f"Локальный аудит недоступен · {type(audit_error).__name__}")
         self.task(message,run,done,failed=failed)
 
 
@@ -466,7 +525,8 @@ class ManagerWindow(QMainWindow):
         def failed(message):
             if tag == self.tag.text().strip():
                 if message == "Некорректное значение поля «tag».":
-                    message += " Проверьте версию /usr/local/sbin/cramer-manager на TEST: помощник должен поддерживать RC с дополнительным номером."
+                    message += (f" Сервер отклонил проверенный тег {tag}. Проверьте и обновите "
+                                "/usr/local/sbin/cramer-manager на TEST отдельно от приложения.")
                 self.update_checks["Staging"] = "FAIL"
                 self.paint_checks()
                 self.update_plan.setPlainText(message)
@@ -584,10 +644,12 @@ class ManagerWindow(QMainWindow):
             return
         requested=self.target.text().strip(),self.port.text()
         def show(item):
+            if item.get("tag") != tag or item.get("mode") != mode:
+                self.status.setText("План сервера не соответствует запросу.")
+                return
             self.last_plan=(item,requested)
             if mode=="activate":
                 self.update_checks["Копия и восстановление"]=item["backup"]["restore"]
-                self.update_checks["Staging"]="PASS"
                 self.paint_checks()
             output=self.update_plan if mode=="activate" else self.plan_text
             output.setPlainText(f"{item['current']} → {item['tag']}\n"
@@ -642,16 +704,78 @@ class ManagerWindow(QMainWindow):
             self.rows(self.diagnosis,rows)
         self.task("Диагностика",measure,show)
 
+    def reset_log_view(self,*_):
+        self.log_failed = False
+        self.log_context = []
+        self.copy_logs.setEnabled(False)
+        self.log_table.setRowCount(0)
+        self.log_table.hide()
+        self.log_empty.setStyleSheet("")
+        self.log_empty.setText("Выберите период и загрузите журнал cramer.service.")
+        self.log_empty.show()
+        self.log_details.setPlainText("Журнал cramer.service читается от имени выбранного оператора через logs. "
+                                      "Нажмите «Загрузить журнал».")
+
+    def copy_log_error(self):
+        if self.log_failed:
+            QApplication.clipboard().setText(self.log_details.toPlainText())
+            self.status.setText("Подробности скопированы. Содержимое ключей и исходный вывод SSH исключены.")
+
+    def log_result(self, message, failed=False):
+        self.log_failed = failed
+        self.copy_logs.setEnabled(failed and not self.job)
+        empty = not self.log_table.rowCount()
+        self.log_table.setVisible(not empty)
+        self.log_empty.setVisible(empty)
+        self.log_empty.setStyleSheet("color: #ff8799; font-weight: 600;" if failed else "")
+        self.log_empty.setText(message)
+        self.log_details.setPlainText("\n".join([message,*self.log_context]))
+        self.status.setText(message)
+
     def logs(self):
+        if self.job:
+            return
+        self.reset_log_view()
         try:
             minutes,level=int(self.minutes.text()),int(self.level.text())
+            if not 1<=minutes<=10080 or not 0<=level<=7:
+                raise ValueError
         except ValueError:
-            self.status.setText("Укажите время и уровень целыми числами.")
+            self.log_result("FILTER · Укажите период от 1 до 10080 минут и уровень от 0 до 7.",True)
             return
-        self.request("logs","Журнал systemd",
-            lambda items:self.rows(self.log_table,[(datetime.fromtimestamp(row["timestamp"]).strftime("%d.%m.%Y %H:%M:%S"),
-                  row["level"], ("Серверный помощник не передал текст события" if row["message"] == "Текст скрыт"
-                                 else row["message"])) for row in items]),minutes=minutes,level=level)
+        try:
+            target,port=self.destination()
+        except ValueError:
+            self.log_result("SSH_PORT · Укажите числовой порт SSH от 1 до 65535.",True)
+            return
+        if target.startswith("root@"):
+            self.log_result("SSH_PROFILE · Для «Журналов» нужен профиль оператора. "
+                            "Для root используйте «Обслуживание» → «Журналы». Пользователь не изменён.",True)
+            return
+        try:
+            ssh_arguments(target,port)
+        except ValueError as exc:
+            self.log_result("SSH_PROFILE · "+str(exc),True)
+            return
+        self.log_context = journal.local_details(target,port,minutes,level)
+        self.log_result("Загрузка событий cramer.service…")
+
+        def show(rows):
+            try:
+                self.rows(self.log_table,rows)
+                self.log_table.resizeRowsToContents()
+            except Exception as exc:
+                self.log_result(f"LOG_DISPLAY · {type(exc).__name__} при отображении событий.",True)
+                return
+            self.log_result(f"Получено событий · {len(rows)}. Операция logs доступна." if rows else
+                            "Журнал прочитан. За выбранный период нет событий этого уровня. "
+                            "Увеличьте период или выберите уровень 7.")
+
+        self.request("logs","Журнал systemd",show,minutes=minutes,level=level,
+                     failed=lambda message:self.log_result(message,True))
+        if self.job:
+            self.minutes.setEnabled(False)
+            self.level.setEnabled(False)
 
 
 def main():
@@ -661,7 +785,10 @@ def main():
     app.setApplicationName("CramerServerManager")
     patch_smoke = "--smoke-test-release-rc131" in sys.argv
     release_smoke = patch_smoke or "--smoke-test-release" in sys.argv
-    smoke = release_smoke or "--smoke-test" in sys.argv
+    maintenance_smoke = "--smoke-test-maintenance" in sys.argv
+    journal_smoke = "--smoke-test-journal" in sys.argv
+    plan_smoke = "--smoke-test-plan" in sys.argv
+    smoke = plan_smoke or journal_smoke or maintenance_smoke or release_smoke or "--smoke-test" in sys.argv
     if not smoke:
         directory=Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
         try:
@@ -675,7 +802,34 @@ def main():
             pass
     window=ManagerWindow(auto_connect=not smoke)
     window.show()
-    if release_smoke:
+    if plan_smoke:
+        from scripts.plan_smoke import check
+        return check(app,window)
+    if journal_smoke:
+        window.nav.setCurrentRow(5)
+        window.target.setText("root@lab.example")
+        window.load_logs.click()
+        if "SSH_PROFILE" not in window.log_details.toPlainText() or not window.copy_logs.isEnabled():
+            return 1
+        window.minutes.setText("0")
+        window.retry_logs.click()
+        if not window.log_empty.isVisible() or "FILTER" not in window.log_empty.text():
+            return 1
+        QTimer.singleShot(250,app.quit)
+    elif maintenance_smoke:
+        from .maintenance import ROOT, candidate
+        window.nav.setCurrentRow(6)
+        candidate()
+        inspect = (ROOT/"manager_inspect.py").read_text(encoding="utf8")
+        replace = (ROOT/"manager_replace.py").read_text(encoding="utf8")
+        compile(inspect+"\n"+replace,"maintenance","exec")
+        window.maintenance.host.clear()
+        window.maintenance.start()
+        view = window.maintenance
+        if not view.report or view.report[0][1]!="FAIL" or view.install.isEnabled() or view.undo.isEnabled():
+            return 1
+        QTimer.singleShot(250,app.quit)
+    elif release_smoke:
         window.tag.setText("v4.1.0-rc.13.1" if patch_smoke else "v4.1.0-rc.13")
 
         def forbid_ssh(*_):
