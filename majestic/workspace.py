@@ -538,13 +538,19 @@ class WorkspaceData:
             return dict(db.execute("SELECT page,message FROM event_pages WHERE event=?", (event,)))
 
     def templates(self, guild):
+        with self.db() as db:
+            db.execute("BEGIN")
+            return self._templates(db, guild)
+
+    @staticmethod
+    def _templates(db, guild):
         defaults = {name: {"title": name, "kind": name, "place": "Штаб", "capacity": slots,
                            "event_type": "capt" if name == "Капт" else "regular"}
                     for name, slots in STANDARD_TEMPLATES.items()}
-        with self.db() as db:
-            for row in db.execute("SELECT name FROM template_tombstones WHERE guild=?", (guild,)):
-                defaults.pop(row[0], None)
-        return defaults | self.template(guild)
+        for row in db.execute("SELECT name FROM template_tombstones WHERE guild=?", (guild,)):
+            defaults.pop(row[0], None)
+        return defaults | {row["name"]: json.loads(row["data"]) for row in db.execute(
+            "SELECT name,data FROM templates WHERE guild=?", (guild,))}
 
     def owner_id(self):
         with self.db() as db:
@@ -557,9 +563,23 @@ class WorkspaceData:
         with self.db() as db:
             db.execute("INSERT OR REPLACE INTO system_owner VALUES(1,?)", (member,))
 
-    def edit_template(self, guild, name, data=None, *, previous=None, delete=False):
+    def edit_template(self, guild, name, data=None, *, previous=None, delete=False,
+                      expected=None, create_only=False):
+        if not isinstance(name, str) or not name.strip() or len(name) > 80:
+            raise ValueError("Укажите название шаблона до 80 символов.")
+        if (not delete and not isinstance(data, dict)) or (delete and (previous or create_only)):
+            raise ValueError("Проверьте действие с шаблоном.")
+        encoded = None if delete else json.dumps(data)
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            current = self._templates(db, guild)
+            source = previous or name
+            if previous and source not in current:
+                raise ValueError("Исходный шаблон удалён или переименован. Обновите список.")
+            if expected is not None and current.get(source) != expected:
+                raise ValueError("Шаблон уже изменён. Сравните изменения перед сохранением.")
+            if (create_only or (previous and previous != name)) and name in current:
+                raise ValueError("Это название уже занято. Укажите другое название шаблона.")
             if previous and previous != name:
                 db.execute("DELETE FROM templates WHERE guild=? AND name=?", (guild,previous))
                 db.execute("INSERT OR IGNORE INTO template_tombstones VALUES(?,?)", (guild,previous))
@@ -567,5 +587,9 @@ class WorkspaceData:
                 db.execute("DELETE FROM templates WHERE guild=? AND name=?", (guild,name))
                 db.execute("INSERT OR IGNORE INTO template_tombstones VALUES(?,?)", (guild,name))
             elif data is not None:
-                db.execute("INSERT OR REPLACE INTO templates VALUES(?,?,?)", (guild,name,json.dumps(data)))
+                db.execute("INSERT OR REPLACE INTO templates VALUES(?,?,?)", (guild,name,encoded))
                 db.execute("DELETE FROM template_tombstones WHERE guild=? AND name=?", (guild,name))
+        saved = self.templates(guild)
+        if ((delete and name in saved) or (not delete and saved.get(name) != json.loads(encoded))
+                or (previous and previous != name and previous in saved)):
+            raise ValueError("Не удалось подтвердить результат. Проверьте список шаблонов.")

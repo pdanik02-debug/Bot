@@ -1,5 +1,6 @@
 """Windows connection settings and a server-backed application store."""
 import asyncio
+import sqlite3
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -272,17 +273,23 @@ class RemoteDesktop:
     def read_for_dialog(self, method, args, kwargs, done):
         self.load_dialog_data(lambda:getattr(self.store,method)(*args,**kwargs),done)
 
-    def store_write(self, task, done):
+    def store_write(self, task, done, *, on_error=None):
+        fail = on_error or self.warn
         if isinstance(self.store, RemoteStore):
+            if self.job is not None:
+                return fail("Дождитесь завершения текущей операции.")
             def finished(result):
                 self.store.invalidate()
                 done(result)
-            self.submit(task, finished, operation="Сохранение на VPS")
+            self.submit(task, finished, operation="Сохранение на VPS", on_error=on_error)
         else:
             try:
                 result = task()
-            except (ValueError,OSError) as error:
-                return self.warn(error)
+            except sqlite3.Error as error:
+                from .persistence import sqlite_message
+                return fail(sqlite_message(error))
+            except (ValueError, OSError) as error:
+                return fail(str(error))
             done(result)
 
     def latency_target(self):

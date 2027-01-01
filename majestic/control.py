@@ -874,7 +874,7 @@ def register_control(bot):
             data = (await bot.call("templates", guild)).get(источник)
             if data is None:
                 raise ValueError("Укажите существующий шаблон-источник.")
-            await bot.call("edit_template", guild, название, data)
+            await bot.call("edit_template", guild, название, data, create_only=True)
             await reply(interaction, "Шаблон скопирован.")
         else:
             async def commit(confirmed):

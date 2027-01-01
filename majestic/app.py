@@ -134,7 +134,12 @@ class Job(QThread):
             self.result.emit(self.task())
         except Exception as exc:
             log_traceback("Ошибка локальной операции" + (f" · {self.operation}" if self.operation else ""), exc)
-            self.error.emit(str(exc) if isinstance(exc, ValueError) else "Операция не выполнена. Откройте журнал работы.")
+            from .persistence import sqlite_message
+            if isinstance(exc, sqlite3.Error):
+                self.error.emit(sqlite_message(exc))
+            else:
+                self.error.emit(str(exc) if isinstance(exc, ValueError) else
+                                "Ошибка операции (%s). Результат не подтверждён." % type(exc).__name__)
 
 
 class Window(QMainWindow):
@@ -161,8 +166,16 @@ class Window(QMainWindow):
         else:
             registry.remove("MajesticFamilyControl")
         registry.sync()
-        if registry.status() != QSettings.Status.NoError:
-            QMessageBox.warning(self, SERVICE, "Не удалось изменить автозапуск Windows.")
+        # Read through Win32 independently of the QSettings process cache.
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+                actual = winreg.QueryValueEx(key, "MajesticFamilyControl")[0]
+        except FileNotFoundError:
+            actual = None
+        if (registry.status() != QSettings.Status.NoError
+                or actual != (subprocess.list2cmdline(command) if enabled else None)):
+            raise ValueError("Не удалось подтвердить автозапуск Windows. Проверьте права на запись в реестр.")
 
     def submit(self, task, done=lambda _: None, *, quiet=False, on_error=None, operation=""):
         if self.job is not None:

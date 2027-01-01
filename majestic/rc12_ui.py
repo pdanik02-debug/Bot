@@ -156,13 +156,21 @@ class RC12Pages:
             "Операции с данными","Приложение RC12","Анкета и панель","Профиль бота",
             "Доступ к финансам","Дисциплина и апелляции"))
 
-    def rc12_request(self,capability,invoke,done,status=None):
+    def rc12_request(self,capability,invoke,done,status=None,*,on_error=None):
+        from shiboken6 import isValid
         guild=self.current_guild()
         def fail(error):
+            if self.current_guild() != guild or (status is not None and not isValid(status)):
+                return
+            if on_error is not None:
+                on_error(error)
+                return
             if status is not None:
                 status.setText(error)
             else:
                 self.warn(error)
+        if self.job is not None and on_error is not None:
+            return fail("Дождитесь завершения текущей операции.")
         if not guild:
             return fail("Выберите Discord-сервер.")
         if not self.owner_access():
@@ -170,9 +178,9 @@ class RC12Pages:
         if getattr(self,"remote_connection",None):
             capabilities=getattr(self,"remote_capabilities",None)
             if capability and capabilities is not None and capability not in capabilities:
-                return fail("Функция требует Cramer Helper Server 4.1.0-rc.12. Черновик сохранён.")
+                return fail("Обновите сервер для поддержки этой операции. Изменения не отправлены.")
         elif not self.worker or not self.worker.loop or not self.worker.bot:
-            return fail("Подключите Discord. Черновик сохранён.")
+            return fail("Подключите Discord. Изменения не отправлены.")
         def applied(result):
             if self.current_guild()==guild:
                 done(result)
@@ -973,6 +981,9 @@ class RC12Pages:
 
     def rc12_leave_form(self,destination=None):
         self.rc12_form_guards=[area for area in self.rc12_form_guards if area.active]
+        if any(area.pending for area in self.rc12_form_guards):
+            self.statusBar().showMessage("Дождитесь подтверждения операции.", 5000)
+            return False
         area=next((area for area in self.rc12_form_guards if area.changed and area.changed()),None)
         catalog=self.rc12_catalog_session
         rank_routes={("Роли и права","Ранги"):"Ранги",("Правила семьи","Повышения"):"Требования"}
@@ -1009,7 +1020,10 @@ class RC12Pages:
             return
         tab=tab or next(iter(SECTIONS[section]))
         target=SECTIONS[section][tab]
-        if (section,tab)!=(getattr(self,"rc12_section",None),getattr(self,"rc12_tab",None)) and not self.rc12_leave_form((section,tab)):
+        if (section,tab) == (getattr(self,"rc12_section",None),getattr(self,"rc12_tab",None)):
+            if any(host.active and (host.pending or (host.changed and host.changed())) for host in self.rc12_form_guards):
+                return
+        elif not self.rc12_leave_form((section,tab)):
             with QSignalBlocker(self.nav), QSignalBlocker(self.rc12_tabbar):
                 self.nav.setCurrentItem(self.rc12_nav_items[self.rc12_section])
                 old_tabs=list(SECTIONS[self.rc12_section])
@@ -1320,16 +1334,25 @@ class RC12Pages:
                 appearance.addWidget(remember)
                 appearance.addWidget(compact)
                 navigation.addWidget(self.button("Сбросить вид",lambda:(compact.setChecked(False),remember.setChecked(True))))
+                status = note("")
+                appearance.addWidget(status)
+                def fields():
+                    return {"window/remember": remember.isChecked(), "rc12/sidebar_collapsed": compact.isChecked()}
+                baseline = fields()
                 def changed():
-                    return (remember.isChecked()!=self.preferences.value("window/remember",True,type=bool)
-                            or compact.isChecked()!=self.rc12_collapsed)
+                    return fields() != baseline
                 def save():
-                    self.preferences.setValue("window/remember",remember.isChecked())
-                    if not remember.isChecked():
-                        self.preferences.remove("window/geometry")
-                    if compact.isChecked()!=self.rc12_collapsed:
-                        self.toggle_rc12_sidebar()
-                    self.statusBar().showMessage("Настройки интерфейса сохранены.",5000)
+                    from .persistence import save_preferences
+                    nonlocal baseline
+                    try:
+                        save_preferences(self.preferences, baseline, fields())
+                    except ValueError as error:
+                        status.setText(str(error))
+                        return
+                    baseline = fields()
+                    self.rc12_collapsed = compact.isChecked()
+                    self.rc12_sidebar_layout()
+                    status.setText("Настройки интерфейса сохранены.")
                 area.guard(changed,save)
                 self.rc12_footer(("Отменить",self.rc12_reload_area,False),("Сохранить настройки",save,True))
             elif tab=="Обновления":
@@ -1349,8 +1372,13 @@ class RC12Pages:
             return
 
     def toggle_rc12_sidebar(self):
+        from .persistence import save_preferences
+        key = "rc12/sidebar_collapsed"
+        try:
+            save_preferences(self.preferences, {key: self.rc12_collapsed}, {key: not self.rc12_collapsed})
+        except ValueError as error:
+            return self.statusBar().showMessage(str(error), 8000)
         self.rc12_collapsed=not self.rc12_collapsed
-        self.preferences.setValue("rc12/sidebar_collapsed",self.rc12_collapsed)
         self.rc12_sidebar_layout()
 
     def rc12_sidebar_layout(self):

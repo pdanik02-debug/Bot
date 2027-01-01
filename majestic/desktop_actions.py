@@ -529,7 +529,7 @@ class DesktopActions:
                 return {"message": "Панель отключена. Удалить сообщение в Discord не удалось."}
             return {"message": "Панель удалена."}
 
-    async def desktop_leave_policy(self, guild_id, options=None):
+    async def desktop_leave_policy(self, guild_id, options=None, expected=None):
         guild = self.resolve_guild(guild_id)
         actor, _ = await self.operator(guild, administrator=True)
         if options is None:
@@ -539,7 +539,7 @@ class DesktopActions:
         if options.get("role"):
             from .leave_discord import validate_leave_role
             await validate_leave_role(self.bot, guild, options["role"])
-        return await self.bot.call("save_leave_policy", guild.id, actor.id, options)
+        return await self.bot.call("save_leave_policy", guild.id, actor.id, options, expected=expected)
 
     async def desktop_leave_rows(self, guild_id):
         guild = self.resolve_guild(guild_id)

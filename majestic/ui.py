@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from .persistence import save_preferences
 from .app import SERVICE, VERSION, Window as BaseWindow
 from .widgets import ChoiceBox, MultiChoice, LIST_STYLE, PageDateEdit, PageDateTimeEdit, PageSpinBox, fitted_dialog
 from .bot import STATES
@@ -431,7 +432,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         self.tray = QSystemTrayIcon(icon, self)
         tray_menu = QMenu(self)
         tray_menu.addAction("Открыть", self.showNormal)
-        tray_menu.addAction("Выход", self.quit)
+        tray_menu.addAction("Выход", self.quit_from_tray)
         self.tray.setContextMenu(tray_menu)
         self.tray.activated.connect(self.tray_clicked)
         if QSystemTrayIcon.isSystemTrayAvailable() and not smoke:
@@ -2791,6 +2792,10 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Cancel).setText("Назад")
         return bool(dialog.exec())
 
+    def quit_from_tray(self):
+        if self.rc12_leave_form() and (not self.rc12_editor or self.rc12_leave_event()):
+            self.quit()
+
     def closeEvent(self,event):
         if not self.rc12_leave_form():
             event.ignore()
@@ -2849,7 +2854,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             for text, callback in (
                 ("Редактировать", lambda n=name,v=data: self.template_dialog(n, v)),
                 ("Копировать", lambda n=name,v=data: self.template_dialog(None, dict(v)|{"title": f"{n} — копия"})),
-                ("Удалить", lambda n=name: self.delete_template(n)),
+                ("Удалить", lambda n=name,v=data: self.delete_template(n,v)),
             ):
                 buttons.addWidget(self.button(text, callback))
             buttons.addWidget(self.button("Использовать", lambda config=dict(data): self.event_form(config), True))
@@ -2864,20 +2869,47 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             return
         dialog, form = self.form_dialog("Шаблон сбора")
         fields = self.event_fields(form, data or {})
-        if self.accept(dialog, form):
+        status = label("", "muted")
+        status.setTextFormat(Qt.TextFormat.PlainText)
+        form.addRow(status)
+        bar = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        bar.button(QDialogButtonBox.StandardButton.Save).setText("Сохранить")
+        bar.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
+        dialog.layout().addWidget(bar)
+        bar.rejected.connect(dialog.reject)
+
+        def failed(error):
+            dialog.setEnabled(True)
+            status.setText(str(error))
+            dialog.findChild(QScrollArea).ensureWidgetVisible(status)
+
+        def saved(_):
+            dialog.accept()
+            self.draw_templates()
+
+        def save():
             try:
                 values = self.collect_fields(fields)
                 if len(values["title"]) > 80:
                     raise ValueError("Название шаблона — до 80 символов.")
+                if isinstance(self.store, RemoteStore) and "v42-checked-writes" not in (self.remote_capabilities or ()):
+                    raise ValueError("Для безопасной записи шаблонов требуется обновлённый сервер.")
             except ValueError as exc:
-                return self.warn(exc)
-            self.store_write(lambda:self.store.edit_template(guild,values["title"],values,previous=name),
-                             lambda _:self.draw_templates())
+                return failed(exc)
+            status.setText("Проверяем запись…")
+            dialog.setEnabled(False)
+            store = self.store
+            self.store_write(lambda: store.edit_template(guild, values["title"], values, previous=name,
+                             expected=data if name else None, create_only=not name), saved, on_error=failed)
 
-    def delete_template(self, name):
+        bar.accepted.connect(save)
+        dialog.exec()
+
+    def delete_template(self, name, expected=None):
         guild = self.current_guild()
         if guild and self.confirm_dialog("Удалить шаблон", f"Удалить «{name}»? Сборы сохранятся."):
-            self.store_write(lambda:self.store.edit_template(guild,name,delete=True),lambda _: self.draw_templates())
+            self.store_write(lambda: self.store.edit_template(guild, name, delete=True, expected=expected),
+                             lambda _: self.draw_templates())
 
     def role_picker(self, options, selected=(), *, guild=None):
         guild = guild or self.current_guild()
@@ -4022,8 +4054,8 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         auto = QCheckBox("Запускать бота при открытии приложения")
         auto.setChecked(self.preferences.value("autostart_bot", False, type=bool))
         windows = QCheckBox("Запускать приложение при входе в Windows")
-        windows.setEnabled(sys.platform == "win32" and not self.test_profile)
-        windows.setChecked(sys.platform == "win32" and not self.test_profile and self.run_registry().contains("MajesticFamilyControl"))
+        windows.setEnabled(sys.platform == "win32" and not self.test_profile and not self.smoke)
+        windows.setChecked(windows.isEnabled() and self.run_registry().contains("MajesticFamilyControl"))
         reconnect = QCheckBox("Автоматически переподключать Discord")
         reconnect.setChecked(self.preferences.value("reconnect", True, type=bool))
         for widget in (tray, auto, windows, reconnect):
@@ -4035,14 +4067,28 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
 
         def save():
             nonlocal baseline
-            self.in_tray.setChecked(tray.isChecked())
-            for key, enabled in (("tray", tray), ("autostart_bot", auto), ("reconnect", reconnect)):
-                self.preferences.setValue(key, enabled.isChecked())
-            if sys.platform == "win32" and not self.test_profile:
-                self.toggle_autostart(windows.isChecked())
-            self.settings_status.setText("Настройки запуска сохранены.")
-            status.setText(self.settings_status.text())
-            baseline=values()
+            def flags(snapshot):
+                return dict(tray=snapshot[0], autostart_bot=snapshot[1], reconnect=snapshot[3])
+            pending = values()
+            try:
+                save_preferences(self.preferences, flags(baseline), flags(pending))
+            except ValueError as error:
+                status.setText(str(error))
+                self.settings_status.setText(status.text())
+                return False
+            self.in_tray.setChecked(pending[0])
+            baseline = (pending[0], pending[1], baseline[2], pending[3])
+            if windows.isEnabled() and pending[2] != baseline[2]:
+                try:
+                    self.toggle_autostart(pending[2])
+                except (ValueError, OSError) as error:
+                    status.setText(f"Параметры приложения сохранены. {error}")
+                    self.settings_status.setText(status.text())
+                    return False
+            baseline = pending
+            status.setText("Настройки запуска сохранены.")
+            self.settings_status.setText(status.text())
+            return True
         if area:
             area.guard(lambda:values()!=baseline,save)
         if area is not None:
@@ -4051,8 +4097,12 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         elif box is not None:
             form.addRow(self.button("Сохранить",save,True))
             form.addRow(status)
-        elif self.accept(dialog,form):
-            save()
+        else:
+            form.addRow(status)
+            self.buttons(dialog, form)
+            while dialog.exec() == QDialog.DialogCode.Accepted:
+                if save() is not False:
+                    break
 
     def daily_backup(self):
         if not self.preferences.value("daily_backup", False, type=bool):
@@ -4135,7 +4185,12 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
 
         def save():
             nonlocal original
-            self.preferences.setValue("daily_backup", auto.isChecked())
+            try:
+                save_preferences(self.preferences, {"daily_backup": original}, {"daily_backup": auto.isChecked()})
+            except ValueError as error:
+                status.setText(str(error))
+                self.settings_status.setText(status.text())
+                return False
             self.daily_backup()
             self.settings_status.setText("Параметры резервного копирования сохранены.")
             status.setText(self.settings_status.text())
@@ -4148,8 +4203,12 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         elif box is not None:
             form.addRow(self.button("Сохранить",save,True))
             form.addRow(status)
-        elif self.accept(dialog,form):
-            save()
+        else:
+            form.addRow(status)
+            self.buttons(dialog, form)
+            while dialog.exec() == QDialog.DialogCode.Accepted:
+                if save() is not False:
+                    break
 
     def restore_database(self):
         if getattr(self, "remote_connection", None):

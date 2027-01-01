@@ -82,12 +82,26 @@ class LeaveData:
         with self.db() as db:
             return leave_policy(db, guild)
 
-    def save_leave_policy(self, guild, actor, options):
+    def save_leave_policy(self, guild, actor, options, *, expected=None):
+        if not isinstance(options, dict) or not options:
+            raise ValueError("Выберите изменённые правила отпуска.")
         if set(options) - DEFAULTS.keys():
             raise ValueError("Неизвестная настройка отпуска.")
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            config = leave_policy(db, guild) | options
+            current = leave_policy(db, guild)
+            checked = set(options)
+            if checked.intersection({"minimum", "maximum"}):
+                checked.update(("minimum", "maximum"))
+            if expected is None:
+                # Legacy single-purpose commands, including publication of the panel.
+                if DEFAULTS.keys() - {"channel"} <= options.keys():
+                    raise ValueError("Обновите клиент и заново откройте правила отпуска.")
+            elif not isinstance(expected, dict) or any(
+                    key not in expected or type(expected[key]) is not type(current[key])
+                    or expected[key] != current[key] for key in checked):
+                raise ValueError("Правила уже изменены. Сравните настройки с актуальными и повторите запись.")
+            config = current | options
             low, high, channel, role = (config[key] for key in ("minimum", "maximum", "channel", "role"))
             if (any(type(item) is not int for item in (low, high, channel, role))
                     or not 1 <= low <= high <= 365 or not 0 <= channel < 2**63 or not 0 <= role < 2**63 or role == guild
@@ -95,7 +109,10 @@ class LeaveData:
                 raise ValueError("Проверьте сроки и параметры отпуска.")
             db.execute("INSERT OR REPLACE INTO rc13_leave_settings VALUES(?,?)", (guild, json.dumps(config)))
             self._rc11_audit(db, guild, "administration", actor, None, "Настройки отпуска изменены")
-            return config
+        confirmed = self.leave_policy(guild)
+        if confirmed != config:
+            raise ValueError("После записи правила изменились. Обновите данные и проверьте результат.")
+        return confirmed
 
     @staticmethod
     def _leave_audit(db, number, actor, now, action, detail="", *, notify=False):

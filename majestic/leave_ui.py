@@ -30,8 +30,27 @@ def draw_leave(window, area):
     role = QLineEdit(placeholderText="0 — не выдавать", maxLength=19)
     form.addRow("ID роли отпуска", role)
 
-    def invoke(task, done=lambda _: None):
-        window.rc12_request("rc13-leave", task, guarded(area, done), status)
+    baseline = {}
+    def invoke(task, done=lambda _: None, *, checked=False):
+        if area.pending:
+            return
+        area.pending = True
+        area.setEnabled(False)
+        status.setText("Проверяем запись…" if checked else "Выполняется запрос…")
+
+        def complete(result):
+            area.pending = False
+            area.setEnabled(True)
+            status.clear()
+            done(result)
+
+        def failed(error):
+            area.pending = False
+            area.setEnabled(True)
+            status.setText(str(error))
+
+        window.rc12_request("v42-checked-writes" if checked else "rc13-leave", task,
+                            guarded(area, complete), status, on_error=guarded(area, failed))
 
     def publish():
         text = channel.text().strip()
@@ -46,24 +65,42 @@ def draw_leave(window, area):
     save.setEnabled(False)
     config.addWidget(save)
 
-    def save_policy():
+    def values():
         options = {key: widget.value() for key, widget in days.items()}
         options.update({key: widget.isChecked() for key, widget in flags.items()})
         role_id = role.text().strip() or "0"
         if not role_id.isascii() or not role_id.isdecimal():
-            status.setText("Укажите ID роли отпуска.")
-            return
+            return None
         options["role"] = int(role_id)
-        invoke(lambda worker, guild: worker.desktop_leave_policy(guild, options),
-               lambda _: status.setText("Правила сохранены."))
+        return options
 
-    def setup(policy):
+    def save_policy():
+        options = values()
+        if options is None:
+            return status.setText("Укажите ID роли отпуска.")
+        expected = dict(baseline)
+        patch = {key: value for key, value in options.items() if expected[key] != value}
+        if not patch:
+            return status.setText("Правила не изменены. Канал применяется только при публикации.")
+        def confirmed(result):
+            if not isinstance(result, dict) or not expected.keys() <= result.keys() or any(
+                    type(result[k]) is not type(v) for k, v in expected.items()) or any(
+                    result[k] != v for k, v in patch.items()):
+                return status.setText("Запись не подтверждена. Проверьте правила.")
+            setup(result, initial=False)
+            status.setText("Правила сохранены. Выбор канала применяется отдельно при публикации.")
+        invoke(lambda worker, guild: worker.desktop_leave_policy(guild, patch, expected), confirmed, checked=True)
+
+    def setup(policy, initial=True):
         for key, widget in days.items():
             widget.setValue(policy[key])
         for key, widget in flags.items():
             widget.setChecked(policy[key])
-        channel.setText(str(policy["channel"]) if policy["channel"] else "")
+        if initial:
+            channel.setText(str(policy["channel"]) if policy["channel"] else "")
         role.setText(str(policy["role"]) if policy["role"] else "")
+        baseline.update(values())
+        area.guard(lambda: values() != baseline, save_policy)
         save.setEnabled(True)
 
     def decisions(row):
@@ -72,6 +109,9 @@ def draw_leave(window, area):
         actions = {"Одобрить": "approve", "Отклонить": "reject"} if row["status"] == "pending" else {
             "Продлить": "extend", "Досрочно завершить": "finish",
         }
+        if area.changed and area.changed():
+            status.setText("Сначала сохраните правила или обновите их перед решением по заявке.")
+            return
         choice, accepted = QInputDialog.getItem(window, "Решение по отпуску", row["reason"],
                                                 list(actions), editable=False)
         if not accepted:
@@ -95,5 +135,16 @@ def draw_leave(window, area):
               window.local_date(row["ends"]-1).strftime("%d.%m.%Y"), STATUS[row["status"]]) for row in rows],
             accessible_name="Заявки на отпуск", open_row=lambda index: decisions(rows[index])))
 
-    invoke(lambda worker, guild: worker.desktop_leave_policy(guild), setup)
-    invoke(lambda worker, guild: worker.desktop_leave_rows(guild), show)
+    async def read(worker, guild):
+        policy = await worker.desktop_leave_policy(guild)
+        rows = await worker.desktop_leave_rows(guild)
+        return policy, rows
+
+    def loaded(result):
+        policy, rows = result
+        setup(policy)
+        show(rows)
+
+    config.addWidget(window.button("Обновить правила и заявки", lambda:
+                     window.rc12_leave_form() and window.rc12_reload_area()))
+    invoke(read, loaded)
