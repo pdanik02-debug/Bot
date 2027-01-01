@@ -973,6 +973,10 @@ class RC12Pages:
                  "Повышения":"Повышения", "Дисциплина":"Дисциплина", "Финансы":"Финансы"}.get(PARENT.get(route))
         if panel and self.owner_access():
             choices.append(("Панель Discord",lambda:self.open_rc12_route("Discord","Конструктор",panel=panel),False))
+        if self.owner_access() and route in (("Персонал","Апелляции"), ("Финансы","Ведомости")):
+            from .request_ui import review_requests
+            topic = "finance" if section=="Финансы" else "discipline"
+            choices.append(("Обращения",lambda:review_requests(self,topic),False))
         self.rc12_buttons(self.rc12_header_actions,choices)
         if section=="Обзор":
             self.rc12_footer(("Создать капт", event_actions[1][1], False),

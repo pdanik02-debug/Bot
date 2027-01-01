@@ -213,6 +213,13 @@ class DesktopActions:
                 details = "\n".join(confirmed) or "Нет подтверждённых изменений."
                 raise ValueError(f"{failed}\n\nОтветы Discord:\n{details}")
 
+    async def desktop_inbox(self, guild_id, topic, *, offset=0, number=None, expected=None, response=None):
+        guild = self.resolve_guild(guild_id)
+        actor, _ = await self.operator(guild, administrator=True)
+        if number is None:
+            return await self.bot.call("request_list", guild.id, topic, actor.id, owner=True, offset=offset)
+        return await self.bot.call("request_review", guild.id, topic, actor.id, number, expected, response)
+
     async def desktop_member_note(self, guild_id, member_id, text=None, expected=None):
         guild = self.resolve_guild(guild_id)
         operator, _ = await self.operator(guild, administrator=True)

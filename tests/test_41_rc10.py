@@ -167,3 +167,20 @@ class RC10Tests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"собственный"):
                     await paid.children[0].callback(Interaction(guild,Obj(id=8)))
         asyncio.run(run())
+
+    def test_v42_finance_inbox_cannot_change_payment_or_reference_another_member(self):
+        event=self.event()
+        self.db.signup(event,7,"Stafan",[90],added_by=8)
+        self.db.transition(event,"completed")
+        statement=self.db.settlement_export(100,7,event,"a"*32,[7],mode="premium",profit=150000,percent=100)
+        before=self.db.personal_finances(100,7)
+        ref=self.db.personal_finances(100,7,with_references=True)[0]["reference"]
+        self.assertEqual(ref,f'event/{statement["id"]}')
+        for guild,member,target in ((100,8,ref),(101,7,ref),(100,7,"event/9999")):
+            with self.assertRaises(ValueError):
+                self.db.request_create(guild,"finance",member,777,"Test",target)
+        number=self.db.request_create(100,"finance",7,777,"Test",ref)
+        self.db.request_review(100,"finance",21,number,1,"Reviewed")
+        self.assertEqual(self.db.personal_finances(100,7),before)
+        self.assertFalse(self.db.request_list(100,"discipline",7))
+        self.assertEqual(self.db.request_list(100,"finance",7)[0]["source"],ref)

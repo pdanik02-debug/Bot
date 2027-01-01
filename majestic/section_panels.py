@@ -3,7 +3,10 @@
 import discord
 
 
+INBOX = {"discipline_new":"Подать обращение", "discipline_mine":"Мои обращения",
+         "finance_new":"Сообщить о проблеме", "finance_mine":"Мои обращения по выплатам"}
 ACTIONS = {
+    **INBOX,
     "apply": "Подать заявку", "application_status": "Мои заявки", "rules": "Правила",
     "leave_new": "Оформить отпуск", "leave_mine": "Мои отпуска", "leave_cancel": "Отменить заявку",
     "event_join": "Записаться", "event_mine": "Мои записи",
@@ -21,9 +24,9 @@ SECTIONS = {
     "Повышения": ("Повышения и должности", "Проверьте требования к следующему рангу и статус заявки.",
                  ("promotion_info", "promotion_status", "promotion_apply")),
     "Дисциплина": ("Дисциплина и апелляции", "Откройте своё дело для просмотра материалов и обжалования решения.",
-                  ("cases", "appeal", "cases_history")),
+                  ("cases", "appeal", "cases_history", "discipline_new", "discipline_mine")),
     "Финансы": ("Мои начисления и выплаты", "Посмотрите начисления, ожидающие выплаты и историю расчётов.",
-               ("payments", "payments_history")),
+               ("payments", "payments_history", "finance_new", "finance_mine")),
 }
 
 
@@ -37,6 +40,10 @@ def preset(name):
 async def invoke_section(bot, interaction, adapter, authorize):
     from .control import wizard_reply
     scope = interaction.guild_id, interaction.user.id
+    if adapter in INBOX:
+        from .request_discord import support_menu
+        topic, mode = adapter.split("_")
+        return await support_menu(bot,interaction,topic,authorize,mine=mode=="mine")
     if adapter in ("apply", "application_status", "rules"):
         from .service_discord import start_application, application_status
         if adapter == "apply":
@@ -79,6 +86,8 @@ async def event_picker(bot, interaction, scope, mine, authorize, page=0, notice=
         channel = current.guild.get_channel_or_thread(event["channel"])
         return channel is not None and channel.permissions_for(current.user).view_channel
 
+    from .personnel_discord import acknowledge
+    await acknowledge(interaction)
     rows = [event for event in await bot.call("panel_events", *scope, mine) if visible(interaction,event)]
     page = min(max(0, page), max(0, (len(rows) - 1) // 5))
     view = SafeView(timeout=300)
@@ -95,6 +104,7 @@ async def event_picker(bot, interaction, scope, mine, authorize, page=0, notice=
                 raise ValueError("Нет доступа к каналу мероприятия.")
             confirm = SafeView(timeout=180)
             async def submit(current):
+                await acknowledge(current)
                 await verify(current)
                 member = await current.guild.fetch_member(scope[1])
                 if member.bot or member.pending or member.is_timed_out():

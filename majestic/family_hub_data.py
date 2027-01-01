@@ -30,7 +30,7 @@ class FamilyHubData:
                         calculator+=int(line.split(";",2)[1])
         return regular,captures,calculator
 
-    def personal_finances(self,guild,member):
+    def personal_finances(self,guild,member,*,with_references=False):
         with self.db() as db:
             db.execute("BEGIN")
             rows=[]
@@ -40,7 +40,7 @@ class FamilyHubData:
                 ("calculator","manual_payouts","Калькулятор"),
             )
             for source,table,title in sources:
-                for row in db.execute(f"""SELECT stamp,state,snapshot,EXISTS(
+                for row in db.execute(f"""SELECT s.id,stamp,state,snapshot,EXISTS(
                     SELECT 1 FROM rc7_finance_hidden h WHERE h.guild=s.guild AND h.source=? AND h.number=s.id) AS hidden
                     FROM {table} s WHERE guild=? AND state IN ('approved','exported','paid','cancelled')""",(source,guild)):
                     snapshot=json.loads(row["snapshot"])
@@ -62,6 +62,8 @@ class FamilyHubData:
                         rows.append(dict(title=title,stamp=row["stamp"],amount=amount,
                                          paid=row["state"]=="paid",detail=detail,ledger_state=row["state"],
                                          invalid=bool(row["hidden"]) or row["state"]=="cancelled"))
+                        if with_references:
+                            rows[-1]["reference"] = f"{source}/{row['id']}"
             for event in db.execute("""SELECT e.* FROM events e JOIN capt_results r ON r.event=e.id
                 JOIN completed_lineup l ON l.event=e.id AND l.member=?
                 WHERE e.guild=? AND e.event_type='capt' AND e.state='completed' AND r.approved IS NOT NULL
@@ -71,4 +73,6 @@ class FamilyHubData:
                 if player:
                     rows.append(dict(title="Капты",stamp=event["completed_at"] or event["starts"],amount=player["amount"],
                                      paid=False,detail=player["kills"] or "",ledger_state="due",invalid=False))
+                    if with_references:
+                        rows[-1]["reference"] = f"due/{event['id']}"
         return sorted(rows,key=lambda row:row["stamp"],reverse=True)

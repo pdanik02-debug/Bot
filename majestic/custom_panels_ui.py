@@ -3,7 +3,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import Qt, QSignalBlocker
 from .panel_drafts import PanelDrafts
-from .section_panels import ACTIONS, SECTIONS, preset
+from .section_panels import ACTIONS, INBOX, SECTIONS, preset
 from PySide6.QtWidgets import QComboBox, QLineEdit, QTextEdit
 
 from .custom_panels import ADAPTERS, panel_spec
@@ -75,16 +75,16 @@ def draw_custom_panels(window, area, *, section=None):
         editor.parentWidget().setEnabled(False)
         status.setText("Выполняется запрос…")
 
-        def finished(callback, result):
+        def finished(callback, result, *, failed=False):
             area.pending = False
             editor.parentWidget().setEnabled(True)
             callback(result)
-            if loading and section in SECTIONS and callback == status.setText:
+            if failed and loading and section in SECTIONS:
                 new_panel(section)
                 status.setText(str(result) + " Можно сохранить локальный черновик.")
 
         window.rc12_request("rc13-panels", task, guarded(area, lambda rows: finished(done, rows)),
-                            status, on_error=guarded(area, lambda err: finished(status.setText, err)))
+                            status, on_error=guarded(area, lambda err: finished(status.setText, err, failed=True)))
 
     def update_preview():
         heading.setText(title.text() or "Заголовок")
@@ -226,6 +226,11 @@ def draw_custom_panels(window, area, *, section=None):
                 and getattr(window,"remote_connection",None)
                 and "v42-sections" not in (getattr(window,"remote_capabilities",None) or ())):
             status.setText("Сервер не поддерживает действия v4.2. Сохраните локальный черновик.")
+            return
+        if (any(button["adapter"] in INBOX for button in data["buttons"])
+                and getattr(window,"remote_connection",None)
+                and "v42-inbox" not in (getattr(window,"remote_capabilities",None) or ())):
+            status.setText("Сервер не поддерживает личные обращения. Сохраните локальный черновик.")
             return
         key = draft_id
         revision = row["revision"] if row else None

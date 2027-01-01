@@ -120,9 +120,10 @@ from .finance_admin import FinanceAdministration
 from .personnel import Personnel
 from .rank_catalog import RankCatalog
 from .publications import Publications
+from .private_requests import PrivateRequests
 
 
-class Store(Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data, StatisticsAdmin, FamilyHubData, FullStatisticsReset, DiscordRC7Data, FinanceAdministration, Personnel, Publications, RankCatalog, LeaveData, VoiceAuditData, CustomPanels):
+class Store(PrivateRequests, Registration, WorkspaceData, MultiGuild, EventOperations, FamilyFeatures, CaptResults, Payouts, RC3Data, RC4Data, StatisticsAdmin, FamilyHubData, FullStatisticsReset, DiscordRC7Data, FinanceAdministration, Personnel, Publications, RankCatalog, LeaveData, VoiceAuditData, CustomPanels):
     def __init__(self, path):
         self.path = path
         self.migrate()

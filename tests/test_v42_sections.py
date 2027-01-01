@@ -25,7 +25,7 @@ class Sections(IsolatedAsyncioTestCase):
         channel = Obj(permissions_for=lambda member:Obj(view_channel=self.allowed))
         self.guild = Obj(id=11,fetch_member=AsyncMock(return_value=self.member), get_channel_or_thread=lambda cid:channel)
         self.user = Obj(guild=self.guild,guild_id=11,channel_id=61,user=self.member,message=Obj(id=91),
-                        response=Obj(is_done=lambda:False,send_message=AsyncMock(),send_modal=AsyncMock()))
+                        response=Obj(is_done=lambda:False,send_message=AsyncMock(),send_modal=AsyncMock(),defer=AsyncMock()))
         async def call(method,*args,**kwargs):
             return getattr(self.db,method)(*args,**kwargs)
         self.bot = Obj(require_guild=AsyncMock(),call=call,event_lock=lambda k:asyncio.Lock(),queue_card=Mock())
@@ -134,3 +134,29 @@ class Sections(IsolatedAsyncioTestCase):
             self.last()
         self.assertIsNone(self.db.promotion_current(11,85))
         self.user.response.send_modal.assert_not_awaited()
+
+    async def test_private_request_only_author_and_recheck_at_modal(self):
+        view=self.view("Дисциплина")
+        await view.children[3].callback(self.user)
+        modal=self.user.response.send_modal.call_args.args[0]
+        self.user.response.defer=AsyncMock()
+        self.user.id=520
+        self.member.roles=[]
+        with self.assertRaisesRegex(ValueError,"нет доступа"):
+            await modal.callback(self.user,"Личное")
+        self.member.roles=[Obj(id=30)]
+        await modal.callback(self.user,"Личное")
+        await modal.callback(self.user,"Личное")
+        self.assertEqual(len(self.db.request_list(11,"discipline",85)),1)
+        for args in ((11,"discipline",84),(11,"finance",85),(12,"discipline",85)):
+            self.assertFalse(self.db.request_list(*args))
+        await view.children[4].callback(self.user)
+        await self.last().children[0].callback(self.user)
+        self.assertIn("Личное",self.user.response.send_message.call_args.kwargs["embed"].description)
+
+    async def test_finance_no_rows_cannot_send_unlinked_report(self):
+        view=self.view("Финансы")
+        await view.children[2].callback(self.user)
+        self.assertIsNone(self.last())
+        self.user.response.send_modal.assert_not_awaited()
+        self.assertEqual(self.db.request_list(11,"finance",85),[])

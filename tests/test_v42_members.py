@@ -137,3 +137,37 @@ class Members(TestCase):
         with self.assertRaisesRegex(ValueError,"изменено"):
             self.db.save_family_identity(11,85,2,"Первый","333",expected=expected)
         self.assertEqual(Store(self.db.path).directory(11,member=85)[0]["static_id"], "111")
+
+    def test_private_owner_inbox_preserves_answer_and_rejects_replay(self):
+        from PySide6.QtWidgets import QPlainTextEdit
+        from majestic.request_ui import review_requests
+        number=self.db.request_create(11,"discipline",86,777,"private question")
+        self.assertEqual(number,self.db.request_create(11,"discipline",86,778,"private question"))
+        w=self.window()
+        w.confirm_dialog=lambda *a:True
+        seen=[]
+        def enter():
+            dialog=QApplication.activeModalWidget()
+            try:
+                btn={b.text():b for b in dialog.findChildren(QPushButton)}
+                btn["Взять в работу"].click()
+                edit=dialog.findChild(QPlainTextEdit)
+                edit.setPlainText("private reply")
+                btn["Ответить и закрыть"].click()
+                seen.append(edit.isEnabled())
+            finally:
+                dialog.accept()
+        QTimer.singleShot(80,enter)
+        review_requests(w,"discipline")
+        self.assertEqual(seen,[False])
+        row=Store(self.db.path).request_list(11,"discipline",86)[0]
+        self.assertEqual((row["state"],row["response"],row["revision"]),("closed","private reply",3))
+        self.assertTrue(all(call.kwargs["administrator"] for call in self.service.operator.await_args_list))
+        for topic,rev in (("finance",2),("discipline",2),("discipline",3)):
+            with self.assertRaises(ValueError):
+                self.db.request_review(11,topic,85,number,rev,"new")
+        self.service.operator.side_effect=ValueError("Нет права")
+        with self.assertRaisesRegex(ValueError,"Нет права"):
+            asyncio.run(self.service.desktop_inbox(11,"discipline"))
+        with self.db.db() as conn:
+            self.assertFalse(conn.execute("SELECT 1 FROM action_log WHERE action LIKE '%private%'").fetchall())
