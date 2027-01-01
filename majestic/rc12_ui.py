@@ -1656,14 +1656,29 @@ class RC12Pages:
                 self.rc12_editor=None
                 self.open_rc12_event(source,event=event,day=day)
 
-        def dismiss():
-            self.open_rc12_route("Мероприятия")
+        previewed = None
+
+        def preview():
+            nonlocal previewed
+            previewed = None
+            try:
+                from copy import deepcopy
+                snapshot = deepcopy(fields_snapshot(verify=True))
+                draw()
+            except ValueError as error:
+                status.setText(str(error))
+                return
+            previewed = snapshot
+            status.setText("Предпросмотр проверен. Сообщение не отправлено.")
 
         def save():
             try:
                 details=fields_snapshot(verify=True)
             except ValueError as error:
                 status.setText(str(error))
+                return
+            if not event and details != previewed:
+                status.setText("Перед публикацией нажмите «Предпросмотр» и проверьте текущие данные.")
                 return
             if self.status!="Подключён":
                 status.setText("Discord отключён. Черновик остался в редакторе.")
@@ -1693,7 +1708,7 @@ class RC12Pages:
         self.rc12_section,self.rc12_tab=section,tab
         self.apply_rc12_page("Редактор мероприятия",section,tab)
         title="Сохранить" if event else "Опубликовать капт" if source["event_type"]=="capt" else "Опубликовать сбор"
-        self.rc12_footer(("Сбросить",reset,False),("Предпросмотр",draw,False),(title,save,True))
+        self.rc12_footer(("Сбросить",reset,False),("Предпросмотр",preview,False),(title,save,True))
 
     def restore_rc12_event(self,guild,event,dialog):
         if self.confirm_dialog("Восстановить","Восстановить мероприятие из корзины на текущем сервере?"):

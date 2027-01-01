@@ -11,7 +11,7 @@ import time
 
 VERSION = "4.1.0-rc.13.1"
 PROTOCOL = 1
-CAPABILITIES = ("rc12-publications","rc12-ranks","rc12-personnel","rc12-hub","rc13-leave","rc13-voice","rc13-panels","rc13-journal","v42-checked-writes","v42-ledger-filter","v42-member-notes","v42-own-leave","v42-identity")
+CAPABILITIES = ("rc12-publications","rc12-ranks","rc12-personnel","rc12-hub","rc13-leave","rc13-voice","rc13-panels","rc13-journal","v42-checked-writes","v42-ledger-filter","v42-member-notes","v42-own-leave","v42-identity","v42-automation")
 
 READS = frozenset("""people_config combined_log_routes analytics directory event event_cards event_detail event_scope family_history finance_defaults
 finance_events finance_history finance_overview family_rating legacy_finance_file settlement_events settlement_players settlement guild_enabled guild_ids guild_info lineup owner_id personal_paid payout_candidates recruitment_report
@@ -22,7 +22,7 @@ export_contract inventory invitation manage_trash publish_control publish_servic
 publish_statistics publish_family_hub statistics_reset reset_statistics_period desktop_settlement desktop_payout desktop_capt desktop_capt_sheet save_capt_settings save_rank_priorities save_log_routes save_routes service_roles set_system_owner test_embed toggle_guild update_bot_identity""".split()) - {
     "delete_guild_history",
 }
-WRITES = frozenset({"edit_template", "update_settings"})
+WRITES = frozenset({"edit_template", "update_settings", "save_automation"})
 
 
 def pack(value):

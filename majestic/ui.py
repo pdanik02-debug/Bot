@@ -4396,13 +4396,34 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 self.stop_bot()
             restore_stopped()
 
-    def reminder_settings(self,box=None,group=None,*,area=None):
+    def reminder_settings(self,box=None,group=None,*,area=None,snapshot=None):
         guild = self.current_guild()
         if not guild:
             if box is not None:
                 box.addWidget(label("Выберите сервер Discord.","muted"))
                 return
             self.warn("Выберите сервер в разделе «Каналы и права».")
+            return
+        if area is not None and isinstance(self.store, RemoteStore) and snapshot is None:
+            from .rc12_workspace import guarded
+            loading = label("Получение настроек сервера…","muted")
+            box.addWidget(loading)
+            def loaded(data):
+                if not isinstance(data,dict) or not {"zone","intervals","test","auto_registration_close",
+                                                      "registration_close_before"} <= data.keys():
+                    loading.setText("Сервер вернул неполные настройки. Переоткройте раздел.")
+                    return
+                loading.hide()
+                self.reminder_settings(box, group, area=area, snapshot=data)
+            def read():
+                if not area.active:
+                    return
+                if self.job is not None:
+                    self.job_continuation=read
+                    return
+                self.submit(lambda:self.store.fresh("settings",guild), guarded(area,loaded),
+                            on_error=guarded(area,loading.setText),operation="Чтение настроек")
+            read()
             return
         dialog=None
         if area is None:
@@ -4424,7 +4445,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                 check=columns.add("Проверка",2)
                 check.addWidget(label("Интервалы считаются в минутах до начала мероприятия.","muted"))
                 registration_form=finish_form=None
-        current = self.store.settings(guild)
+        current = snapshot if snapshot is not None else self.store.settings(guild)
         zone = QLineEdit(current["zone"])
         intervals = QLineEdit(", ".join(map(str, current["intervals"])))
         test = QCheckBox("Тестовый режим")
@@ -4485,16 +4506,45 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                     options.pop(key)
             elif group=="Напоминания":
                 options={key:options[key] for key in ("zone","intervals","private_reminders_enabled","test")}
+            if area is not None and (area.pending or not area.active):
+                return
             submitted=values()
-            def saved(_):
+            expected={key:current.get(key,False) for key in options}
+
+            def failed(reason):
+                if area is not None:
+                    area.pending=False
+                    if not area.active:
+                        return
+                if box is not None:
+                    status.setText(str(reason))
+                else:
+                    self.warn(str(reason))
+
+            def saved(result):
                 nonlocal baseline
-                self.settings_status.setText("Настройки автоматизации сохранены.")
-                from shiboken6 import isValid
+                if not isinstance(result,dict) or result != options:
+                    return failed("Сервер не подтвердил запись. Проверьте настройки повторно.")
+                if area is not None:
+                    area.pending=False
+                    if not area.active:
+                        return
+                if guild!=self.current_guild():
+                    return
+                current.update(result)
                 baseline=submitted
-                if box is not None and guild==self.current_guild() and isValid(status) and (area is None or area.active):
-                    status.setText("Настройки автоматизации сохранены.")
+                message="Настройки автоматизации сохранены."
+                self.settings_status.setText(message)
+                if box is not None:
+                    status.setText(message if values()==baseline else "Есть более новые несохранённые изменения.")
                 self.change_period()
-            self.store_write(lambda:self.store.update_settings(guild,**options),saved)
+
+            if isinstance(self.store,RemoteStore) and "v42-automation" not in (self.remote_capabilities or ()):
+                return failed("Сервер не поддерживает проверку записи автоматизации. Ввод сохранён в форме.")
+            if area is not None:
+                area.pending=True
+                status.setText("Запись и проверка настроек…")
+            self.store_write(lambda:self.store.save_automation(guild,options,expected),saved,on_error=failed)
         if area:
             area.guard(lambda:values()!=baseline,save)
         if area is not None:
