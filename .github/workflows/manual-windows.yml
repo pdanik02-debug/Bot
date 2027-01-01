@@ -1,7 +1,7 @@
 name: Cramer personal Windows QA
 on:
   push:
-    branches: [audit/cramer-owner-final]
+    branches: [audit/cramer-owner-final, feature/v42-stabilization]
 permissions:
   contents: read
 jobs:
@@ -39,6 +39,7 @@ jobs:
             general.txt
             workspace.txt
   package:
+    needs: regression
     runs-on: windows-2022
     timeout-minutes: 35
     steps:

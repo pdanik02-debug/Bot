@@ -59,7 +59,9 @@ def build():
             if not any(item.endswith(resource) for item in names):
                 raise RuntimeError(resource)
         if name == "CramerHelper":
-            for module in ("discord", "aiogram", "keyring.backends.Windows", "majestic.ui"):
+            for module in ("discord", "aiogram", "keyring.backends.Windows", "majestic.ui",
+                           "majestic.persistence","majestic.section_panels","majestic.request_discord",
+                           "majestic.request_ui","majestic.member_notes","majestic.private_requests"):
                 if module not in modules:
                     raise RuntimeError(module)
     os.environ["QT_QPA_PLATFORM"] = "windows"
@@ -87,9 +89,10 @@ def build():
         for image in Path(folder).glob("*.png"):
             (logs/image.name).write_bytes(image.read_bytes())
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    (dist / "AUDIT_RU.md").write_text(Path("docs/AUDIT_RU.md").read_text(encoding="utf8") +
+    (dist / "AUDIT_RU.md").write_text(Path("docs/v42/DEVELOPMENT_RU.md").read_text(encoding="utf8") + "\n\n" + Path("AUDIT_V42_RU.md").read_text(encoding="utf8") +
         f"\nСборка {sha} · https://github.com/pdanik02-debug/Bot/actions/runs/{os.environ['GITHUB_RUN_ID']}\n", encoding="utf8")
-    (dist / "BUILD_REPORT_RU.md").write_text(f"""# Cramer Helper {VERSION}
+    (dist / "BUILD_REPORT_RU.md").write_text(f"""# Cramer Helper v4.2 · промежуточная сборка для проверки
+Строка совместимости {VERSION}.
 База приложения baa7d1376bfa8cf62e4c58b88982a9679cad1ce7. Коммит сборки {sha}, {datetime.now(timezone.utc).isoformat()}, Python {platform.python_version()} x64.
 Windows 10/11 x64. PyInstaller 6.16.0, GUI, встроенные Python, PySide6, Qt,
 иконка, SQLite, discord.py, aiogram, tzdata, Pillow, keyring. Без установщика.
@@ -108,8 +111,9 @@ Staff, проверку прав, повышения, доказательств
 Встроенные служебные скрипты Manager проверены при запуске. Проверены ssh.exe -V,
 локальная обработка ошибки журнала, тайм-аут, повтор и план на тестовых данных.
 Все три EXE запускались при QT_SCALE_FACTOR 1, 1.25 и 1.5 без Python в PATH.
-Helper проверяет SQLite, навигацию и формы. Staff и Manager проверяют запуск и выход.
+Helper проверяет SQLite, запись и чтение временного INI отдельными процессами, 65 адресов и формы. Staff и Manager проверяют запуск и выход.
 После распаковки ZIP выполняется повторный запуск каждого EXE из каталога с кириллицей.
+Проверки ролей и очередей используют временные данные и имитацию Discord.
 Снимки Helper и замечания ниже относятся к Qt из исходников на тестовых данных.
 Физический DPI, чистые Windows 10/11, внешний сервер, OAuth2 и реальный Discord не проверены.
 

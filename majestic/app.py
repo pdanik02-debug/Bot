@@ -495,9 +495,15 @@ def main():
     window.show()
     if smoke:
         from .rc12_navigation import SECTIONS
+        from .navigation import DESTINATIONS, PARENT
         from .telegram import Telegram
 
         # Only the isolated smoke database is used here, never the user's profile.
+        from .persistence import save_preferences
+        preferences = QSettings(str(directory / "smoke.ini"), QSettings.Format.IniFormat)
+        save_preferences(preferences, {"tray":False}, {"tray":True})
+        if not preferences.value("tray",False,type=bool):
+            return 1
         store.update_settings(1, zone="Asia/Tokyo")
         if Store(directory / "majestic.sqlite3").settings(1)["zone"] != "Asia/Tokyo":
             return 1
@@ -507,7 +513,8 @@ def main():
 
         def check(index=0):
             if (not callable(Telegram) or window.stack.count()!=len(PAGES)
-                    or window.nav.count()!=len(SECTIONS)+3):
+                    or list(window.rc12_nav_items)!=list(DESTINATIONS)
+                    or len(DESTINATIONS)!=12 or len(routes)!=65):
                 app.exit(1)
                 return
             if index==len(routes):
@@ -523,7 +530,8 @@ def main():
                 return
             section,tab,target=routes[index]
             window.open_rc12_route(section,tab)
-            if window.stack.currentIndex()!=PAGES.index(target):
+            if (window.stack.currentIndex()!=PAGES.index(target)
+                    or window.nav.currentItem().data(Qt.ItemDataRole.UserRole)!=PARENT[section,tab]):
                 app.exit(1)
                 return
             QTimer.singleShot(50, lambda: check(index+1))
