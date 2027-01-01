@@ -969,6 +969,10 @@ class RC12Pages:
             choices=[("Экспорт CSV",self.export_stats,True)]
         else:
             choices=[]
+        panel = {"Рекрутинг":"Заявки", "Отпуска":"Отпуска", "Мероприятия":"Мероприятия",
+                 "Повышения":"Повышения", "Дисциплина":"Дисциплина", "Финансы":"Финансы"}.get(PARENT.get(route))
+        if panel and self.owner_access():
+            choices.append(("Панель Discord",lambda:self.open_rc12_route("Discord","Конструктор",panel=panel),False))
         self.rc12_buttons(self.rc12_header_actions,choices)
         if section=="Обзор":
             self.rc12_footer(("Создать капт", event_actions[1][1], False),
@@ -1021,7 +1025,7 @@ class RC12Pages:
             return True
         return False
 
-    def open_rc12_route(self,section,tab=None):
+    def open_rc12_route(self,section,tab=None,*,panel=None):
         if section not in SECTIONS:
             return
         tab=tab or next(iter(SECTIONS[section]))
@@ -1089,7 +1093,7 @@ class RC12Pages:
             if not self.rc12_catalog_session and self.status=="Подключён":
                 self.rc12_load_catalog(target)
         if target in self.rc12_work_pages:
-            self.draw_rc12_settings(target,section,tab)
+            self.draw_rc12_settings(target,section,tab,panel_name=panel)
         self.refresh()
 
     def rc12_reload_area(self):
@@ -1222,7 +1226,7 @@ class RC12Pages:
 
         self.load_dialog_data(read,guarded(area,loaded))
 
-    def draw_rc12_settings(self,target,section,tab):
+    def draw_rc12_settings(self,target,section,tab,*,panel_name=None):
         from .ui import clear
         from .personnel_ui import open_settings
 
@@ -1235,7 +1239,7 @@ class RC12Pages:
             return draw_work_journal(self, area)
         if target=="Конструктор панелей":
             from .custom_panels_ui import draw_custom_panels
-            return draw_custom_panels(self, area)
+            return draw_custom_panels(self, area, section=panel_name)
         if target=="Голосовые сессии":
             from .voice_ui import draw_voice_audit
             return draw_voice_audit(self, area)

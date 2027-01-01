@@ -17,6 +17,8 @@ def _valid(config):
             and all(type(role) is int for role in config.get("roles", []))
             and isinstance(config.get("buttons", []), list) and len(config.get("buttons", [])) <= 5
             and all(isinstance(item, dict) and isinstance(item.get("label"), str)
+                    and isinstance(item.get("roles", []), list)
+                    and all(type(role) is int for role in item.get("roles", []))
                     and isinstance(item.get("adapter"), str)
                     and (not item["adapter"] or item["adapter"] in ADAPTERS)
                     for item in config.get("buttons", [])))

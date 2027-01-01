@@ -276,3 +276,27 @@ class PersistenceTests(TestCase):
         with db.db() as conn:
             self.assertEqual(before, list(conn.iterdump()))
         self.assertTrue(area.changed())
+
+    def test_section_buttons_produce_six_independent_unpublished_drafts(self):
+        from PySide6.QtWidgets import QPushButton
+        from majestic.section_panels import SECTIONS, preset
+        w = self.window()
+        area = self.area(w)
+        w.owner_access = lambda: True
+        calls = []
+        def request(cap, task, done, status, **kwargs):
+            calls.append(cap)
+            done([])
+        w.rc12_request = request
+        draw_custom_panels(w, area)
+        buttons = area.findChildren(QPushButton, "sectionPreset")
+        self.assertEqual({button.text() for button in buttons},set(SECTIONS))
+        for button in buttons:
+            button.click()
+            self.assertTrue(area.changed())
+            self.assertEqual(area.findChild(QLineEdit).text(),preset(button.text())["title"])
+            self.assertTrue(area.save())
+            self.assertFalse(area.changed())
+        self.assertEqual(calls, ["rc13-panels"])
+        self.assertEqual(len(PanelDrafts(self.root,"local",11).read()),6)
+        self.assertEqual(self.db.custom_panels(),[])

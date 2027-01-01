@@ -4,6 +4,7 @@ import json
 import discord
 
 from .personnel import clean_text
+from .section_panels import ACTIONS, invoke_section
 
 ADAPTERS = {
     "leave": "Мой отпуск",
@@ -23,6 +24,7 @@ ADAPTERS = {
     "recruitment_stats": "Моя статистика рекрутинга",
     "statistics": "Статистика мероприятий",
     "template_use": "Применить шаблон сбора",
+    **ACTIONS,
 
 }
 
@@ -56,9 +58,17 @@ def panel_spec(data, guild):
         raise ValueError("Добавьте от одной до пяти кнопок.")
     result = []
     for button in buttons:
-        if type(button) is not dict or set(button) != {"adapter", "label"} or button["adapter"] not in ADAPTERS:
+        if type(button) is not dict or set(button) - {"roles"} != {"adapter", "label"} or not isinstance(
+                button["adapter"],str) or button["adapter"] not in ADAPTERS:
             raise ValueError("Команда не поддерживается конструктором.")
-        result.append({"adapter": button["adapter"], "label": clean_text(button["label"], 80, "Кнопка")})
+        restricted = button.get("roles", [])
+        if (type(restricted) is not list or len(restricted) > 20 or any(
+                type(role) is not int or not 0 < role < 2**63 or role == guild for role in restricted)):
+            raise ValueError("Проверьте роли кнопки.")
+        item = {"adapter": button["adapter"], "label": clean_text(button["label"], 80, "Кнопка")}
+        if restricted:
+            item["roles"] = sorted(set(restricted))
+        result.append(item)
     return {"title": title, "description": description, "color": color, "channel": channel,
             "roles": sorted(set(roles)), "buttons": result}
 
@@ -67,6 +77,23 @@ class CustomPanels:
     def migrate_custom_panels(self):
         with self.db() as db:
             db.executescript(SCHEMA)
+
+    def panel_events(self, guild, member, mine):
+        import time
+        with self.db() as db:
+            return [dict(row) for row in db.execute("""
+                SELECT e.id,e.title,e.revision,e.event_type,e.organizer,e.starts,e.channel,e.description,e.place,
+                       c.capacity,s.reserved,
+                       (SELECT count(*) FROM signups WHERE event=e.id AND reserved=0) registered
+                FROM rc6_visible_events e JOIN registration_config c ON c.event=e.id
+                LEFT JOIN signups s ON s.event=e.id AND s.member=:member
+                WHERE e.guild=:guild AND e.state='active'
+                AND NOT EXISTS(SELECT 1 FROM hidden_events WHERE event=e.id)
+                AND NOT EXISTS(SELECT 1 FROM purged_events WHERE event=e.id)
+                AND ((:mine AND s.member IS NOT NULL) OR (NOT :mine AND s.member IS NULL
+                     AND NOT c.closed AND e.starts>:now AND (c.closes IS NULL OR c.closes>:now)))
+                ORDER BY e.starts,e.id
+            """, dict(guild=guild, member=member, mine=mine, now=int(time.time())))]
 
     def custom_panels(self, guild=None):
         with self.db() as db:
@@ -98,6 +125,8 @@ class CustomPanels:
 
 async def invoke_adapter(bot, interaction, adapter, *, authorize=None):
     scope = (interaction.guild_id, interaction.user.id)
+    if adapter in ACTIONS:
+        return await invoke_section(bot, interaction, adapter, authorize)
     if adapter == "leave":
         from .leave_discord import leave_menu
         await leave_menu(bot, interaction)
@@ -140,7 +169,7 @@ def panel_view(bot, panel, config, revision):
     from .control import SafeView, add_button
 
     view = SafeView(timeout=None)
-    async def authorize(interaction, message_id=None):
+    async def authorize(interaction, index, message_id=None):
         guild = interaction.guild
         if guild is None:
             raise ValueError("Панель доступна только на сервере.")
@@ -155,14 +184,17 @@ def panel_view(bot, panel, config, revision):
         if member.bot or member.pending or member.is_timed_out() or (
                 roles and not set(roles).intersection(role.id for role in member.roles)):
             raise ValueError("У вашей роли нет доступа к панели.")
+        restrictions = saved["config"]["buttons"][index].get("roles", [])
+        if restrictions and not set(restrictions).intersection(role.id for role in member.roles):
+            raise ValueError("У вашей роли нет доступа к этому действию.")
         return saved
 
     for index, entry in enumerate(config["buttons"]):
         async def click(interaction, index=index):
-            saved = await authorize(interaction)
+            saved = await authorize(interaction, index)
 
             async def recheck(current):
-                await authorize(current, saved["message"])
+                await authorize(current, index, saved["message"])
 
             await invoke_adapter(bot, interaction, saved["config"]["buttons"][index]["adapter"], authorize=recheck)
 
@@ -192,7 +224,8 @@ async def publish_custom_panel(bot, guild, panel, revision, spec):
         if (old["revision"] if old else None) != revision:
             raise ValueError("Панель изменилась. Обновите список.")
         channel = await configured_text_channel(bot, guild, data["channel"], "панели")
-        if set(data["roles"]) - {role.id for role in await guild.fetch_roles()}:
+        required_roles = set(data["roles"]).union(*(entry.get("roles", []) for entry in data["buttons"]))
+        if required_roles - {role.id for role in await guild.fetch_roles()}:
             raise ValueError("Одна из ролей недоступна на выбранном сервере.")
         marker = f"cramer:custom-panel:{panel}"
         embed = discord.Embed(title=data["title"], description=data["description"], color=data["color"])

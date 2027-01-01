@@ -422,7 +422,7 @@ def progress_text(progress,page=0):
     return "\n".join(lines)
 
 
-async def promotion_profile(bot, interaction, scope, *, status=False,page=0):
+async def promotion_profile(bot, interaction, scope, *, status=False,page=0,apply=False,authorize=None):
     member, config = await check_family(bot, interaction, scope)
     progress = await bot.call("people_progress", *scope, roles_of(member))
     current = await bot.call("promotion_current", *scope)
@@ -433,6 +433,8 @@ async def promotion_profile(bot, interaction, scope, *, status=False,page=0):
 
         async def submit(submitted, reason, direction=""):
             await acknowledge(submitted)
+            if authorize:
+                await authorize(submitted)
             fresh, _ = await check_family(bot, submitted, scope, fresh=True)
             choice = {"коллер": "caller", "рекрут": "recruiter", "оба": "both"}.get(direction.casefold(), direction)
             latest=await bot.call("people_progress",*scope,roles_of(fresh))
@@ -477,6 +479,8 @@ async def promotion_profile(bot, interaction, scope, *, status=False,page=0):
             body+=f"\nСтраница требований {page+1}/{pages}"
             navigation(view,page,pages,lambda current,index:promotion_profile(bot,current,scope,page=index),row=1)
         if not progress["reason"] and (not current or current["state"] not in ("pending", "sync")):
+            if apply:
+                return await submit_dialog(interaction)
             show_button(view, "Подать заявку", submit_dialog, primary=True)
         show_button(view, "Моя заявка", own)
         if progress["blocks"]:

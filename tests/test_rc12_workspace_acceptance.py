@@ -427,3 +427,12 @@ class RC12WorkspaceAcceptance(TestCase):
             network.assert_not_called()
         self.assertFalse(self.db.event_cards(11))
         self.window.rc12_editor=None
+
+    def test_v42_recruitment_panel_shortcut_keeps_offline_draft(self):
+        self.route("Рекрутинг","Заявки")
+        self.click(self.window,"Панель Discord")
+        self.assertEqual((self.window.rc12_section,self.window.rc12_tab),("Discord","Конструктор"))
+        page=self.window.stack.currentWidget()
+        self.assertIn("Заявки на вступление",[w.text() for w in page.findChildren(QLineEdit)])
+        self.click(page,"Сохранить черновик")
+        self.assertFalse(self.db.custom_panels(11))

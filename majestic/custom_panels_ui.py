@@ -3,6 +3,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import Qt, QSignalBlocker
 from .panel_drafts import PanelDrafts
+from .section_panels import ACTIONS, SECTIONS, preset
 from PySide6.QtWidgets import QComboBox, QLineEdit, QTextEdit
 
 from .custom_panels import ADAPTERS, panel_spec
@@ -10,7 +11,7 @@ from .rc12_workspace import Columns, form_for, guarded
 from .widgets import MultiChoice
 
 
-def draw_custom_panels(window, area):
+def draw_custom_panels(window, area, *, section=None):
     from .ui import label
 
     columns = Columns(area.layout_box)
@@ -44,7 +45,16 @@ def draw_custom_panels(window, area):
         caption = QLineEdit(maxLength=80, placeholderText="Подпись кнопки")
         fields.addRow(f"Действие {index+1}", action)
         fields.addRow("Подпись", caption)
-        controls.append((action, caption))
+        restrictions = MultiChoice(inventory.get("roles", []), title="Роли для этой кнопки")
+        fields.addRow("Доступ к кнопке", restrictions)
+        restrictions.setVisible(bool(action.currentData()))
+        role_label = fields.labelForField(restrictions)
+        role_label.setVisible(bool(action.currentData()))
+        def toggle(_, a=action, field=restrictions, text=role_label):
+            field.setVisible(bool(a.currentData()))
+            text.setVisible(bool(a.currentData()))
+        action.currentIndexChanged.connect(toggle)
+        controls.append((action, caption, restrictions))
     records = {}
     profile = getattr(getattr(window, "remote_connection", None), "address", "local")
     storage = PanelDrafts(window.directory, profile, area.guild)
@@ -58,7 +68,7 @@ def draw_custom_panels(window, area):
         editor.parentWidget().setEnabled(False)
         return
 
-    def invoke(task, done):
+    def invoke(task, done, *, loading=False):
         if area.pending:
             return
         area.pending = True
@@ -69,6 +79,9 @@ def draw_custom_panels(window, area):
             area.pending = False
             editor.parentWidget().setEnabled(True)
             callback(result)
+            if loading and section in SECTIONS and callback == status.setText:
+                new_panel(section)
+                status.setText(str(result) + " Можно сохранить локальный черновик.")
 
         window.rc12_request("rc13-panels", task, guarded(area, lambda rows: finished(done, rows)),
                             status, on_error=guarded(area, lambda err: finished(status.setText, err)))
@@ -77,7 +90,7 @@ def draw_custom_panels(window, area):
         heading.setText(title.text() or "Заголовок")
         body.setText(description.toPlainText())
         buttons.setText("   ·   ".join(caption.text() or ADAPTERS[action.currentData()]
-                                      for action, caption in controls if action.currentData()))
+                                      for action, caption, restrictions in controls if action.currentData()))
         normalized = color.text()
         if len(normalized) == 7 and normalized.startswith("#") and all(c in "0123456789abcdefABCDEF" for c in normalized[1:]):
             heading.setStyleSheet(f"border-left: 4px solid {normalized}; padding-left: 8px;")
@@ -87,18 +100,18 @@ def draw_custom_panels(window, area):
     def snapshot():
         return {"title": title.text(), "description": description.toPlainText(),
                 "color": color.text(), "channel": destinations.currentData(), "roles": list(roles.selected),
-                "buttons": [{"adapter": action.currentData(), "label": caption.text()}
-                            for action, caption in controls]}
+                "buttons": [{"adapter": action.currentData(), "label": caption.text(),"roles":list(restrictions.selected)}
+                            for action, caption, restrictions in controls]}
 
     def changed():
         return baseline is not None and baseline != snapshot()
 
-    def fill(key):
+    def fill(key, template=None):
         nonlocal draft_id, current, baseline
         current = key
         draft_id = key or uuid4().hex
         row = drafts.get(key) or records.get(key)
-        data = row["config"] if row else {}
+        data = row["config"] if row else (template or {})
         title.setText(data.get("title", ""))
         description.setPlainText(data.get("description", ""))
         tint = data.get("color", 0xc52d46)
@@ -110,13 +123,15 @@ def draw_custom_panels(window, area):
         roles.selected = list(data.get("roles", []))
         roles.replace_options(inventory.get("roles", []), {})
         options = data.get("buttons", [])
-        for index, (action, caption) in enumerate(controls):
+        for index, (action, caption, restrictions) in enumerate(controls):
             button = options[index] if index < len(options) else {}
             action.setCurrentIndex(max(0, action.findData(button.get("adapter", ""))))
             caption.setText(button.get("label", ""))
+            restrictions.selected = list(button.get("roles", []))
+            restrictions.replace_options(inventory.get("roles", []), {})
         remove.setEnabled(key in records)
         forget.setEnabled(key in drafts)
-        baseline = snapshot()
+        baseline = {} if template else snapshot()
         status.setText("Открыт локальный черновик." if key in drafts else "")
         update_preview()
 
@@ -178,6 +193,16 @@ def draw_custom_panels(window, area):
             return
         records.update({row["id"]: row for row in rows})
         populate(current)
+        if section in SECTIONS:
+            expected = SECTIONS[section][2]
+            matching = [key for key, row in (records | drafts).items() if tuple(
+                b["adapter"] for b in row["config"].get("buttons", []) if b["adapter"]) == expected]
+            if len(matching) == 1:
+                populate(matching[0])
+            elif matching:
+                status.setText("Есть несколько панелей этого раздела. Выберите нужную из списка.")
+            else:
+                new_panel(section)
 
     def publish():
         row = records.get(current)
@@ -191,13 +216,31 @@ def draw_custom_panels(window, area):
                 raise ValueError("Цвет должен иметь формат #RRGGBB.")
             data = panel_spec({"title": title.text(), "description": description.toPlainText(),
                 "color": int(value[1:], 16), "channel": destinations.currentData(), "roles": list(roles.selected),
-                "buttons": [{"adapter": action.currentData(), "label": caption.text() or ADAPTERS[action.currentData()]}
-                            for action, caption in controls if action.currentData()]}, window.current_guild())
+                "buttons": [{"adapter": action.currentData(), "label": caption.text() or ADAPTERS[action.currentData()],
+                             "roles":list(restrictions.selected)}
+                            for action, caption, restrictions in controls if action.currentData()]}, window.current_guild())
         except (TypeError, ValueError) as error:
             status.setText(str(error))
             return
+        if (any(button["adapter"] in ACTIONS or button.get("roles") for button in data["buttons"])
+                and getattr(window,"remote_connection",None)
+                and "v42-sections" not in (getattr(window,"remote_capabilities",None) or ())):
+            status.setText("Сервер не поддерживает действия v4.2. Сохраните локальный черновик.")
+            return
         key = draft_id
         revision = row["revision"] if row else None
+
+        labels = {"channel":"канал","roles":"роли","buttons":"кнопки и права","title":"заголовок",
+                  "description":"описание","color":"цвет"}
+        changes = [label for key,label in labels.items() if not row or row["config"].get(key)!=data[key]]
+        message = f"{data['title']} · #{destinations.currentText()} ({data['channel']})"
+        if row and row["config"]["channel"] != data["channel"]:
+            message += "\nКанал изменён. Проверьте старую публикацию отдельно."
+        if changes:
+            message += "\nИзменения — " + ", ".join(changes)
+        message += "\n" + ("Панель ограничена ролями." if data["roles"] else "Панель доступна читателям канала.")
+        if not window.confirm_dialog("Опубликовать панель Discord", message):
+            return
 
         def published(result):
             if (not isinstance(result, dict) or result.get("id") != key or result.get("config") != data
@@ -228,11 +271,30 @@ def draw_custom_panels(window, area):
         invoke(lambda worker, guild: worker.desktop_custom_panels(
             guild, "remove", row["id"], row["revision"]), removed)
 
+    def new_panel(name):
+        if area.pending or not area.active or not window.owner_access():
+            return
+        if changed() and not window.rc12_leave_form() and changed():
+            return
+        area.guard(changed, save_draft)
+        with QSignalBlocker(selector):
+            selector.setCurrentIndex(0)
+        fill(None, preset(name))
+        status.setText("Новая панель. Укажите канал и проверьте доступ. Публикация не выполнялась.")
+
+    from PySide6.QtWidgets import QGridLayout
+    preview.addWidget(label("Создать панель раздела", "title"))
+    presets = QGridLayout()
+    preview.addLayout(presets)
+    for index, name in enumerate(SECTIONS):
+        button = window.button(name, lambda checked=False, key=name: new_panel(key))
+        button.setObjectName("sectionPreset")
+        presets.addWidget(button, index//2, index%2)
     selector.currentIndexChanged.connect(choose)
     title.textChanged.connect(update_preview)
     description.textChanged.connect(update_preview)
     color.textChanged.connect(update_preview)
-    for action, caption in controls:
+    for action, caption, restrictions in controls:
         action.currentIndexChanged.connect(update_preview)
         caption.textChanged.connect(update_preview)
     editor.addWidget(window.button("Сохранить черновик", save_draft))
@@ -244,4 +306,4 @@ def draw_custom_panels(window, area):
     editor.addWidget(remove)
     area.guard(changed, save_draft)
     populate(None)
-    invoke(lambda worker, guild: worker.desktop_custom_panels(guild), rendered)
+    invoke(lambda worker, guild: worker.desktop_custom_panels(guild), rendered, loading=True)
