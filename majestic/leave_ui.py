@@ -47,7 +47,7 @@ def draw_leave(window, area):
         def failed(error):
             area.pending = False
             area.setEnabled(True)
-            status.setText(str(error))
+            status.setText(("Запись не подтверждена. " if checked else "") + str(error))
 
         window.rc12_request("v42-checked-writes" if checked else "rc13-leave", task,
                             guarded(area, complete), status, on_error=guarded(area, failed))

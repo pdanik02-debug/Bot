@@ -6,6 +6,22 @@ from pathlib import Path
 from PySide6.QtCore import QIODevice, QLockFile, QSaveFile
 
 
+def _valid(config):
+    from .custom_panels import ADAPTERS
+
+    return (isinstance(config, dict) and isinstance(config.get("title"), str)
+            and isinstance(config.get("description", ""), str)
+            and isinstance(config.get("color", ""), str)
+            and type(config.get("channel", 0)) is int
+            and isinstance(config.get("roles", []), list)
+            and all(type(role) is int for role in config.get("roles", []))
+            and isinstance(config.get("buttons", []), list) and len(config.get("buttons", [])) <= 5
+            and all(isinstance(item, dict) and isinstance(item.get("label"), str)
+                    and isinstance(item.get("adapter"), str)
+                    and (not item["adapter"] or item["adapter"] in ADAPTERS)
+                    for item in config.get("buttons", [])))
+
+
 class PanelDrafts:
     def __init__(self, directory, profile, guild):
         key = hashlib.sha256(f"{profile}|{guild}".encode()).hexdigest()
@@ -19,7 +35,7 @@ class PanelDrafts:
         except (OSError, ValueError) as exc:
             raise ValueError("Не удалось прочитать черновики. Файл оставлен без изменений.") from exc
         if not isinstance(records, dict) or not all(
-                isinstance(row, dict) and row.get("id") == key and isinstance(row.get("config"), dict)
+                isinstance(row, dict) and row.get("id") == key and _valid(row.get("config"))
                 and "revision" in row for key, row in records.items()):
             raise ValueError("Неизвестный формат черновиков. Файл оставлен без изменений.")
         return records
@@ -36,6 +52,8 @@ class PanelDrafts:
             if replacement is None:
                 records.pop(key, None)
             else:
+                if replacement["id"] != key or not _valid(replacement.get("config")):
+                    raise ValueError("Проверьте поля черновика.")
                 records[key] = replacement
             stream = QSaveFile(str(self.path))
             payload = json.dumps(records, ensure_ascii=False).encode()

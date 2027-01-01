@@ -9,8 +9,8 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from PySide6.QtCore import QSettings, QTimer
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QMessageBox,
-                               QPushButton, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QLabel, QLineEdit,
+                               QSpinBox, QVBoxLayout, QWidget)
 
 from majestic.app import Job
 from majestic.custom_panels_ui import draw_custom_panels
@@ -235,3 +235,44 @@ class PersistenceTests(TestCase):
         w.store_write(lambda: self.db.edit_template(11, "recovered", {"title":"ok"}), outcomes.append)
         self.assertEqual(len(outcomes), 1)
         self.assertEqual(self.db.templates(11)["recovered"]["title"], "ok")
+
+    def test_f04_corrupt_file_survives_attempted_save(self):
+        repo = PanelDrafts(self.root, "local", 11)
+        repo.path.parent.mkdir()
+        bad = b'{"x":{"id":"x","revision":null,"config":{"title":"broken","buttons":[0]}}}'
+        repo.path.write_bytes(bad)
+        with self.assertRaisesRegex(ValueError, "формат"):
+            repo.change("y", None, dict(id="y", revision=None, config={"title": "new"}))
+        self.assertEqual(repo.path.read_bytes(), bad)
+
+    def test_f02_lost_ack_after_commit_cannot_repeat_change(self):
+        w = self.window()
+        area = self.area(w)
+        db = self.db
+        class Worker:
+            async def desktop_leave_policy(self, guild, patch=None, expected=None):
+                if patch is None:
+                    return db.leave_policy(guild)
+                db.save_leave_policy(guild, 1, patch, expected=expected)
+                raise TimeoutError("Нет ответа")
+            async def desktop_leave_rows(self, guild):
+                return []
+        w.worker = SimpleNamespace(bot=True, loop=True)
+        def network(make, done, error, **kw):
+            try:
+                done(asyncio.run(make(Worker())))
+            except (ValueError, TimeoutError) as exc:
+                error(str(exc))
+        w.network = network
+        draw_leave(w, area)
+        area.findChildren(QSpinBox)[1].setValue(14)
+        area.save()
+        self.assertTrue(area.changed())
+        self.assertEqual(db.leave_policy(11)["maximum"], 14)
+        self.assertTrue(any("Запись не подтверждена" in x.text() for x in area.findChildren(QLabel)))
+        with db.db() as conn:
+            before = list(conn.iterdump())
+        area.save()
+        with db.db() as conn:
+            self.assertEqual(before, list(conn.iterdump()))
+        self.assertTrue(area.changed())
