@@ -471,7 +471,7 @@ class WorkspaceData:
                                  ORDER BY id DESC LIMIT 150""",
                               (guild, member, f"Участник {member} · %")).fetchall()
 
-    def save_family_identity(self, guild, member, actor, nickname, static_id):
+    def save_family_identity(self, guild, member, actor, nickname, static_id, *, expected=None):
         nickname, static_id = nickname.strip(), static_id.strip()
         if len(nickname) > 100 or len(static_id) > 32 or (static_id and
                 not (static_id.isascii() and static_id.isdecimal())):
@@ -481,6 +481,19 @@ class WorkspaceData:
             if not db.execute("SELECT 1 FROM directory_members WHERE guild=? AND member=? AND family=1",
                               (guild, member)).fetchone():
                 raise ValueError("Участник больше не входит в сохранённый состав семьи.")
+            identity_sql = """SELECT d.member, COALESCE(o.nickname,dp.nickname,p.nickname,'') nickname,
+                    COALESCE(o.static_id,dp.static_id,p.static_id,'') static_id
+                    FROM directory_members d LEFT JOIN profiles p USING(guild,member)
+                    LEFT JOIN discord_profiles dp USING(guild,member)
+                    LEFT JOIN profile_overrides o USING(guild,member)
+                    WHERE d.guild=? AND d.family=1"""
+            current = db.execute(identity_sql+" AND d.member=?", (guild, member)).fetchone()
+            if expected is not None and expected != {k: current[k] for k in ("nickname","static_id")}:
+                raise ValueError("Личное дело изменено. Откройте актуальную версию перед сохранением.")
+            if static_id and static_id != current["static_id"] and db.execute(
+                    identity_sql+" AND d.member<>? AND COALESCE(o.static_id,dp.static_id,p.static_id,'')=?",
+                    (guild,member,static_id)).fetchone():
+                raise ValueError("Static ID уже закреплён за другим участником семьи.")
             db.execute("""INSERT INTO profile_overrides(guild,member,nickname,static_id) VALUES(?,?,?,?)
                           ON CONFLICT(guild,member) DO UPDATE SET nickname=excluded.nickname,static_id=excluded.static_id""",
                        (guild, member, nickname or None, static_id or None))
@@ -490,6 +503,13 @@ class WorkspaceData:
             else:
                 db.execute("DELETE FROM rc4_static_pins WHERE guild=? AND member=?",(guild,member))
             self._log(db, guild, None, actor, f"Участник {member} · Изменены никнейм и Static ID в личном деле")
+
+        with self.db() as db:
+            confirmed = db.execute("SELECT nickname, static_id FROM profile_overrides WHERE guild=? AND member=?",
+                                   (guild,member)).fetchone()
+            if not confirmed or tuple(confirmed) != (nickname or None,static_id or None):
+                raise ValueError("Не удалось подтвердить запись личного дела. Обновите данные.")
+            return {"nickname": nickname, "static_id": static_id}
 
     def remove_visit(self, guild, event, member, actor, reason=""):
         with self.db() as db:

@@ -36,6 +36,10 @@ class MultiGuild:
                           ON CONFLICT(guild) DO UPDATE SET disabled=excluded.disabled""", (guild,not enabled))
             self._log(db, guild, None, actor, "Сервер подключён" if enabled else "Сервер отключён")
 
+    def member_note(self, guild, member, actor, **kwargs):
+        from .member_notes import member_note
+        return member_note(self, guild, member, actor, **kwargs)
+
     def notes(self, guild, member, text=None):
         with self.db() as db:
             if text is not None:

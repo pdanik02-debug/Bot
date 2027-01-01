@@ -129,7 +129,7 @@ class PersistenceTests(TestCase):
         draw_leave(w, area)
         channel = next(e for e in area.findChildren(QLineEdit) if "канала" in e.placeholderText())
         channel.setText("587")
-        maximum = area.findChildren(QSpinBox)[1]
+        maximum = area.findChild(QSpinBox, "leave-maximum")
         maximum.setValue(12)
         area.save()
         self.assertEqual(db.leave_policy(11)["maximum"], 12)
@@ -265,7 +265,7 @@ class PersistenceTests(TestCase):
                 error(str(exc))
         w.network = network
         draw_leave(w, area)
-        area.findChildren(QSpinBox)[1].setValue(14)
+        area.findChild(QSpinBox, "leave-maximum").setValue(14)
         area.save()
         self.assertTrue(area.changed())
         self.assertEqual(db.leave_policy(11)["maximum"], 14)

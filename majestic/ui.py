@@ -220,7 +220,7 @@ class Bars(QWidget):
                 center = left+column*(index+.5)
                 height = round((floor-top)*value/scale)
                 if height:
-                    painter.setBrush(QColor("#e6344e"))
+                    painter.setBrush(QColor("#916BFF"))
                     painter.setPen(Qt.PenStyle.NoPen)
                     painter.drawRoundedRect(round(center-width/2),floor-height,width,height,3,3)
                 painter.setPen(QColor("#c7c5d0"))
@@ -2130,6 +2130,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
             actions.addWidget(button,index//2,index%2)
         if self.owner_access():
             from .personnel_ui import edit_baseline
+            identity_box.addWidget(self.button("Служебная заметка и история", lambda: self.edit_member_note(player)))
             identity_box.addWidget(self.button("Дата получения ранга",
                 lambda: edit_baseline(self, player["guild"], player["member"])))
         content.addWidget(identity)

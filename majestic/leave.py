@@ -186,6 +186,10 @@ class LeaveData:
             self._leave_audit(db, number, actor, now, action, reason,
                               notify=policy["notify"] and action in ("approve", "reject", "extend", "finish"))
 
+        receipt = self.leave_receipt(guild, number, row["member"])
+        if receipt["revision"] != revision + 1 or receipt["state"] != state:
+            raise ValueError("Заявка изменилась после записи. Проверьте обновлённую версию.")
+
     def leave_expire(self, guild, now=None):
         now = int(time.time()) if now is None else now
         with self.db() as db:
@@ -203,6 +207,14 @@ class LeaveData:
                 self._leave_audit(db, row["id"], None, row["ends"], row["state"],
                                   notify=policy["notify"] and row["state"] == "completed")
             return len(rows)
+
+    def leave_receipt(self, guild, number, member):
+        with self.db() as db:
+            row = db.execute("""SELECT id, member, days, state, revision FROM rc13_leave
+                WHERE guild=? AND id=? AND member=?""", (guild, number, member)).fetchone()
+            if row is None:
+                raise ValueError("Заявка после записи не найдена. Обновите список.")
+            return dict(row)
 
     def leave_rows(self, guild, member=None, *, now=None):
         now = int(time.time()) if now is None else now

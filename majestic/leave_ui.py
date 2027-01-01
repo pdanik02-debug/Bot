@@ -1,5 +1,7 @@
 """Native owner workspace for leave policy, review and panel publication."""
-from PySide6.QtWidgets import QCheckBox, QInputDialog, QLineEdit
+from PySide6.QtCore import QDate, Qt
+from PySide6.QtWidgets import (QCalendarWidget, QCheckBox, QDateEdit, QInputDialog, QLineEdit,
+                               QTabBar, QVBoxLayout)
 
 from .leave_discord import STATUS
 from .rc12_workspace import Columns, form_for, guarded
@@ -17,6 +19,8 @@ def draw_leave(window, area):
     form = form_for(config)
     days = {key: PageSpinBox(minimum=1, maximum=365) for key in ("minimum", "maximum")}
     for title, key in (("Минимум дней", "minimum"), ("Максимум дней", "maximum")):
+        days[key].setObjectName("leave-" + key)
+        days[key].setAccessibleName(title)
         form.addRow(title, days[key])
     flags = {key: QCheckBox(title) for title, key in (
         ("Требуется одобрение", "approval"), ("Пауза цикла повышения", "pause"),
@@ -124,16 +128,152 @@ def draw_leave(window, area):
             end_date, accepted = QInputDialog.getText(window, "Продление", "Последний день · ГГГГ-ММ-ДД")
             if not accepted:
                 return
-        invoke(lambda worker, guild: worker.desktop_leave_action(
-            guild, row["id"], actions[choice], row["revision"], reason, end_date),
-            lambda _: window.rc12_reload_area())
+        def updated(result):
+            if window.job is None:
+                window.rc12_reload_area()
+            else:
+                window.job_continuation = guarded(area, window.rc12_reload_area)
+        if window.confirm_dialog("Решение по отпуску", f"{choice} · заявка №{row['id']}?"):
+            invoke(lambda worker, guild: worker.desktop_leave_action(
+                guild, row["id"], actions[choice], row["revision"], reason, end_date), updated)
+
+    def submit_own():
+        if area.changed and area.changed():
+            return status.setText("Сначала сохраните изменения правил.")
+        dialog, fields = window.form_dialog("Моя заявка на отпуск", size=(480, 370))
+        from datetime import datetime
+        today = QDate(datetime.now(window.zone()).date())
+        first, last = QDateEdit(today), QDateEdit(today)
+        for control in (first, last):
+            control.setCalendarPopup(True)
+            control.setMinimumDate(today)
+            control.setDisplayFormat("dd.MM.yyyy")
+        reason = QLineEdit(maxLength=400, placeholderText="Причина отсутствия")
+        response = label("", "muted")
+        duration = label("", "muted")
+        fields.addRow(label("Заявка подаётся от имени подключённого владельца.", "muted"))
+        fields.addRow("Первый день", first)
+        fields.addRow("Последний день", last)
+        fields.addRow(duration)
+        fields.addRow("Причина", reason)
+        fields.addRow(response)
+
+        def validate():
+            count = first.date().daysTo(last.date()) + 1
+            allowed = baseline["minimum"] <= count <= baseline["maximum"]
+            duration.setText((f"Дней включительно · {count}" if allowed else
+                              f"Выберите от {baseline['minimum']} до {baseline['maximum']} дней") +
+                             f" · {window.zone()}")
+            submit.setEnabled(allowed and bool(reason.text().strip()))
+
+        def send():
+            if not area.active or area.pending:
+                return
+            start, end = (c.date().toString(Qt.DateFormat.ISODate) for c in (first,last))
+            text = reason.text().strip()
+            response.setText("Проверяем даты и отправляем…")
+            area.pending = True
+            dialog.setEnabled(False)
+
+            def failed(message):
+                area.pending = False
+                dialog.setEnabled(True)
+                response.setText(str(message))
+
+            def submitted(receipt):
+                if (not isinstance(receipt, dict) or receipt.get("state") not in ("pending", "approved")
+                        or type(receipt.get("id")) is not int or type(receipt.get("days")) is not int):
+                    return failed("Запись не подтверждена. Проверьте список перед повторной отправкой.")
+                area.pending = False
+                dialog.accept()
+                window.statusBar().showMessage(f"Заявка №{receipt['id']} записана · {receipt['days']} дн.", 8000)
+                if window.job is None:
+                    window.rc12_reload_area()
+                else:
+                    window.job_continuation = guarded(area, window.rc12_reload_area)
+
+            window.rc12_request("v42-own-leave", lambda worker, guild:
+                                worker.desktop_own_leave(guild, start, end, text), submitted,
+                                response, on_error=failed)
+
+        submit = window.button("Подать заявку", send, True)
+        fields.addRow(window.button("Отмена",dialog.reject), submit)
+        first.dateChanged.connect(validate)
+        last.dateChanged.connect(validate)
+        reason.textChanged.connect(validate)
+        validate()
+        dialog.exec()
 
     def show(rows):
-        history.addWidget(window.detail_table(
-            ("№", "Участник Discord", "Начало", "Последний день", "Статус"),
-            [(row["id"], row["member"], window.local_date(row["starts"]).strftime("%d.%m.%Y"),
-              window.local_date(row["ends"]-1).strftime("%d.%m.%Y"), STATUS[row["status"]]) for row in rows],
-            accessible_name="Заявки на отпуск", open_row=lambda index: decisions(rows[index])))
+        from .ui import clear, horizontal
+        from PySide6.QtGui import QColor, QTextCharFormat
+        top = horizontal(history)
+        member = QLineEdit(placeholderText="Поиск по Discord ID")
+        top.addWidget(member, 1)
+        top.addWidget(window.button("Моя заявка", submit_own, True))
+        state = window.combo([("Все статусы", "")] + [(title, key) for key, title in STATUS.items()])
+        history.addWidget(state)
+        tabs = QTabBar()
+        calendar = QCalendarWidget()
+        tabs.addTab("Список")
+        tabs.addTab("Календарь")
+        history.addWidget(tabs)
+        history.addWidget(calendar)
+        info = label("", "muted")
+        history.addWidget(info)
+        results = QVBoxLayout()
+        history.addLayout(results)
+        colors = {"pending":"#FFC465", "scheduled":"#BDA3FF", "active":"#6FE2AC",
+                  "completed":"#BBC4DF", "cancelled":"#FF9DB1", "rejected":"#FF9DB1"}
+        intervals = [(row, QDate(window.local_date(row["starts"]).date()),
+                       QDate(window.local_date(row["ends"]-1).date())) for row in rows]
+
+        def render():
+            clear(results)
+            query = member.text().strip()
+            visible = [(r,a,b) for r,a,b in intervals if query in str(r["member"])
+                       and (not state.currentData() or r["status"] == state.currentData())]
+            calendar.setVisible(bool(tabs.currentIndex()))
+            if tabs.currentIndex():
+                calendar.setDateTextFormat(QDate(), QTextCharFormat())
+                month = QDate(calendar.yearShown(), calendar.monthShown(), 1)
+                for day in range(month.daysInMonth()):
+                    date = month.addDays(day)
+                    statuses = [r["status"] for r,a,b in visible if a <= date <= b]
+                    if statuses:
+                        fmt = QTextCharFormat()
+                        fmt.setForeground(QColor(colors[statuses[0]]))
+                        fmt.setToolTip(", ".join(STATUS[key] for key in statuses))
+                        calendar.setDateTextFormat(date, fmt)
+                selected = calendar.selectedDate()
+                visible = [(r,a,b) for r,a,b in visible if a <= selected <= b]
+            message = f"Найдено · {len(visible)}" if visible else "Нет заявок по выбранным условиям."
+            if len(rows) == 50:
+                message += " Показана выборка из 50 последних заявок с приоритетом ожидающих."
+            info.setText(message)
+            if not visible:
+                return
+            table = window.detail_table(("№", "Участник", "Начало", "Окончание", "Дней", "Статус"),
+                [(r["id"], r["member"], a.toString("dd.MM.yy"), b.toString("dd.MM.yy"), r["days"],
+                  STATUS[r["status"]]) for r,a,b in visible],
+                accessible_name="Заявки на отпуск", open_row=lambda i: decisions(visible[i][0]))
+            results.addWidget(table)
+            detail = label("Выберите строку, чтобы посмотреть причину.", "muted")
+            results.addWidget(detail)
+            def select():
+                if 0 <= table.currentRow() < len(visible):
+                    record = visible[table.currentRow()][0]
+                    detail.setText(f"Причина · {record['reason']}\nРешение · {record['decision'] or 'Ожидается'}")
+            table.itemSelectionChanged.connect(select)
+            table.selectRow(0)
+            results.addWidget(window.button("Открыть решение", lambda:
+                              decisions(visible[table.currentRow()][0]) if table.currentRow() >= 0 else None))
+        member.textChanged.connect(render)
+        state.currentIndexChanged.connect(render)
+        tabs.currentChanged.connect(render)
+        calendar.selectionChanged.connect(render)
+        calendar.currentPageChanged.connect(render)
+        render()
 
     async def read(worker, guild):
         policy = await worker.desktop_leave_policy(guild)
