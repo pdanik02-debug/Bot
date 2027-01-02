@@ -187,13 +187,17 @@ class ManagerTests(unittest.TestCase):
             return subprocess.run([sys.executable, args[-1]], check=True, capture_output=True, timeout=timeout)
 
         self.manager.run = Mock(side_effect=local_runner)
-        report = self.manager.stage_health(root, "v4.1.0-rc.13.1")
+        from majestic.server_api import VERSION
+        self.assertEqual(VERSION, "4.2.0-rc.13.1")
+        with self.assertRaisesRegex(KnownError, "версию и схему"):
+            self.manager.stage_health(root, "v4.1.0-rc.13.1")
+        report = self.manager.stage_health(root, "v4.2.0-rc.13.1")
         self.assertEqual(report, {"schema":19, "staging":"PASS", "checks":sorted(RC13_STAGING_CHECKS)})
         self.manager.run = Mock(return_value=Mock(stdout=json.dumps(
-            {"version":"4.1.0-rc.13.1", "schema":19, "contract":"rc13-staging-v1", "checks":["local_https"],
+            {"version":"4.2.0-rc.13.1", "schema":19, "contract":"rc13-staging-v1", "checks":["local_https"],
              "discord_gateway_connected":False})))
         with self.assertRaisesRegex(KnownError, "STAGING_CONTRACT"):
-            self.manager.stage_health(root, "v4.1.0-rc.13.1")
+            self.manager.stage_health(root, "v4.2.0-rc.13.1")
 
     def test_old_and_new_backup_status_persists(self):
         from scripts.server_backup import bundle

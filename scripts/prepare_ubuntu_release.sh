@@ -31,7 +31,14 @@ if (report.get("schema") != 19 or report.get("contract") != "rc13-staging-v1"
 PY
   sha256sum CramerHelper-Ubuntu.tar.gz > SHA256SUMS-Ubuntu.txt
   sha256sum -c SHA256SUMS-Ubuntu.txt
-  zip -q CramerHelper-Ubuntu.zip CramerHelper-Ubuntu.tar.gz SHA256SUMS-Ubuntu.txt
+  # Use fixed ZIP metadata so the local archive and Actions produce the same digest.
+  "$python_bin" -I - <<'PY'
+from pathlib import Path
+from zipfile import ZipFile, ZipInfo
+with ZipFile("CramerHelper-Ubuntu.zip", "x") as archive:
+    for name in ("CramerHelper-Ubuntu.tar.gz", "SHA256SUMS-Ubuntu.txt"):
+        archive.writestr(ZipInfo(name), Path(name).read_bytes())
+PY
   unzip -tq CramerHelper-Ubuntu.zip
 )
 cp "$work/CramerHelper-Ubuntu.zip" "$work/stage.json" "$out/"
