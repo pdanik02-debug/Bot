@@ -17,7 +17,7 @@ from majestic.manager_release import API, ReleaseFailure, SKIPPED, verify_releas
 from majestic.server_manager import ManagerWindow
 from scripts.manager_helper import Manager, REPO, PACKAGE, SUMS, ZIP_PACKAGE, ZIP_SUMS, WINDOWS_ZIP, staging_files
 
-TAG = "v4.2.0-rc.13.1"
+TAG = "v4.2.0-rc.13.2"
 RELEASE = f"{API}/releases/tags/{TAG}"
 REF = f"{API}/git/ref/tags/{TAG}"
 PREFIX = f"https://github.com/{REPO}/releases/download/{TAG}/"
@@ -232,6 +232,6 @@ class UpdateWindowTests(unittest.TestCase):
         self.assertTrue(w.stage_ready())
         self.assertTrue(w.plan_update_button.isEnabled())
         self.assertFalse(w.activation_ready())
-        w.tag.setText("v4.2.0-rc.13.2")
+        w.tag.setText("v4.2.0-rc.13.3")
         self.assertFalse(w.stage_button.isEnabled())
         self.blocked()
