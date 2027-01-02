@@ -5,11 +5,9 @@ from time import perf_counter, time
 import os
 from pathlib import Path
 import sys
-import tarfile
-from io import BytesIO
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import NamedTemporaryFile
 
-from scripts.manager_helper import Manager, staging_files
+from .manager_release import ReleaseFailure, SKIPPED, verify_release
 
 from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QInputDialog,
@@ -102,15 +100,16 @@ class ManagerWindow(QMainWindow):
         self.tag=QLineEdit(self.settings.value("tag",f"v{VERSION}"))
         update.addWidget(self.tag)
         self.update_checks={}
-        self.staging_package_ready = None
+        self.verified_release = self.staged_release = None
         self.check_table=self.table(update,("Проверка","Статус"))
-        self.check_table.setMaximumHeight(170)
-        self.paint_checks()
-        *_, self.confirm_update_button = self.add_buttons(update,
+        self.check_table.verticalHeader().setDefaultSectionSize(26)
+        self.check_table.setFixedHeight(196)
+        (self.release_button, self.stage_button, self.plan_update_button,
+         self.confirm_update_button) = self.add_buttons(update,
             ("Проверить релиз",self.check_release),("Проверить в staging",self.stage),
             ("Подготовить план",lambda:self.plan("activate")),
             ("Подтвердить обновление",lambda:self.confirm_plan("activate")))
-        self.confirm_update_button.setEnabled(False)
+        self.paint_checks()
         self.release_notes=QTextEdit(readOnly=True)
         update.addWidget(self.release_notes,1)
         self.update_plan=QTextEdit(readOnly=True)
@@ -176,7 +175,7 @@ class ManagerWindow(QMainWindow):
         self.maintenance = Maintenance(self,self.pages["Обслуживание"])
         self.target.textEdited.connect(self.invalidate_profile)
         self.port.textEdited.connect(self.invalidate_profile)
-        self.tag.textEdited.connect(self.invalidate_release)
+        self.tag.textChanged.connect(self.invalidate_release)
         self.previous.textEdited.connect(lambda _:self.invalidate_plan())
         self.auto_connect=auto_connect
         self.nav.currentRowChanged.connect(self.tab_refresh)
@@ -210,16 +209,18 @@ class ManagerWindow(QMainWindow):
 
     def invalidate_release(self,*_):
         self.invalidate_plan()
-        self.staging_package_ready = None
-        for key in ("SHA-256","Staging"):
+        self.verified_release = self.staged_release = None
+        for key in ("GitHub Release","Пакет Ubuntu","SHA-256","Staging"):
             self.update_checks.pop(key,None)
         self.paint_checks()
         self.release_notes.clear()
         self.update_plan.clear()
 
     def paint_checks(self):
-        self.rows(self.check_table,[(name,self.update_checks.get(name,"Ожидает проверки")) for name in
-                                   ("Подключение","SHA-256","Копия и восстановление","Staging")])
+        keys = ("GitHub Release", "Пакет Ubuntu", "SHA-256", "Подключение", "Копия и восстановление", "Staging")
+        self.rows(self.check_table,[("VPS по SSH" if key == "Подключение" else key,
+                                     self.update_checks.get(key,"Ожидает проверки")) for key in keys])
+        self.update_controls()
         for row in range(self.check_table.rowCount()):
             item=self.check_table.item(row,1)
             if item.text()=="PASS":
@@ -229,7 +230,7 @@ class ManagerWindow(QMainWindow):
     def invalidate_profile(self,*_):
         self.verified_copies.clear()
         self.update_checks.clear()
-        self.staging_package_ready = None
+        self.verified_release = self.staged_release = None
         self.paint_checks()
         self.invalidate_plan()
         self.backup_table.clearSelection()
@@ -368,7 +369,7 @@ class ManagerWindow(QMainWindow):
         self.job=None
         for button in self.buttons:
             button.setEnabled(True)
-        self.confirm_update_button.setEnabled(self.activation_ready())
+        self.update_controls()
         self.target.setEnabled(True)
         self.port.setEnabled(True)
         self.profiles.setEnabled(True)
@@ -444,8 +445,24 @@ class ManagerWindow(QMainWindow):
             self.overview_cards[key].setText(value)
         self.rows(self.overview_table,self.overview_rows(result))
 
+    def package_ready(self):
+        proof = self.verified_release
+        return bool(proof and proof.tag == self.tag.text().strip() and not proof.missing
+                    and all(self.update_checks.get(key) == "PASS"
+                            for key in ("GitHub Release", "Пакет Ubuntu", "SHA-256")))
+
+    def stage_ready(self):
+        return (self.package_ready() and self.staged_release is self.verified_release
+                and self.update_checks.get("Staging") == "PASS"
+                and self.update_checks.get("Подключение") == "PASS")
+
+    def update_controls(self):
+        self.stage_button.setEnabled(not self.job and self.package_ready())
+        self.plan_update_button.setEnabled(not self.job and self.stage_ready())
+        self.confirm_update_button.setEnabled(not self.job and self.activation_ready())
+
     def activation_ready(self):
-        return bool(self.last_plan and self.last_plan[0]["mode"] == "activate"
+        return bool(self.stage_ready() and self.last_plan and self.last_plan[0]["mode"] == "activate"
                     and self.last_plan[0]["tag"] == self.tag.text().strip()
                     and self.last_plan[0].get("valid_until", 0) > time()
                     and self.last_plan[1] == (self.target.text().strip(), self.port.text())
@@ -458,80 +475,86 @@ class ManagerWindow(QMainWindow):
         self.invalidate_release()
         tag = self.tag.text().strip()
 
+        self.update_checks["GitHub Release"] = "Проверка…"
+        self.paint_checks()
+
         def verify(*_):
-            with TemporaryDirectory() as directory:
-                root = Path(directory)
-                manager = Manager(config=root, workspace=root)
-                metadata = manager.release(tag)
-                package, inner_hash = manager.verified_package(metadata)
-                try:
-                    with tarfile.open(fileobj=BytesIO(package), mode="r:gz") as archive:
-                        files = {item.name for item in archive if item.isfile()}
-                    missing = [name for name in staging_files(tag) if name not in files]
-                except tarfile.TarError:
-                    raise ValueError("TAR_INVALID: пакет Ubuntu не читается.") from None
-                return metadata, inner_hash, missing
+            try:
+                return verify_release(tag)
+            except ReleaseFailure as exc:
+                return exc
+
+        def failed(message, *, published=False, checksum=SKIPPED):
+            if tag != self.tag.text().strip():
+                return
+            self.update_checks.update({"GitHub Release":"PASS" if published else "FAIL",
+                                       "Пакет Ubuntu":"FAIL" if published else SKIPPED,
+                                       "SHA-256":checksum, "Staging":"Заблокировано"})
+            self.paint_checks()
+            self.status.setText("Обновление заблокировано. Подробности в разделе «Обновления».")
+            self.release_notes.setPlainText(str(message))
+            self.update_plan.setPlainText("Для обновления нужен опубликованный Release с пакетом Ubuntu и "
+                                          "подтверждёнными контрольными суммами. Повторите проверку после исправления.")
 
         def show(result):
             if tag != self.tag.text().strip():
                 return
-            metadata, inner_hash, missing = result
-            if missing:
+            if isinstance(result, ReleaseFailure):
+                failed(result, published=result.published, checksum=result.checksum)
+                return
+            self.verified_release = result
+            metadata = result.metadata
+            self.update_checks.update({"GitHub Release":"PASS", "SHA-256":"PASS",
+                                       "Пакет Ubuntu":"FAIL" if result.missing else "PASS"})
+            if result.missing:
                 self.update_checks["Staging"] = "FAIL"
                 self.update_plan.setPlainText(
-                    "STAGING_SCRIPT_MISSING: отсутствуют " + ", ".join(missing))
-            self.staging_package_ready = not missing
-            self.update_checks["SHA-256"] = "PASS"
+                    "STAGING_SCRIPT_MISSING: отсутствуют " + ", ".join(result.missing))
             self.paint_checks()
-            self.status.setText("SHA-256 Ubuntu: PASS." if not missing else "SHA-256 Ubuntu: PASS. Staging: FAIL.")
+            self.status.setText("SHA-256 Ubuntu: PASS." if not result.missing else "SHA-256 Ubuntu: PASS. Staging: FAIL.")
             assets = "\n".join(f"{asset['name']} · {self.size(asset['bytes'])}" for asset in metadata["assets"])
             self.release_notes.setPlainText(f"{tag} · SHA-256 Ubuntu: PASS\n"
                 f"{metadata['manifest']} → {metadata['package']}\n"
-                f"SHA-256 tar.gz: {inner_hash}\nФайлы GitHub:\n{assets}\n\n{metadata['notes']}")
-
-        def failed(message):
-            if tag == self.tag.text().strip():
-                self.update_checks["SHA-256"] = "FAIL"
-                self.paint_checks()
-                self.release_notes.setPlainText(message)
+                f"SHA-256 загрузки: {result.outer}\nSHA-256 tar.gz: {result.inner}\n"
+                f"Файлы GitHub:\n{assets}\n\n{metadata['notes']}")
 
         self.task("Локальная проверка GitHub", verify, show, local=True, failed=failed)
 
     def stage(self):
         if self.job:
             return
-        if self.staging_package_ready is not True:
-            if self.staging_package_ready is False:
-                self.status.setText(self.update_plan.toPlainText())
-            else:
-                self.status.setText("Сначала проверьте опубликованный пакет GitHub.")
+        if not self.package_ready():
+            self.status.setText("Сначала проверьте опубликованный пакет GitHub и его SHA-256.")
             return
         self.invalidate_plan()
-        tag = self.tag.text().strip()
+        proof = self.verified_release
+        self.staged_release = None
         self.update_checks.pop("Staging", None)
         self.paint_checks()
 
         def staged(item):
-            if tag != self.tag.text().strip():
+            if proof is not self.verified_release:
                 return
-            if item.get("tag") != tag:
-                failed("STAGING_TAG_MISMATCH: сервер вернул результат для другого тега.")
+            if not proof.matches_stage(item):
+                failed("STAGING_MISMATCH: сервер не подтвердил тег, схему, статус или обе суммы SHA-256 "
+                       "проверенного пакета. Обновление заблокировано.")
                 return
-            self.update_checks.update({"Подключение":"PASS","SHA-256":"PASS","Staging":item["staging"]})
+            self.staged_release = proof
+            self.update_checks.update({"Подключение":"PASS","Staging":"PASS"})
             self.paint_checks()
-            self.update_plan.setPlainText(f"{item['tag']} · staging {item['staging']}\n"
+            self.update_plan.setPlainText(f"{proof.tag} · staging PASS\n"
                 f"Схема SQLite {item['schema']}\nSHA-256  {item['sha256']}")
 
         def failed(message):
-            if tag == self.tag.text().strip():
+            if proof is self.verified_release:
                 if message == "Некорректное значение поля «tag».":
-                    message += (f" Сервер отклонил проверенный тег {tag}. Проверьте и обновите "
-                                "/usr/local/sbin/cramer-manager на TEST отдельно от приложения.")
+                    message += " Серверный помощник не поддерживает формат тега. Установка заблокирована."
                 self.update_checks["Staging"] = "FAIL"
                 self.paint_checks()
+                self.status.setText("Staging: FAIL. Обновление заблокировано.")
                 self.update_plan.setPlainText(message)
 
-        self.request("stage","Проверки staging",staged,tag=tag,failed=failed)
+        self.request("stage","Проверки staging",staged,tag=proof.tag,failed=failed)
 
     def render_backups(self,items,selected=None):
         selected=selected or self.selected_archive()
@@ -632,8 +655,7 @@ class ManagerWindow(QMainWindow):
         self.task("Зашифрованная выгрузка",save,lambda name:self.status.setText(f"Сохранено · {name}"))
 
     def plan(self, mode):
-        if mode == "activate" and any(self.update_checks.get(key) != "PASS"
-                                      for key in ("Подключение", "SHA-256", "Staging")):
+        if mode == "activate" and not self.stage_ready():
             self.status.setText("Сначала завершите проверку подключения, SHA-256 и staging.")
             return
         self.invalidate_plan()
@@ -784,7 +806,8 @@ def main():
     app.setStyleSheet(STYLE)
     app.setApplicationName("CramerServerManager")
     patch_smoke = "--smoke-test-release-rc131" in sys.argv
-    release_smoke = patch_smoke or "--smoke-test-release" in sys.argv
+    missing_smoke = "--smoke-test-release-missing" in sys.argv
+    release_smoke = missing_smoke or patch_smoke or "--smoke-test-release" in sys.argv
     maintenance_smoke = "--smoke-test-maintenance" in sys.argv
     journal_smoke = "--smoke-test-journal" in sys.argv
     plan_smoke = "--smoke-test-plan" in sys.argv
@@ -830,7 +853,9 @@ def main():
             return 1
         QTimer.singleShot(250,app.quit)
     elif release_smoke:
-        window.tag.setText("v4.1.0-rc.13.1" if patch_smoke else "v4.1.0-rc.13")
+        window.nav.setCurrentRow(1)
+        window.tag.setText("v4.2.0-rc.13.1" if missing_smoke else
+                           "v4.1.0-rc.13.1" if patch_smoke else "v4.1.0-rc.13")
 
         def forbid_ssh(*_):
             raise AssertionError("Local release verification must not use SSH.")
@@ -839,9 +864,22 @@ def main():
             if window.job is not None:
                 return
             poll.stop()
+            if not window.grab().save(f"release-{window.tag.text()}.png"):
+                app.exit(1)
+                return
+            if missing_smoke:
+                blocked = (window.update_checks.get("GitHub Release") == "FAIL"
+                           and window.update_checks.get("SHA-256") == SKIPPED
+                           and "GITHUB_HTTP_404" in window.release_notes.toPlainText()
+                           and not window.stage_button.isEnabled()
+                           and not window.plan_update_button.isEnabled()
+                           and not window.confirm_update_button.isEnabled()
+                           and not window.activation_ready())
+                app.exit(0 if blocked else 1)
+                return
             if patch_smoke:
                 app.exit(0 if window.update_checks.get("SHA-256") == "PASS"
-                         and window.staging_package_ready is True
+                         and window.package_ready() and window.stage_button.isEnabled()
                          and not window.confirm_update_button.isEnabled() else 1)
                 return
             if (window.update_checks.get("SHA-256") != "PASS"
@@ -856,7 +894,7 @@ def main():
         window.connection_factory = forbid_ssh
         poll = QTimer(window, interval=100)
         poll.timeout.connect(finish_release_smoke)
-        QTimer.singleShot(0, window.check_release)
+        QTimer.singleShot(0, window.release_button.click)
         QTimer.singleShot(0, poll.start)
     elif smoke:
         QTimer.singleShot(250,app.quit)

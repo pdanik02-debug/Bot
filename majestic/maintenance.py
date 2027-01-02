@@ -1,7 +1,6 @@
 """Administrative profile of the existing Manager. No shell or command input from the GUI."""
 import base64
 import hashlib
-import io
 import json
 import logging
 from pathlib import Path
@@ -9,9 +8,9 @@ import re
 import subprocess
 import sys
 import tarfile
-from tempfile import TemporaryDirectory
 
-from scripts.manager_helper import Manager, version_key, staging_files
+from scripts.manager_helper import version_key
+from .manager_release import verify_release, ReleaseFailure
 from scripts.manager_inspect import EXPECTED, DEPENDENCY, REVISIONS, TAGS
 from .manager_protocol import silent_process_options
 
@@ -161,17 +160,16 @@ def plan(info, rollback=False):
 
 
 def release_check(tag, add):
-    with TemporaryDirectory() as directory:
-        manager = Manager(config=Path(directory), workspace=Path(directory))
-        release = manager.release(tag)
-        add("GitHub API","PASS","Метаданные и манифест · "+tag)
-        data, inner = manager.verified_package(release)
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
-            files = {item.name for item in archive if item.isfile()}
-        missing = set(staging_files(tag)) - files
-        if missing:
-            raise ValueError("STAGING_SCRIPT_MISSING")
-        return release["sha256"], inner
+    try:
+        result = verify_release(tag)
+    except ReleaseFailure as exc:
+        if exc.published:
+            add("GitHub API","PASS","Релиз и Git-тег подтверждены · "+tag)
+        raise
+    add("GitHub API","PASS","Метаданные и манифест · "+tag)
+    if result.missing:
+        raise ValueError("STAGING_SCRIPT_MISSING")
+    return result.outer, result.inner
 
 
 def diagnose(peer, tag):
@@ -240,7 +238,9 @@ def diagnose(peer, tag):
         if not re.fullmatch("[A-Z_0-9]{3,40}",code):
             code = "RELEASE_INVALID"
         if not any(row[0]=="GitHub API" for row in rows):
-            add("GitHub API","FAIL",code+" · Проверьте доступ к релизу и манифесту.")
+            detail = (f"Опубликованный релиз {tag} не найден или недоступен. SHA-256 не проверена."
+                      if code=="GITHUB_HTTP_404" else "Проверьте доступ к релизу и манифесту.")
+            add("GitHub API","FAIL",code+" · "+detail)
             add("Архив Ubuntu","SKIPPED","Метаданные не подтверждены.")
         else:
             add("Архив Ubuntu","FAIL",code+" · Проверьте формат пакета и SHA-256.")

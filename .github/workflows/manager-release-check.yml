@@ -1,0 +1,56 @@
+name: Manager 4.2 release verification
+on:
+  push:
+    branches: [fix/v42-manager-release-check]
+permissions:
+  contents: read
+jobs:
+  manager:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+          cache: pip
+      - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - run: python -m pip check
+      - name: Manager regression tests
+        run: |
+          mkdir evidence
+          foreach ($pattern in 'test*manager*.py','test_maintenance.py') {
+            $log = "evidence/tests-$($pattern.Replace('*','_')).txt"
+            python -X faulthandler -m unittest discover -s tests -p $pattern -v *> $log
+            $exitCode = $LASTEXITCODE
+            Get-Content $log
+            if ($exitCode) {
+              Write-Host "::error::$((Get-Content $log -Tail 25) -join '%0A')"
+              exit $exitCode
+            }
+            Write-Host "::notice::$pattern $((Get-Content $log -Tail 4) -join ' ')"
+          }
+      - name: Build GUI and run packaged release checks
+        run: python scripts/build_manager_qa.py
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/CramerServerManager.exe
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/SHA256SUMS.txt
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          path: evidence
+          name: Manager-Windows-evidence
+          if-no-files-found: warn
