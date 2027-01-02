@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
-from PySide6.QtCore import QDate, QDateTime, QProcess, QSettings, QSize, QSignalBlocker, Qt, QTimeZone, QTimer, QUrl
+from PySide6.QtCore import QDate, QDateTime, QEvent, QObject, QPoint, QProcess, QSettings, QSize, QSignalBlocker, Qt, QTimeZone, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCalendarWidget, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
@@ -157,6 +157,45 @@ def clear(layout):
             item.widget().deleteLater()
         elif item.layout():
             clear(item.layout())
+
+
+class _EventRosterFit(QObject):
+    """Keep the first view of the regular roster aligned to complete rows."""
+    def __init__(self, dialog, table):
+        super().__init__(table)
+        self.table = table
+        self.area = dialog.findChild(QScrollArea, "dialog-scroll")
+        self.timer = QTimer(self, singleShot=True)
+        self.timer.timeout.connect(self.fit)
+        self.area.viewport().installEventFilter(self)
+        table.installEventFilter(self)
+        table.horizontalHeader().geometriesChanged.connect(self.schedule)
+        self.schedule()
+
+    def schedule(self):
+        self.timer.start(0)
+
+    def eventFilter(self, widget, event):
+        if event.type() in (QEvent.Type.Show, QEvent.Type.Resize, QEvent.Type.Move):
+            self.schedule()
+        return False
+
+    def fit(self):
+        table = self.table
+        if not table.isVisible():
+            return
+        content = self.area.widget()
+        top = table.mapTo(content, QPoint()).y()
+        frame = 2 * table.frameWidth() + table.horizontalHeader().height()
+        available = self.area.viewport().height() - top - content.layout().contentsMargins().bottom()
+        row = table.verticalHeader().defaultSectionSize()
+        count = min(6, table.rowCount())
+        # On short screens scroll the whole form, keeping a usable table.
+        if available >= frame + row:
+            count = min(count, (available - frame) // row)
+        height = frame + count * row
+        if table.height() != height or table.minimumHeight() != height:
+            table.setFixedHeight(height)
 
 
 class ClickableCard(QFrame):
@@ -2709,7 +2748,14 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
                                       values, accessible_name=title)
             table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
             table.setColumnWidth(0, 52)
-            form.addRow(table)
+            if row["event_type"] == "regular":
+                roster_box = QVBoxLayout()
+                roster_box.addWidget(table)
+                roster_box.addStretch(1)
+                form.addRow(roster_box)
+                _EventRosterFit(dialog, table)
+            else:
+                form.addRow(table)
         dialog.exec()
 
     def event_fields(self, form, data, *, access=None, timers=None, rates=None):
