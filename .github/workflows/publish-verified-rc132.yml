@@ -1,0 +1,123 @@
+name: Publish verified RC13.2 without rebuilding
+on:
+  push:
+    branches: [publish/rc132-verified]
+    paths: [.github/workflows/publish-verified-rc132.yml]
+permissions:
+  actions: read
+  contents: read
+concurrency: publish-verified-rc132
+env:
+  TARGET: 9727340aae1434ed9b1274d3b26bd53f67a9eb38
+  TAG: v4.2.0-rc.13.2
+  TITLE: Cramer Helper 4.2.0-rc.13.2
+  SUMS: 1bc5ec35718362386473c25aca9fe1f8ab4cd23b006f4ba91cfaee8d80de8dcc
+  GH_REPO: pdanik02-debug/Bot
+jobs:
+  windows:
+    if: github.repository == 'pdanik02-debug/Bot'
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53324503737
+          name: CramerHelper-v4.2.0-rc.13.2
+      - name: Verify pinned files then start the archived EXEs
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((Get-FileHash SHA256SUMS.txt).Hash -ne $env:SUMS) {throw 'Bad manifest'}
+          $files = @{}
+          foreach ($line in Get-Content SHA256SUMS.txt) {
+            $hash, $name = $line -split '  '
+            $files[$name] = $hash
+          }
+          foreach ($name in 'CramerHelper-Windows.zip','CramerHelper-Ubuntu.zip','RELEASE_NOTES_RU.md') {
+            if ((Get-FileHash $name).Hash -ne $files[$name]) {throw "Mismatch $name"}
+          }
+          Expand-Archive CramerHelper-Windows.zip -DestinationPath portable
+          $env:QT_QPA_PLATFORM='windows'
+          $env:PATH="$env:SystemRoot\System32;$env:SystemRoot\System32\OpenSSH;$env:SystemRoot"
+          foreach ($name in 'CramerHelper.exe','CramerStaff.exe','CramerServerManager.exe') {
+            $exe=(Resolve-Path "portable/$name").Path
+            if ((Get-FileHash $exe).Hash -ne $files[$name]) {throw "Mismatch $name"}
+            $p=Start-Process $exe -ArgumentList '--smoke-test' -WorkingDirectory (Resolve-Path portable).Path -PassThru
+            if (!$p.WaitForExit(120000) -or $p.ExitCode -ne 0) {throw "Smoke failed $name"}
+            Write-Host "::notice::$name SHA-256 and smoke PASS"
+          }
+  publish:
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53324503737
+          name: CramerHelper-v4.2.0-rc.13.2
+      - name: Check release inputs and provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/branches/candidate/v42-rc132 --jq .commit.sha)" = "$TARGET"
+          gh api repos/$GH_REPO/actions/runs/53324503737 | jq -e '.conclusion=="success" and .head_sha==env.TARGET and .head_branch=="candidate/v42-rc132"'
+          gh api repos/$GH_REPO/actions/runs/53324503737/artifacts > artifacts.json
+          echo "$SUMS  SHA256SUMS.txt" | sha256sum -c -
+          unzip -tq CramerHelper-Windows.zip
+          unzip -j CramerHelper-Windows.zip '*.exe' BUILD_REPORT_RU.md
+          grep -F "$TARGET" BUILD_REPORT_RU.md
+          unzip -tq CramerHelper-Ubuntu.zip
+          unzip CramerHelper-Ubuntu.zip
+          sha256sum -c SHA256SUMS-Ubuntu.txt
+          sha256sum -c SHA256SUMS.txt
+          gh api "repos/$GH_REPO/contents/RELEASE_NOTES_RU.md?ref=$TARGET" --jq .content | base64 -d | cmp - RELEASE_NOTES_RU.md
+          for f in CramerHelper-Windows.zip CramerHelper-Ubuntu.zip CramerHelper.exe CramerStaff.exe CramerServerManager.exe RELEASE_NOTES_RU.md SHA256SUMS.txt; do
+            digest=$(sha256sum "$f" | cut -d' ' -f1)
+            jq -e --arg f "$f" --arg d "sha256:$digest" '[.artifacts[]|select(.name==$f and .digest==$d and .expired==false and .workflow_run.head_sha==env.TARGET)]|length==1' artifacts.json
+          done
+          echo "::notice::All seven files match run 53324503737 and $TARGET"
+      - name: Create only a new prerelease with the verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::Publication stopped at line $LINENO"' ERR
+          gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" | jq -e 'length==0'
+          gh api "repos/$GH_REPO/releases?per_page=100" --paginate --jq '.[].tag_name' > releases.txt
+          if grep -Fxq "$TAG" releases.txt; then exit 1; fi
+          files=(CramerHelper-Windows.zip CramerHelper-Ubuntu.zip CramerHelper.exe CramerStaff.exe CramerServerManager.exe SHA256SUMS.txt RELEASE_NOTES_RU.md)
+          gh release create "$TAG" "${files[@]}" --target "$TARGET" --title "$TITLE" --notes-file RELEASE_NOTES_RU.md --prerelease --draft --latest=false
+          gh api "repos/$GH_REPO/releases?per_page=100" --paginate > releases.json
+          id=$(jq -ser '[.[][]|select(.draft and .tag_name==env.TAG and .target_commitish==env.TARGET)] | if length==1 then .[0].id else error("Missing or ambiguous draft") end' releases.json)
+          gh api "repos/$GH_REPO/releases/$id" > draft.json
+          jq -e '.draft and .prerelease and .target_commitish==env.TARGET and .tag_name==env.TAG and .name==env.TITLE and (.assets|length==7)' draft.json
+          for f in "${files[@]}"; do
+            digest=$(sha256sum "$f" | cut -d' ' -f1)
+            jq -e --arg f "$f" --arg d "sha256:$digest" '[.assets[]|select(.name==$f and .state=="uploaded" and .digest==$d)]|length==1' draft.json
+          done
+          gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" | jq -e 'length==0'
+          gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$TARGET" | jq -e '.object.sha==env.TARGET'
+          gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false -F prerelease=true -f make_latest=false | jq -e '.draft==false and .prerelease'
+          echo "::notice::Published release $id"
+      - name: Verify public API and download every attachment
+        run: |
+          set -euo pipefail
+          base="https://api.github.com/repos/$GH_REPO"
+          curl -fsSL --retry 4 --retry-all-errors "$base/releases/tags/$TAG" > public.json
+          jq -e '.draft==false and .prerelease and .tag_name==env.TAG and .name==env.TITLE and (.assets|length==7)' public.json
+          curl -fsSL --retry 4 --retry-all-errors "$base/git/ref/tags/$TAG" | jq -e '.object.type=="commit" and .object.sha==env.TARGET'
+          mkdir downloaded
+          for f in CramerHelper-Windows.zip CramerHelper-Ubuntu.zip CramerHelper.exe CramerStaff.exe CramerServerManager.exe SHA256SUMS.txt RELEASE_NOTES_RU.md; do
+            url=$(jq -er --arg f "$f" '.assets[]|select(.name==$f)|.browser_download_url' public.json)
+            test "$url" = "https://github.com/$GH_REPO/releases/download/$TAG/$f"
+            curl -fsSL --retry 4 --retry-all-errors "$url" -o "downloaded/$f"
+            cmp "$f" "downloaded/$f"
+            echo "::notice::Verified public download $(sha256sum "$f")"
+          done
+          cd downloaded
+          sha256sum -c SHA256SUMS.txt
