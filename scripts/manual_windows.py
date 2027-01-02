@@ -91,9 +91,9 @@ def build():
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     (dist / "AUDIT_RU.md").write_text(Path("docs/v42/DEVELOPMENT_RU.md").read_text(encoding="utf8") + "\n\n" + Path("AUDIT_V42_RU.md").read_text(encoding="utf8") +
         f"\nСборка {sha} · https://github.com/pdanik02-debug/Bot/actions/runs/{os.environ['GITHUB_RUN_ID']}\n", encoding="utf8")
-    (dist / "BUILD_REPORT_RU.md").write_text(f"""# Cramer Helper v4.2 · промежуточная сборка для проверки
+    (dist / "BUILD_REPORT_RU.md").write_text(f"""# Cramer Helper v4.2 · кандидат для проверки
 Строка совместимости {VERSION}.
-База приложения baa7d1376bfa8cf62e4c58b88982a9679cad1ce7. Коммит сборки {sha}, {datetime.now(timezone.utc).isoformat()}, Python {platform.python_version()} x64.
+Коммит сборки {sha}, {datetime.now(timezone.utc).isoformat()}, Python {platform.python_version()} x64.
 Windows 10/11 x64. PyInstaller 6.16.0, GUI, встроенные Python, PySide6, Qt,
 иконка, SQLite, discord.py, aiogram, tzdata, Pillow, keyring. Без установщика.
 Распакуйте ZIP в отдельную папку. Запустите CramerHelper.exe из нового профиля

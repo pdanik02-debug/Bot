@@ -1,0 +1,138 @@
+name: Cramer 4.2 release candidate QA
+on:
+  push:
+    branches: [candidate/v42-rc131]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - run: python -m pip check
+      - run: python -X utf8 scripts/manual_windows.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-input
+          path: |
+            dist/CramerHelper_Portable.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Windows regression
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: '1'
+        run: |
+          foreach ($suite in 'general','workspace') {
+            python scripts/run_rc12_windows_tests.py $suite *> "evidence/$suite.txt"
+            $code = $LASTEXITCODE
+            $summary = (Get-Content "evidence/$suite.txt" -Tail 25) -join '%0A'
+            if ($code) { Write-Host "::error::$summary"; exit $code }
+            Write-Host "::notice::$suite $((Get-Content "evidence/$suite.txt" -Tail 4) -join ' ')"
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-evidence
+          path: evidence
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify both archived versions and SQLite recovery
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse v4.1.0-rc.13.1^{commit})" = 0902ae15988a8ba6b1d9a45a5c25c970692dc000
+          python -m pip install -r deploy/ubuntu/requirements.txt
+          python -m pip check
+          bash scripts/prepare_ubuntu_release.sh v4.2.0-rc.13.1 "$(command -v python)" linux
+          unzip linux/CramerHelper-Ubuntu.zip
+          sha256sum -c SHA256SUMS-Ubuntu.txt
+          mkdir unpacked
+          tar xzf CramerHelper-Ubuntu.tar.gz -C unpacked
+          python -I scripts/check_upgrade_v42.py unpacked | tee linux/upgrade.json
+          echo "::notice::$(cat linux/upgrade.json)"
+      - name: Isolated systemd staging with local package source
+        run: |
+          set -euo pipefail
+          root=/opt/cramer-rc13-lab
+          sudo install -d -m 0755 "$root" "$root/candidate"
+          sudo install -d -m 0700 "$root/state" "$root/config"
+          sudo cp CramerHelper-Ubuntu.tar.gz SHA256SUMS-Ubuntu.txt scripts/acceptance/lab.py "$root/"
+          sudo tar xzf CramerHelper-Ubuntu.tar.gz -C "$root/candidate"
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin cramer-stage
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-venv
+          sudo /usr/bin/python3 -m venv "$root/runtime-venv"
+          sudo "$root/runtime-venv/bin/pip" install -r "$root/candidate/deploy/ubuntu/requirements.txt"
+          sudo "$root/runtime-venv/bin/python" "$root/lab.py" stage | tee linux/systemd.json
+          echo "::notice::$(cat linux/systemd.json)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-input
+          path: linux
+          if-no-files-found: error
+  kit:
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-input
+          path: windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-input
+          path: linux
+      - name: Check and assemble the exact tested archives
+        run: |
+          set -euo pipefail
+          sed -i 's/\r$//' windows/SHA256SUMS.txt
+          (cd windows && grep -E '^[0-9a-f]{64}  CramerHelper_Portable\.zip$' SHA256SUMS.txt | sha256sum -c -)
+          mv windows/CramerHelper_Portable.zip CramerHelper-Windows.zip
+          mv linux/CramerHelper-Ubuntu.zip .
+          unzip -q CramerHelper-Windows.zip -d windows
+          (cd windows && sha256sum -c <(grep -E '  Cramer(Helper|ServerManager|Staff)\.exe$' SHA256SUMS.txt))
+          for app in Helper ServerManager Staff; do test -s "windows/Cramer$app.exe"; done
+          unzip -q CramerHelper-Ubuntu.zip
+          sha256sum -c SHA256SUMS-Ubuntu.txt
+          sha256sum CramerHelper-Windows.zip CramerHelper-Ubuntu.zip > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          while read -r line; do echo "::notice::$line"; done < SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CramerHelper-v4.2.0-rc.13.1
+          path: |
+            CramerHelper-Windows.zip
+            CramerHelper-Ubuntu.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: CramerHelper-Windows.zip
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: CramerHelper-Ubuntu.zip
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: SHA256SUMS.txt
+          archive: false
+          if-no-files-found: error

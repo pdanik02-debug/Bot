@@ -47,7 +47,7 @@ class ManagerTests(unittest.TestCase):
 
         ordered = ["v4.0.0-rc.6", "v4.1.0-beta.1", "v4.1.0-beta.10", "v4.1.0-rc.9",
                    "v4.1.0-rc.13", "v4.1.0-rc.13.0", "v4.1.0-rc.13.1", "v4.1.0-rc.13.2",
-                   "v4.1.0-rc.13.10", "v4.1.0-rc.14", "v4.1.0", "v4.1.1-beta.1", "v4.10.0"]
+                   "v4.1.0-rc.13.10", "v4.1.0-rc.14", "v4.1.0", "v4.1.1-beta.1", "v4.2.0-rc.13.1", "v4.10.0"]
         self.assertEqual(sorted(reversed(ordered), key=version_key), ordered)
         for tag in ordered:
             modern = ordered.index(tag) >= ordered.index("v4.1.0-rc.13")
@@ -59,7 +59,7 @@ class ManagerTests(unittest.TestCase):
 
         client = ManagerConnection("operator@test.example")
         for tag in ("v4.1.0", "v4.1.0-beta.1", "v4.1.0-rc.13", "v4.1.0-rc.13.1",
-                    "v4.1.0-rc.13.2", "v4.1.0-rc.14", "v4.0.0-rc.6"):
+                    "v4.1.0-rc.13.2", "v4.1.0-rc.14", "v4.2.0-rc.13.1", "v4.0.0-rc.6"):
             with self.subTest(tag=tag):
                 prefix = f"https://github.com/{REPO}/releases/download/{tag}/"
                 info = {"tag_name":tag, "draft":False, "assets":[

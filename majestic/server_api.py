@@ -9,7 +9,7 @@ import ssl
 import threading
 import time
 
-VERSION = "4.1.0-rc.13.1"
+VERSION = "4.2.0-rc.13.1"
 PROTOCOL = 1
 CAPABILITIES = ("rc12-publications","rc12-ranks","rc12-personnel","rc12-hub","rc13-leave","rc13-voice","rc13-panels","rc13-journal","v42-checked-writes","v42-ledger-filter","v42-member-notes","v42-own-leave","v42-identity","v42-automation","v42-sections","v42-inbox")
 
