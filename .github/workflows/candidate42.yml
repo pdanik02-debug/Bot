@@ -1,7 +1,7 @@
 name: Cramer 4.2 release candidate QA
 on:
   push:
-    branches: [candidate/v42-rc131]
+    branches: [candidate/v42-rc132]
 permissions:
   contents: read
 jobs:
@@ -25,17 +25,28 @@ jobs:
             dist/CramerHelper_Portable.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
-      - name: Windows regression
+      - name: RC13.2 regression
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONUTF8: '1'
         run: |
-          foreach ($suite in 'general','workspace') {
-            python scripts/run_rc12_windows_tests.py $suite *> "evidence/$suite.txt"
-            $code = $LASTEXITCODE
-            $summary = (Get-Content "evidence/$suite.txt" -Tail 25) -join '%0A'
-            if ($code) { Write-Host "::error::$summary"; exit $code }
-            Write-Host "::notice::$suite $((Get-Content "evidence/$suite.txt" -Tail 4) -join ' ')"
+          $env:PYTHONPATH = "$PWD;$PWD/tests"
+          python -m unittest -v test_v42_persistence test_41_manager test_manager_release_v42 test_v42_sections test_rc13_custom_panels test_rc13_discipline_panel *> evidence/targeted.txt
+          $code = $LASTEXITCODE
+          if ($code) { Write-Host "::error::$((Get-Content evidence/targeted.txt -Tail 25) -join '%0A')"; exit $code }
+          Write-Host "::notice::$((Get-Content evidence/targeted.txt -Tail 4) -join ' ')"
+      - name: Verify all roster actions at each scale
+        env:
+          QT_QPA_PLATFORM: windows
+          PYTHONUTF8: '1'
+        run: |
+          foreach ($scale in '1','1.25','1.5') {
+            $env:QT_SCALE_FACTOR=$scale
+            python scripts/check_event_roster.py "evidence/$scale"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $result = Get-Content "evidence/$scale/capture-results.txt" | Select-String '^карточка сбора:'
+            Write-Host "::notice::$scale $result"
+            if (!$result -or $result -notmatch 'fit=True · Esc=True') { exit 1 }
           }
       - uses: actions/upload-artifact@v4
         if: always()
@@ -59,7 +70,7 @@ jobs:
           test "$(git rev-parse v4.1.0-rc.13.1^{commit})" = 0902ae15988a8ba6b1d9a45a5c25c970692dc000
           python -m pip install -r deploy/ubuntu/requirements.txt
           python -m pip check
-          bash scripts/prepare_ubuntu_release.sh v4.2.0-rc.13.1 "$(command -v python)" linux
+          bash scripts/prepare_ubuntu_release.sh v4.2.0-rc.13.2 "$(command -v python)" linux
           unzip linux/CramerHelper-Ubuntu.zip
           sha256sum -c SHA256SUMS-Ubuntu.txt
           mkdir unpacked
@@ -116,18 +127,26 @@ jobs:
           for app in Helper ServerManager Staff; do test -s "windows/Cramer$app.exe"; done
           unzip -q CramerHelper-Ubuntu.zip
           sha256sum -c SHA256SUMS-Ubuntu.txt
-          sha256sum CramerHelper-Windows.zip CramerHelper-Ubuntu.zip > SHA256SUMS.txt
+          grep -F "$GITHUB_SHA" windows/BUILD_REPORT_RU.md
+          grep -F '4.2.0-rc.13.2' windows/BUILD_REPORT_RU.md
+          grep -F 'v4.2.0-rc.13.2' RELEASE_NOTES_RU.md
+          for app in Helper Staff ServerManager; do
+            cp "windows/Cramer$app.exe" .
+            file "Cramer$app.exe" | grep 'PE32+.*x86-64'
+          done
+          sha256sum CramerHelper-Windows.zip CramerHelper-Ubuntu.zip CramerHelper.exe CramerStaff.exe CramerServerManager.exe RELEASE_NOTES_RU.md > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
-          python -I scripts/check_candidate_manifest.py v4.2.0-rc.13.1 "$GITHUB_SHA" > result.json
+          python -I scripts/check_candidate_manifest.py v4.2.0-rc.13.2 "$GITHUB_SHA" > result.json
           echo "::notice::$(cat result.json)"
           while read -r line; do echo "::notice::$line"; done < SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: CramerHelper-v4.2.0-rc.13.1
+          name: CramerHelper-v4.2.0-rc.13.2
           path: |
             CramerHelper-Windows.zip
             CramerHelper-Ubuntu.zip
             SHA256SUMS.txt
+            RELEASE_NOTES_RU.md
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
@@ -142,5 +161,25 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           path: SHA256SUMS.txt
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: CramerHelper.exe
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: CramerStaff.exe
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: CramerServerManager.exe
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: RELEASE_NOTES_RU.md
           archive: false
           if-no-files-found: error

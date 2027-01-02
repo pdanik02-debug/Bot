@@ -47,7 +47,7 @@ class ManagerTests(unittest.TestCase):
 
         ordered = ["v4.0.0-rc.6", "v4.1.0-beta.1", "v4.1.0-beta.10", "v4.1.0-rc.9",
                    "v4.1.0-rc.13", "v4.1.0-rc.13.0", "v4.1.0-rc.13.1", "v4.1.0-rc.13.2",
-                   "v4.1.0-rc.13.10", "v4.1.0-rc.14", "v4.1.0", "v4.1.1-beta.1", "v4.2.0-rc.13.1", "v4.10.0"]
+                   "v4.1.0-rc.13.10", "v4.1.0-rc.14", "v4.1.0", "v4.1.1-beta.1", "v4.2.0-rc.13.1", "v4.2.0-rc.13.2", "v4.10.0"]
         self.assertEqual(sorted(reversed(ordered), key=version_key), ordered)
         for tag in ordered:
             modern = ordered.index(tag) >= ordered.index("v4.1.0-rc.13")
@@ -59,7 +59,7 @@ class ManagerTests(unittest.TestCase):
 
         client = ManagerConnection("operator@test.example")
         for tag in ("v4.1.0", "v4.1.0-beta.1", "v4.1.0-rc.13", "v4.1.0-rc.13.1",
-                    "v4.1.0-rc.13.2", "v4.1.0-rc.14", "v4.2.0-rc.13.1", "v4.0.0-rc.6"):
+                    "v4.1.0-rc.13.2", "v4.1.0-rc.14", "v4.2.0-rc.13.1", "v4.2.0-rc.13.2", "v4.0.0-rc.6"):
             with self.subTest(tag=tag):
                 prefix = f"https://github.com/{REPO}/releases/download/{tag}/"
                 info = {"tag_name":tag, "draft":False, "assets":[
@@ -188,16 +188,16 @@ class ManagerTests(unittest.TestCase):
 
         self.manager.run = Mock(side_effect=local_runner)
         from majestic.server_api import VERSION
-        self.assertEqual(VERSION, "4.2.0-rc.13.1")
+        self.assertEqual(VERSION, "4.2.0-rc.13.2")
         with self.assertRaisesRegex(KnownError, "версию и схему"):
             self.manager.stage_health(root, "v4.1.0-rc.13.1")
-        report = self.manager.stage_health(root, "v4.2.0-rc.13.1")
+        report = self.manager.stage_health(root, "v4.2.0-rc.13.2")
         self.assertEqual(report, {"schema":19, "staging":"PASS", "checks":sorted(RC13_STAGING_CHECKS)})
         self.manager.run = Mock(return_value=Mock(stdout=json.dumps(
-            {"version":"4.2.0-rc.13.1", "schema":19, "contract":"rc13-staging-v1", "checks":["local_https"],
+            {"version":"4.2.0-rc.13.2", "schema":19, "contract":"rc13-staging-v1", "checks":["local_https"],
              "discord_gateway_connected":False})))
         with self.assertRaisesRegex(KnownError, "STAGING_CONTRACT"):
-            self.manager.stage_health(root, "v4.2.0-rc.13.1")
+            self.manager.stage_health(root, "v4.2.0-rc.13.2")
 
     def test_old_and_new_backup_status_persists(self):
         from scripts.server_backup import bundle

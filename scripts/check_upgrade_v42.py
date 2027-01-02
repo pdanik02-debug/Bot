@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 OLD = "v4.1.0-rc.13.1"
-NEW = "v4.2.0-rc.13.1"
+NEW = "v4.2.0-rc.13.2"
 
 
 def require(value, message):

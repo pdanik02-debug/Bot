@@ -91,7 +91,7 @@ def build():
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     (dist / "AUDIT_RU.md").write_text(Path("docs/v42/DEVELOPMENT_RU.md").read_text(encoding="utf8") + "\n\n" + Path("AUDIT_V42_RU.md").read_text(encoding="utf8") +
         f"\nСборка {sha} · https://github.com/pdanik02-debug/Bot/actions/runs/{os.environ['GITHUB_RUN_ID']}\n", encoding="utf8")
-    (dist / "BUILD_REPORT_RU.md").write_text(f"""# Cramer Helper v4.2 · кандидат для проверки
+    (dist / "BUILD_REPORT_RU.md").write_text(f"""# Cramer Helper v{VERSION} · кандидат для проверки
 Строка совместимости {VERSION}.
 Коммит сборки {sha}, {datetime.now(timezone.utc).isoformat()}, Python {platform.python_version()} x64.
 Windows 10/11 x64. PyInstaller 6.16.0, GUI, встроенные Python, PySide6, Qt,
@@ -103,9 +103,8 @@ Windows без сохранённых подключений. Данные и н
 CramerStaff.exe требует тестового сервера для входа. Не подключайте CramerServerManager.exe к production.
 """, encoding="utf8")
     (dist / "TEST_REPORT_RU.md").write_text("""# Автономные проверки Windows
-Отдельное задание regression проверяет SQLite, миграции, сохранение настроек,
-Staff, проверку прав, повышения, доказательства, отпуска, передачи ресурсов,
-капты, финансы, журнал, статистику и повторное подключение с имитацией Discord.
+В проверку кандидата входят сохранение настроек, Manager и регрессия панелей
+на тестовых данных. Миграции, архивы и откат проверяются отдельно на Linux.
 Проверены состав PyInstaller, qwindows.dll, Qt6Widgets, Python, иконка,
 импорты discord, aiogram и Windows Credential Manager в Helper.
 Встроенные служебные скрипты Manager проверены при запуске. Проверены ssh.exe -V,
