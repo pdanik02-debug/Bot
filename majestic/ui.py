@@ -187,7 +187,7 @@ class _EventRosterFit(QObject):
         content = self.area.widget()
         top = table.mapTo(content, QPoint()).y()
         frame = 2 * table.frameWidth() + table.horizontalHeader().height()
-        available = self.area.viewport().height() - top - content.layout().contentsMargins().bottom()
+        available = self.area.viewport().height() - top
         row = table.verticalHeader().defaultSectionSize()
         count = min(6, table.rowCount())
         # On short screens scroll the whole form, keeping a usable table.
@@ -2643,7 +2643,7 @@ class GarpiWindow(RC12Pages, RemoteDesktop, StatisticsPages, PayoutPages, CaptPa
         if not data:
             return
         row, (eligible,present,marks), config, capt, roster = data
-        dialog, form = self.form_dialog(row["title"], key="event-details", size=(880, 620))
+        dialog, form = self.form_dialog(row["title"], key="event-details", size=(880, 660 if row["event_type"] == "regular" else 620))
         form.addRow(label(row["title"], "title"))
         form.addRow(label(self.event_subtitle(row), "muted"))
         if row["place"]:
