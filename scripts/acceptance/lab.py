@@ -11,7 +11,8 @@ from scripts.server_backup import bundle, restore_bundle, validate
 
 state, config = root / "state", root / "config"
 source = root / PACKAGE
-tag = "v4.1.0-rc.13.1"
+from majestic.server_api import VERSION
+tag = "v" + VERSION
 dbpath = state / "main.sqlite3"
 data = state / "attachments" / "acceptance.txt"
 
