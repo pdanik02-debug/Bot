@@ -1,0 +1,59 @@
+name: Verify accepted RC13.1 files
+on:
+  push:
+    branches: [qa/v42-final-verify]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 860310b93441797ae236a99ab5a48abdf5c09543
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53284100889
+          name: windows-evidence
+          path: evidence
+      - run: |
+          find evidence -name capture-results.txt | sort | while read -r f; do
+            echo "::notice::$f $(grep 'карточка сбора' "$f")"
+          done
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53284100889
+          name: CramerHelper-v4.2.0-rc.13.1
+          path: accepted
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53284100889
+          name: windows-input
+          path: reference
+      - name: Verify original archives and all three executables
+        run: |
+          set -euo pipefail
+          cd accepted
+          echo "1c458abf8dd01075c69bc64b86f736aabf3f0b600f4099bca51ab783dde821c5  SHA256SUMS.txt" | sha256sum -c -
+          sha256sum -c SHA256SUMS.txt
+          cmp CramerHelper-Windows.zip ../reference/CramerHelper_Portable.zip
+          for a in CramerHelper-*.zip; do
+            unzip -tq "$a"
+            echo "::notice::$a $(unzip -Z1 "$a" | paste -sd,)"
+          done
+          unzip -q CramerHelper-Windows.zip -d win
+          sed -i 's/\r$//' ../reference/SHA256SUMS.txt
+          (cd win && grep -v '  CramerHelper_Portable.zip$' ../../reference/SHA256SUMS.txt | sha256sum -c -)
+          for exe in CramerHelper CramerStaff CramerServerManager; do
+            file "win/$exe.exe" | grep 'PE32+.*x86-64'
+            echo "::notice::$(sha256sum "win/$exe.exe")"
+          done
+          unzip -q CramerHelper-Ubuntu.zip
+          sha256sum -c SHA256SUMS-Ubuntu.txt
+          python3 -I ../scripts/check_candidate_manifest.py v4.2.0-rc.13.1 "$(git rev-parse HEAD)" > check.json
+          echo "::notice::$(cat check.json)"
